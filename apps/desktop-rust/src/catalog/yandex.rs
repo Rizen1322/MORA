@@ -1,8 +1,9 @@
 use super::*;
+mod feedback;
 pub mod tuning;
+pub use feedback::Feedback;
 use serde_json::json;
 use std::{collections::HashSet, sync::mpsc};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Clone, Debug)]
 pub struct Station {
@@ -267,38 +268,6 @@ pub async fn wave(
     )
     .await?;
     Ok(sequence(&v, None, queue))
-}
-pub async fn feedback(
-    accounts: &Accounts,
-    station: &Station,
-    id: &str,
-    event: &str,
-    played: Option<f64>,
-) -> Result<()> {
-    let c = client()?;
-    let mut e = json!({"type":event,"from":"mobile-radio-user-onyourwave","timestamp":OffsetDateTime::now_utc().format(&Rfc3339)?});
-    let mut body = json!({});
-    if event != "radioStarted" {
-        e["trackId"] = json!(id);
-        if let Some(seconds) = played {
-            e["totalPlayedSeconds"] = json!(seconds)
-        }
-        if let Some(batch) = &station.batch {
-            body["batchId"] = json!(batch)
-        }
-    }
-    body["event"] = e;
-    let _ = send(
-        api(
-            &c,
-            accounts,
-            reqwest::Method::POST,
-            &session_path(&station.session, "feedback")?,
-        )?
-        .json(&body),
-    )
-    .await?;
-    Ok(())
 }
 pub async fn stream(accounts: &Accounts, id: &str) -> Result<Url> {
     let token = accounts

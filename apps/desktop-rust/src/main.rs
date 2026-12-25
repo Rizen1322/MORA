@@ -41,8 +41,7 @@ struct Mora {
     yandex_code: Option<(String, String)>,
     tuning: catalog::yandex::tuning::Tuning,
     soundcloud_token: String,
-    station_play: Option<(i64, Track)>,
-    yandex_session: Option<String>,
+    feedback: catalog::yandex::Feedback,
     history: Vec<wave::Play>,
     results: Vec<Track>,
     query: String,
@@ -103,8 +102,7 @@ impl Mora {
             yandex_login: None,
             yandex_code: None,
             tuning: Default::default(),
-            station_play: None,
-            yandex_session: None,
+            feedback: catalog::yandex::Feedback::new(settings["yandex"]["waveFeedback"] != false),
             soundcloud_token: String::new(),
             history,
             store,
@@ -126,17 +124,8 @@ impl Mora {
     }
     fn flush_history(&mut self) {
         for (play, reason) in self.player.take_history() {
-            if let Some((_, track)) = self.station_play.take() {
-                self.notify_station(
-                    &track,
-                    if matches!(reason, "transition" | "finished") {
-                        "trackFinished"
-                    } else {
-                        "skip"
-                    },
-                    Some(play.played_ms as f64 / 1000.),
-                );
-            }
+            self.feedback
+                .finish(&self.store.accounts, play.at, reason, play.played_ms);
             if let Err(e) = self.store.played(&play, reason) {
                 self.player.error = e.to_string()
             }
@@ -151,23 +140,11 @@ impl Mora {
             self.history.insert(0, play);
             self.history.truncate(800);
         }
-        let started = self.player.started;
-        if started > 0
-            && self
-                .station_play
-                .as_ref()
-                .is_none_or(|(at, _)| *at != started)
-        {
-            if let Some(t) = self.player.current().filter(|t| t.station.is_some()) {
-                let id = t.station.as_ref().map(|s| s.session.clone());
-                if self.yandex_session != id {
-                    self.notify_station(t, "radioStarted", None);
-                    self.yandex_session = id;
-                }
-                self.notify_station(t, "trackStarted", None);
-                self.station_play = Some((started, t.clone()));
-            }
-        }
+        self.feedback.start(
+            &self.store.accounts,
+            self.player.started,
+            self.player.current(),
+        );
     }
 
     fn react(&mut self, mut t: Track, value: i8) {
@@ -176,7 +153,7 @@ impl Mora {
             return;
         }
         if value != 0 {
-            self.notify_station(&t, if value > 0 { "like" } else { "dislike" }, None)
+            self.feedback.reaction(&self.store.accounts, &t, value > 0)
         }
         let now = store::now();
         if !self.tracks.iter().any(|e| e.id == t.id) {

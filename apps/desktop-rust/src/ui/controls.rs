@@ -91,20 +91,34 @@ impl Mora {
                     self.query.clear();
                     self.request()
                 }
-                if ui.button("Выйти").clicked() {
-                    self.store.accounts.yandex = None;
-                    self.tuning = Default::default();
-                    self.pending = None;
-                    self.results.clear();
-                    self.status.clear();
-                    if self
-                        .player
-                        .current()
-                        .is_some_and(|t| matches!(t.source, Source::Remote(Catalog::Yandex, _)))
+                ui.menu_button("Яндекс", |ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.feedback.enabled,
+                            "Передавать историю прослушиваний и реакции",
+                        )
+                        .changed()
                     {
-                        self.player.stop()
+                        self.feedback.reset();
+                        self.save_settings();
                     }
-                }
+                    if ui.button("Выйти").clicked() {
+                        self.feedback.reset();
+                        self.store.accounts.yandex = None;
+                        self.tuning = Default::default();
+                        self.pending = None;
+                        self.results.clear();
+                        self.status.clear();
+                        if self
+                            .player
+                            .current()
+                            .is_some_and(|t| matches!(t.source, Source::Remote(Catalog::Yandex, _)))
+                        {
+                            self.player.stop()
+                        }
+                        ui.close_menu();
+                    }
+                });
             } else if let Some((link, code)) = &self.yandex_code {
                 ui.hyperlink_to("Открыть Яндекс", link);
                 ui.label("Введите код");

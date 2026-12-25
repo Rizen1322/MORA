@@ -26,6 +26,7 @@ webbrowser = "1"
 tokio = { version = "1", features = ["rt-multi-thread","sync","time","net","fs","process","io-util","macros"] }
 rodio = { version = "0.21", default-features = false, features = ["playback"] }
 rand = "0.9"
+uuid = {version = "1", features = ["v4"]}
 rusqlite = { version = "0.33", features = ["bundled"] }
 serde_json = "1"
 egui-phosphor = "0.9"

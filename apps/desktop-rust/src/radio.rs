@@ -61,7 +61,7 @@ impl Session {
 
 impl Mora {
     pub fn save_settings(&mut self) {
-        let settings = serde_json::json!({"version":2,"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
+        let settings = serde_json::json!({"version":2,"yandex":{"waveFeedback":self.feedback.enabled},"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
             "waveSource":self.choice.channel,"volume":self.player.volume,"spotifyAutoLogin":self.sp.restore});
         if let Err(e) = self.store.save_settings(&settings) {
             self.player.error = e.to_string()
@@ -339,16 +339,6 @@ impl Mora {
             }
         }
         self.player.radio = Some(radio);
-    }
-    pub fn notify_station(&self, t: &Track, event: &'static str, seconds: Option<f64>) {
-        let (Some(st), Source::Remote(Catalog::Yandex, id)) = (&t.station, &t.source) else {
-            return;
-        };
-        let accounts = self.store.accounts.clone();
-        let (st, id) = (st.clone(), id.clone());
-        tokio::spawn(async move {
-            let _ = yandex::feedback(&accounts, &st, &id, event, seconds).await;
-        });
     }
     pub fn yandex_login(&mut self) {
         let (tx, rx) = mpsc::channel();
