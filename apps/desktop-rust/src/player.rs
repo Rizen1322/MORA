@@ -88,6 +88,9 @@ impl Playback {
     pub fn current(&self) -> Option<&Track> {
         self.queue.get(self.index)
     }
+    pub fn played_ms(&self) -> i64 {
+        self.elapsed.as_millis() as i64
+    }
     pub fn streaming(&self) -> bool {
         matches!(self.current().map(|t| &t.source), Some(Source::Spotify(_)))
     }

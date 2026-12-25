@@ -11,6 +11,7 @@ mod lyrics;
 mod profile;
 mod player;
 mod radio;
+mod scrobble;
 mod spotify;
 mod store;
 mod transport;
@@ -64,6 +65,7 @@ struct Mora {
     player: Playback,
     transport: Option<transport::Transport>,
     discord: discord::Presence,
+    scrobbler: scrobble::Scrobbler,
     sound_open: bool,
     sound_dirty: bool,
     preset_name: String,
@@ -155,6 +157,7 @@ impl Mora {
             player,
             transport: None,
             discord: discord::Presence::new(&settings["desktop"]),
+            scrobbler: scrobble::Scrobbler::new(&settings["scrobble"]),
             sound_open: false,
             sound_dirty: false,
             preset_name: String::new(),
@@ -200,6 +203,7 @@ impl Mora {
 
     fn flush_history(&mut self) {
         for (play, reason, track) in self.player.take_history() {
+            self.scrobbler.finish(&self.store, &track, &play, reason);
             self.feedback
                 .finish(&self.store.accounts, play.at, reason, play.played_ms);
             if let Err(e) = self.store.played(&play, reason) {
@@ -451,6 +455,9 @@ impl eframe::App for Mora {
             self.recover_unavailable(index);
         }
         self.flush_history();
+        if self.scrobbler.poll(&self.store, &self.player) {
+            self.save_settings();
+        }
         if self.scan.remaining() > 0 {
             let allow_new = self.scan.power.allowed(ctx.input(|i| !i.events.is_empty()));
             let decks = self
@@ -540,6 +547,9 @@ impl eframe::App for Mora {
         if self.sound_open {
             self.sound_panel(ctx);
         }
+        if self.scrobbler.show(ctx, &self.store) {
+            self.save_settings();
+        }
         if self.sp.playlist.is_some() {
             self.spotify_playlist_panel(ctx);
         }
@@ -548,6 +558,9 @@ impl eframe::App for Mora {
             transport.publish(&self.player);
         }
         self.discord.publish(&self.player);
+        if let Some(delay) = self.scrobbler.next_poll() {
+            ctx.request_repaint_after(delay);
+        }
         if self.pending.is_some()
             || self.yandex_login.is_some()
             || self.ya_login.busy()

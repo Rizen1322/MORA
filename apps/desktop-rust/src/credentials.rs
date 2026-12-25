@@ -71,7 +71,7 @@ impl Login {
             });
         }
     }
-    fn poll(&mut self, token: &mut Option<String>) -> Result<bool> {
+    pub fn poll(&mut self, token: &mut Option<String>) -> Result<bool> {
         let Some(rx) = &self.pending else {
             return Ok(false);
         };

@@ -2845,6 +2845,7 @@ dependencies = [
  "librespot-playback",
  "lofty",
  "m3u8-rs",
+ "md-5",
  "mora-audio",
  "mora-decode",
  "oauth2",

@@ -14,6 +14,7 @@ time = {version = "0.3", features = ["formatting"]}
 librespot-connect = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
 lofty = "0.22"
 sha2 = "0.10"
+md-5 = "0.10"
 mora-audio = { path = "../../packages/audio-rust" }
 mora-decode = { path = "../../packages/decoder-rust" }
 serde = { version = "1", features = ["derive"] }

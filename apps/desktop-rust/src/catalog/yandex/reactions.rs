@@ -88,7 +88,7 @@ impl Reactions {
                 .any()
                 .then(|| serde_json::to_string(&self.queue))
                 .transpose()?;
-            store.save_yandex_sync(key, value)?;
+            store.save_outbox(key, value)?;
         }
         Ok(())
     }
@@ -98,7 +98,7 @@ impl Reactions {
             .accounts
             .yandex
             .as_ref()
-            .map(|token| format!("{:x}", Sha256::digest(token)));
+            .map(|token| format!("yandexSync:{:x}", Sha256::digest(token)));
         if self.account != account {
             // Dropping the receiver cancels the previous account's worker.
             *self = Self {
@@ -106,7 +106,7 @@ impl Reactions {
                 ..Default::default()
             };
             if let Some(key) = &self.account
-                && let Some(data) = store.yandex_sync(key)?
+                && let Some(data) = store.outbox(key)?
             {
                 self.queue = serde_json::from_str(&data)?;
             }
@@ -117,7 +117,7 @@ impl Reactions {
         let account = self.account.take();
         *self = Self::default();
         if let Some(key) = account {
-            store.save_yandex_sync(&key, None)?
+            store.save_outbox(&key, None)?
         }
         Ok(())
     }

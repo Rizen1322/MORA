@@ -307,19 +307,14 @@ impl Store {
         Ok(id)
     }
 
-    pub fn yandex_sync(&self, account: &str) -> Result<Option<String>> {
+    pub fn outbox(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db
-            .query_row(
-                "SELECT value FROM kv WHERE key=?",
-                [format!("yandexSync:{account}")],
-                |r| r.get(0),
-            )
+            .query_row("SELECT value FROM kv WHERE key=?", [key], |r| r.get(0))
             .optional()?)
     }
 
-    pub fn save_yandex_sync(&self, account: &str, data: Option<String>) -> Result<()> {
-        let key = format!("yandexSync:{account}");
+    pub fn save_outbox(&self, key: &str, data: Option<String>) -> Result<()> {
         if let Some(json) = data {
             self.db
                 .execute("INSERT OR REPLACE INTO kv VALUES(?,?)", params![key, json])?;

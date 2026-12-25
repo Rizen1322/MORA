@@ -182,6 +182,9 @@ impl Mora {
                     t.enabled = true;
                 }
                 ui.separator();
+                if ui.button("Скробблинг · Last.fm и ListenBrainz").clicked() {
+                    self.scrobbler.open = true;
+                }
                 ui.collapsing("Discord Rich Presence", |ui| {
                     let status = self.discord.status();
                     let cfg = &mut self.discord.settings;
@@ -208,7 +211,7 @@ impl Mora {
             }
             self.sound_dirty = true;
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if self.scrobbler.open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.sound_open = false;
         }
         if self.sound_dirty && (!self.sound_open || !ctx.input(|i| i.pointer.primary_down())) {
