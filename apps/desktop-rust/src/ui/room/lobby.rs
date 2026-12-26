@@ -23,11 +23,17 @@ fn panel(ui: &Ui, r: Rect, art: Option<Color32>) {
     ui.painter().rect_filled(r, rounding, c.panel);
     if let Some(tint) = art {
         let min = r.min + Vec2::splat(1.);
+        let nw = rounding.nw.saturating_sub(1);
+        let min_dim = f32::from(nw) * 2.;
+        let max_w = (r.width() - 2.).max(0.);
+        let max_h = (r.height() - 2.).max(0.);
         for step in (1..=24).rev() {
             let f = step as f32 / 24.;
-            let bounds = rect(min, r.width() * 0.58 * f, r.height() * 0.51 * f);
+            let w = (r.width() * 0.58 * f).max(min_dim).min(max_w);
+            let h = (r.height() * 0.51 * f).max(min_dim).min(max_h);
+            let bounds = rect(min, w, h);
             let shape = CornerRadius {
-                nw: rounding.nw.saturating_sub(1),
+                nw,
                 ne: 2,
                 se: (bounds.height() * 0.75) as u8,
                 sw: 2,

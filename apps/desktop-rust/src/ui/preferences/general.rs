@@ -358,16 +358,6 @@ impl Mora {
                     self.tray.is_some(),
                 );
             }
-            changed |= toggle(
-                ui,
-                crate::i18n::tr("Свернуть боковое меню", "Collapse sidebar"),
-                crate::i18n::tr(
-                    "Кнопка в верхнем левом углу вернёт меню.",
-                    "The button in the top-left corner restores the menu.",
-                ),
-                &mut self.shell.collapsed,
-                true,
-            );
             if action(
                 ui,
                 crate::i18n::tr("Звук и эквалайзер", "Sound & equalizer"),
