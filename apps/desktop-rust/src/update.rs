@@ -122,7 +122,10 @@ mod windows {
         rect,
         theme::{bold, row, solid_button},
     };
-    use eframe::egui::{self, Color32, Context, Frame, Id, Key, Modifiers, Modal, Rect, Stroke, ViewportCommand, epaint, vec2};
+    use eframe::egui::{
+        self, Align2, Area, Color32, Context, Frame, Id, Order, Rect, Stroke, ViewportCommand,
+        epaint, vec2,
+    };
     use egui_phosphor::regular as icon;
     use sha2::{Digest, Sha512};
     use std::{
@@ -222,7 +225,7 @@ mod windows {
         Idle,
         Checking,
         UpToDate,
-        Downloading(u64),
+        Downloading(String, u64),
         ReadyToInstall(String, tempfile::TempPath),
         Available(Release),
         Failed,
@@ -264,11 +267,11 @@ mod windows {
         }
 
         pub fn is_busy(&self) -> bool {
-            matches!(self.state, State::Checking | State::Downloading(_))
+            matches!(self.state, State::Checking | State::Downloading(_, _))
         }
 
         pub fn progress_fraction(&self) -> Option<f32> {
-            if let State::Downloading(total) = self.state
+            if let State::Downloading(_, total) = self.state
                 && total > 0
             {
                 let done = self.progress.load(Ordering::Relaxed).min(total);
@@ -289,7 +292,7 @@ mod windows {
                 State::UpToDate => {
                     tr("Установлена последняя версия", "You are on the latest version").into()
                 }
-                State::Downloading(total) => {
+                State::Downloading(_, total) => {
                     let done = self.progress.load(Ordering::Relaxed).min(*total);
                     let pct = if *total > 0 {
                         (done * 100 / *total).min(100)
@@ -328,7 +331,7 @@ mod windows {
                 State::ReadyToInstall(_, _) => tr("Установить", "Install"),
                 State::Available(_) => tr("Скачать", "Download"),
                 State::Checking => tr("Проверка…", "Checking…"),
-                State::Downloading(_) => tr("Загрузка…", "Downloading…"),
+                State::Downloading(_, _) => tr("Загрузка…", "Downloading…"),
                 _ => tr("Проверить", "Check"),
             }
         }
@@ -343,8 +346,10 @@ mod windows {
 
         fn start_download(&mut self, release: Release) {
             let total = release.bytes;
+            let version = release.version.clone();
             self.progress.store(0, Ordering::Relaxed);
-            self.state = State::Downloading(total);
+            self.state = State::Downloading(version, total);
+            self.show = true;
             self.pending = Some(tokio::spawn(download(release, self.progress.clone())));
         }
 
@@ -401,34 +406,48 @@ mod windows {
             if !self.show {
                 return false;
             }
-            let (title, subtitle, primary_label, can_install) = match &self.state {
+            let (title, subtitle, progress, primary_label, can_install) = match &self.state {
+                State::Downloading(v, total) => {
+                    let done = self.progress.load(Ordering::Relaxed).min(*total);
+                    let frac = if *total > 0 {
+                        (done as f64 / *total as f64).clamp(0., 1.) as f32
+                    } else {
+                        0.
+                    };
+                    let pct = (frac * 100.).round() as u32;
+                    (
+                        tr("Обновление MORA", "MORA Update"),
+                        format!("{} {v} · {pct}%", tr("Загружаем", "Downloading")),
+                        Some(frac),
+                        None,
+                        false,
+                    )
+                }
                 State::ReadyToInstall(v, _) => (
-                    tr("Обновление готово к установке", "Update ready to install"),
+                    tr("Обновление готово", "Update ready"),
                     format!(
                         "{} {v}. {}",
                         tr("Загружена MORA", "Downloaded MORA"),
                         tr(
-                            "После подтверждения MORA перезапустится и сохранит медиатеку.",
+                            "MORA перезапустится и сохранит медиатеку.",
                             "MORA will restart and keep your library."
                         )
                     ),
-                    tr("Установить и перезапустить", "Install and restart"),
+                    None,
+                    Some(tr("Установить", "Install")),
                     true,
                 ),
                 State::Available(r) => (
-                    tr("Доступно обновление MORA", "MORA update available"),
+                    tr("Доступно обновление", "Update available"),
                     format!(
-                        "{} {} ({} {}). {}",
-                        tr("Доступна версия", "Version"),
+                        "{} {} · {} {}",
+                        tr("Версия", "Version"),
                         r.version,
                         r.bytes.div_ceil(1_000_000),
-                        tr("МБ", "MB"),
-                        tr(
-                            "После загрузки MORA перезапустится.",
-                            "MORA will restart after download."
-                        )
+                        tr("МБ", "MB")
                     ),
-                    tr("Скачать и установить", "Download and install"),
+                    None,
+                    Some(tr("Скачать", "Download")),
                     false,
                 ),
                 _ => {
@@ -438,77 +457,119 @@ mod windows {
             };
 
             let c = palette(ctx);
-            let width = (ctx.screen_rect().width() - 40.).clamp(280., 430.);
+            let width = (ctx.screen_rect().width() - 36.).clamp(260., 332.);
             let frame = Frame::NONE
                 .fill(c.bg)
-                .corner_radius(22)
+                .corner_radius(16)
                 .shadow(epaint::Shadow {
-                    offset: [0, 24],
-                    blur: 64,
+                    offset: [0, 12],
+                    blur: 32,
                     spread: 0,
-                    color: Color32::from_black_alpha(153),
+                    color: Color32::from_black_alpha(128),
                 })
-                .stroke(Stroke::new(1_f32, c.accent.gamma_multiply(0.33)))
-                .inner_margin(22);
+                .stroke(Stroke::new(1_f32, c.accent.gamma_multiply(0.35)))
+                .inner_margin(14);
 
             let mut do_primary = false;
             let mut dismiss = false;
-            let response = Modal::new(Id::new("mora-update-modal"))
-                .frame(frame)
-                .backdrop_color(Color32::from_rgba_unmultiplied(3, 6, 8, 194))
+            Area::new(Id::new("mora-update-toast"))
+                .order(Order::Foreground)
+                .interactable(true)
+                .anchor(Align2::RIGHT_BOTTOM, vec2(-18., -102.))
                 .show(ctx, |ui| {
-                    ui.set_width(width - 44.);
-                    ui.spacing_mut().item_spacing.y = 10.;
-                    let head = row(ui, ui.available_width(), 34.);
-                    let badge = Rect::from_center_size(head.left_center() + vec2(17., 0.), vec2(34., 34.));
-                    ui.painter().rect_filled(badge, 10, c.accent.gamma_multiply(0.16));
-                    glyph(ui, badge.center(), icon::ARROW_CIRCLE_UP, 20., c.accent);
-                    bold(
-                        ui,
-                        head.left_center() + vec2(46., 0.),
-                        title,
-                        16.,
-                        c.primary,
-                        head.width() - 46.,
-                    );
-                    ui.label(egui::RichText::new(&subtitle).size(13.).color(c.text));
-                    ui.add_space(4.);
-                    let inner_w = ui.available_width();
-                    let later_w = 96_f32;
-                    let primary_w = (inner_w - later_w - 10.).max(140.);
-                    let bar = row(ui, inner_w, 36.);
-                    if solid_button(
-                        ui,
-                        rect(bar.min, primary_w, 36.),
-                        "update-install",
-                        if can_install { icon::ARROW_CLOCKWISE } else { icon::DOWNLOAD_SIMPLE },
-                        primary_label,
-                        true,
-                        true,
-                    ) {
-                        do_primary = true;
-                    }
-                    if solid_button(
-                        ui,
-                        rect(bar.right_top() - vec2(later_w, 0.), later_w, 36.),
-                        "update-later",
-                        "",
-                        tr("Позже", "Later"),
-                        false,
-                        true,
-                    ) {
-                        dismiss = true;
-                    }
+                    frame.show(ui, |ui| {
+                        ui.set_width(width - 28.);
+                        ui.spacing_mut().item_spacing.y = 8.;
+                        let head = row(ui, ui.available_width(), 26.);
+                        let badge =
+                            Rect::from_center_size(head.left_center() + vec2(13., 0.), vec2(26., 26.));
+                        ui.painter()
+                            .rect_filled(badge, 8, c.accent.gamma_multiply(0.16));
+                        glyph(ui, badge.center(), icon::ARROW_CIRCLE_UP, 15., c.accent);
+                        bold(
+                            ui,
+                            head.left_center() + vec2(34., 0.),
+                            title,
+                            13.5,
+                            c.primary,
+                            (head.width() - 62.).max(60.),
+                        );
+                        let close_rect = rect(head.right_top() - vec2(24., 0.), 24., 26.);
+                        let close_resp = ui
+                            .interact(close_rect, Id::new("update-toast-close"), egui::Sense::click())
+                            .on_hover_text(tr("Скрыть", "Dismiss"))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        glyph(
+                            ui,
+                            close_rect.center(),
+                            icon::X,
+                            14.,
+                            if close_resp.hovered() {
+                                c.primary
+                            } else {
+                                c.muted
+                            },
+                        );
+                        if close_resp.clicked() {
+                            dismiss = true;
+                        }
+
+                        ui.label(egui::RichText::new(&subtitle).size(12.5).color(c.text));
+
+                        if let Some(frac) = progress {
+                            let bar = row(ui, ui.available_width(), 6.);
+                            ui.painter().rect_filled(bar, 3, c.line);
+                            let fill_w = (bar.width() * frac).max(if frac > 0. { 6. } else { 0. });
+                            if fill_w > 0. {
+                                ui.painter().rect_filled(
+                                    rect(bar.min, fill_w, bar.height()),
+                                    3,
+                                    c.accent,
+                                );
+                            }
+                        } else if let Some(primary) = primary_label {
+                            ui.add_space(2.);
+                            let inner_w = ui.available_width();
+                            let later_w = 84_f32;
+                            let primary_w = (inner_w - later_w - 8.).max(110.);
+                            let bar = row(ui, inner_w, 32.);
+                            if solid_button(
+                                ui,
+                                rect(bar.min, primary_w, 32.),
+                                "update-install",
+                                if can_install {
+                                    icon::ARROW_CLOCKWISE
+                                } else {
+                                    icon::DOWNLOAD_SIMPLE
+                                },
+                                primary,
+                                true,
+                                true,
+                            ) {
+                                do_primary = true;
+                            }
+                            if solid_button(
+                                ui,
+                                rect(bar.right_top() - vec2(later_w, 0.), later_w, 32.),
+                                "update-later",
+                                "",
+                                tr("Позже", "Later"),
+                                false,
+                                true,
+                            ) {
+                                dismiss = true;
+                            }
+                        }
+                    });
                 });
 
-            if dismiss
-                || response.should_close()
-                || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-            {
+            if dismiss {
                 self.show = false;
             }
             if do_primary {
-                self.show = false;
+                if can_install {
+                    self.show = false;
+                }
                 if self.trigger_action(ctx) {
                     return true;
                 }

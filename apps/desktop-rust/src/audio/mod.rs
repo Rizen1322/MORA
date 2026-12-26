@@ -57,6 +57,7 @@ impl Deck {
         store: &Store,
         quality: sound::Quality,
         uncensored: bool,
+        analyze: bool,
     ) -> Self {
         let media = version.as_ref().unwrap_or(t);
         let cached = if media.source.mixable() {
@@ -74,7 +75,7 @@ impl Deck {
             pcm: None,
             job: Preparation::start(
                 media,
-                media.source.mixable() && cached.is_none(),
+                analyze && media.source.mixable() && cached.is_none(),
                 &store.accounts,
                 quality,
                 uncensored,
@@ -156,6 +157,7 @@ impl Session {
             store,
             sound.quality,
             uncensored,
+            settings["enabled"] == true,
         );
         Self {
             engine: Engine::new(volume, sound),
@@ -691,7 +693,14 @@ impl Session {
                 }
             }
         }
-        if !self.loading()
+        let automix = self.settings["enabled"] == true;
+        let preload_ready = automix
+            || self.decks[self.front]
+                .as_ref()
+                .and_then(|d| d.pcm.as_ref())
+                .is_some_and(|pcm| !pcm.growing() && (pcm.seconds() - f64::from(position) <= 20.));
+        if preload_ready
+            && !self.loading()
             && self.decks[1 - self.front].is_none()
             && let Some(i) = next.filter(|&i| !matches!(queue[i].source, Source::Spotify(_)))
         {
@@ -714,6 +723,7 @@ impl Session {
                 store,
                 self.quality,
                 self.uncensored,
+                automix,
             ));
         }
         if let Err(e) = self.schedule(queue, position, store) {

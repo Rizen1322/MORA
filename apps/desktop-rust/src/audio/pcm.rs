@@ -257,7 +257,7 @@ impl Preparation {
                     .await??;
                 if tx.send(Update::Decoded(pcm.clone())).is_ok() && analyze {
                     // Analysis must never hold up playback or starve an active decoder.
-                    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+                    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
                     let permit = SLOTS.acquire().await?;
                     let analysis = tokio::task::spawn_blocking(move || {
                         let _permit = permit;
