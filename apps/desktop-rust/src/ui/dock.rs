@@ -210,7 +210,62 @@ impl Mora {
             );
             let hover = motion::hover(&response);
             let area = cover.expand(1.5 * hover - motion::press(&response));
-            self.cover(ui, t, area.min, area.width());
+            let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
+            for neighbor in [
+                self.player.index.checked_sub(1),
+                player::next_index(
+                    &self.player.queue,
+                    self.player.index,
+                    self.player.repeat,
+                    false,
+                ),
+                self.player.index.checked_add(2),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(nt) = self.player.queue.get(neighbor)
+                    && let Some(n_uri) = self.cover_uri(ui, nt)
+                {
+                    let _ = ui.ctx().try_load_texture(&n_uri, options, Default::default());
+                }
+            }
+            let last_key = Id::new("dock-last-cover-uri");
+            let current_uri = self.cover_uri(ui, t).map(|u| u.into_owned());
+            match current_uri
+                .as_deref()
+                .map(|u| (u, ui.ctx().try_load_texture(u, options, Default::default())))
+            {
+                Some((u, Ok(load::TexturePoll::Ready { .. }))) => {
+                    ui.data_mut(|d| d.insert_temp(last_key, u.to_owned()));
+                    self.cover(ui, t, area.min, area.width());
+                }
+                Some((_, Ok(load::TexturePoll::Pending { .. }))) => {
+                    ui.ctx().request_repaint();
+                    if let Some(prev) = ui.data(|d| d.get_temp::<String>(last_key)) {
+                        let w = area.width();
+                        let radius = if w > 250. {
+                            palette(ui.ctx()).cover_radius as f32
+                        } else if w > 85. {
+                            12.
+                        } else if w < 55. {
+                            7.
+                        } else {
+                            10.
+                        };
+                        let seed = if t.album.is_empty() { &t.id } else { &t.album };
+                        collection::sleeve::Sleeve::new(area.center(), w, Color32::TRANSPARENT)
+                            .radius(radius)
+                            .artwork(ui, Some(prev.as_str()), seed, None);
+                    } else {
+                        self.cover(ui, t, area.min, area.width());
+                    }
+                }
+                _ => {
+                    ui.data_mut(|d| d.remove::<String>(last_key));
+                    self.cover(ui, t, area.min, area.width());
+                }
+            }
             if response.clicked() {
                 self.shell.full = true;
             }

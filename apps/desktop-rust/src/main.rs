@@ -721,6 +721,15 @@ impl eframe::App for Mora {
             return;
         }
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            let interval = if !self.player.paused
+                || self.player.loading()
+                || self.shell.room.session.is_some()
+            {
+                250
+            } else {
+                1000
+            };
+            ctx.request_repaint_after(Duration::from_millis(interval));
             return;
         }
         self.draw(ctx);
