@@ -79,6 +79,13 @@ fn edition(v: &Value, requested: Option<&str>) -> Option<Track> {
         .collect::<Vec<_>>()
         .join(", ");
     t.album = album["title"].as_str().unwrap_or_default().into();
+    if let Some(artist) = rows(&album["artists"])
+        .first()
+        .or_else(|| rows(&v["artists"]).first())
+        .and_then(|a| a["name"].as_str())
+    {
+        t.album_artist = artist.into();
+    }
     t.genre = album["genre"].as_str().unwrap_or_default().into();
     t.year = album["year"].as_u64().and_then(|n| n.try_into().ok());
     t.track_no = album["trackPosition"]["index"].as_u64().map(|n| n as u32);

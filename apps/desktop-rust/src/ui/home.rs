@@ -158,10 +158,7 @@ impl Home {
                     home.recent.push(t.clone());
                 }
             }
-            if home.albums.len() < 16
-                && !t.album.is_empty()
-                && albums.insert((album_artist(t), &t.album))
-            {
+            if home.albums.len() < 16 && !t.album.is_empty() && albums.insert(album_key(t)) {
                 home.albums.push(t.clone());
             }
         }
@@ -192,11 +189,28 @@ impl Home {
 }
 
 pub(super) fn album_artist(t: &Track) -> &str {
-    if t.album_artist.is_empty() {
-        &t.artist
-    } else {
+    if !t.album_artist.is_empty() {
         &t.album_artist
+    } else {
+        motion::artist_names(&t.artist)
+            .into_iter()
+            .next()
+            .unwrap_or(&t.artist)
     }
+}
+
+fn album_key(t: &Track) -> String {
+    if let crate::library::Source::Remote(Catalog::Yandex, id) = &t.source
+        && let Some((_, album_id)) = id.split_once(':')
+        && !album_id.is_empty()
+    {
+        return format!("ya:{album_id}");
+    }
+    format!(
+        "{}|{}",
+        album_artist(t).to_lowercase(),
+        t.album.to_lowercase()
+    )
 }
 
 fn blocks(place: &appearance::Placement) -> Vec<&str> {
@@ -549,4 +563,35 @@ fn home_blocks_obey_visibility_and_position_and_fill_missing_defaults() {
         &["recent", "liked", "featured", "waveShortcut"]
     );
     assert!(!order.contains(&"greeting") && !order.contains(&"forYou"));
+}
+
+#[test]
+fn home_albums_collapse_featured_artists_and_same_yandex_album_id() {
+    let make = |id: &str, artist: &str, album: &str| {
+        let mut t = Track::new(
+            id.into(),
+            crate::library::Source::File(format!("{id}.flac").into()),
+            id.into(),
+        );
+        t.artist = artist.into();
+        t.album = album.into();
+        t
+    };
+    let mut y1 = Catalog::Yandex.track("10:777", "T1").unwrap();
+    y1.artist = "Кореш".into();
+    y1.album = "Чореш".into();
+    let mut y2 = Catalog::Yandex.track("11:777", "T2").unwrap();
+    y2.artist = "Другой, Кореш".into();
+    y2.album = "Чореш".into();
+
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    m.tracks = vec![
+        make("1", "Кореш", "Чореш"),
+        make("2", "Кореш, PLOHOYPAREN", "Чореш"),
+        make("3", "Кореш, nkeeei, uniqe", "Чореш"),
+        y1,
+        y2,
+    ];
+    let home = Home::new(&m, false);
+    assert_eq!(home.albums.len(), 2);
 }
