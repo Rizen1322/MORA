@@ -36,6 +36,27 @@ struct Columns {
     title: f32,
 }
 
+fn camelot_compatible(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> Option<(u8, char)> {
+        let s = s.trim();
+        let (num, mode) = s.split_at(s.len().checked_sub(1)?);
+        let n = num.parse::<u8>().ok()?;
+        let m = mode.chars().next()?.to_ascii_uppercase();
+        ((1..=12).contains(&n) && (m == 'A' || m == 'B')).then_some((n, m))
+    };
+    let (Some((na, ma)), Some((nb, mb))) = (parse(a), parse(b)) else {
+        return false;
+    };
+    if na == nb {
+        return true;
+    }
+    if ma == mb {
+        let diff = (na as i8 - nb as i8).abs();
+        return diff == 1 || diff == 11;
+    }
+    false
+}
+
 impl Columns {
     fn new(w: f32, duration_visible: bool, large_cover_button: bool) -> Self {
         // Match the desktop tracklist grid. Removing a column frees its gap, too.
@@ -75,8 +96,14 @@ impl Columns {
         let colors = palette(ui.ctx());
         let r = row(ui, w, 35.);
         let p = r.left_center();
-        ui.painter()
-            .hline(r.x_range(), r.bottom(), Stroke::new(1_f32, colors.line));
+        ui.painter().hline(
+            r.x_range().shrink(10.),
+            r.bottom(),
+            Stroke::new(
+                1_f32,
+                blend(colors.line, colors.accent, 0.16).gamma_multiply(0.55),
+            ),
+        );
         glyph(ui, p + vec2(self.cover / 2., 0.), "#", 11., colors.muted);
         for (x, to, text, key) in [
             (self.cover, self.album, "Название", Sort::Title),
@@ -132,6 +159,7 @@ impl Columns {
         fav: bool,
         active: bool,
         links: bool,
+        current_key: Option<(f64, &str)>,
     ) -> Option<controls::Action> {
         let colors = palette(ui.ctx());
         let p = r.left_center();
@@ -171,18 +199,40 @@ impl Columns {
             }
         }
         if self.beat < self.date {
+            let mut compatible = false;
             let text = if !t.available {
                 "Недоступен".into()
             } else if let Some(a) = &t.features {
                 let bpm = a.bpm.map_or_else(|| "—".into(), |v| format!("{v:.0}"));
+                if !active
+                    && let (Some((cur_bpm, cur_cam)), Some(tb), Some(tc)) =
+                        (current_key, a.bpm, a.camelot.as_deref())
+                    && cur_bpm > 0.
+                    && tb > 0.
+                    && ((tb - cur_bpm) / cur_bpm).abs() <= 0.08
+                    && camelot_compatible(cur_cam, tc)
+                {
+                    compatible = true;
+                }
                 match &a.camelot {
+                    Some(k) if compatible => format!("{bpm} · {k} ✦"),
                     Some(k) => format!("{bpm} · {k}"),
                     None => bpm,
                 }
             } else {
                 "—".into()
             };
-            label(ui, p + vec2(self.beat, 0.), &text, 12., colors.muted, 94.);
+            let pos = p + vec2(self.beat, 0.);
+            let color = if compatible {
+                colors.accent
+            } else {
+                colors.muted
+            };
+            label(ui, pos, &text, 12., color, 94.);
+            if compatible {
+                ui.interact(rect(pos - vec2(0., 10.), 94., 20.), ui.id().with(("compat", &t.id)), Sense::hover())
+                    .on_hover_text("Гармонически совместим с текущим треком");
+            }
         }
         if self.date < self.duration {
             label(
@@ -381,6 +431,7 @@ impl Mora {
             action
         };
         columns.header(ui, b, w, fav, custom);
+        ui.add_space(6.);
         if indices.is_empty() {
             let r = row(ui, w, 75.);
             let msg = if fav {
@@ -397,6 +448,10 @@ impl Mora {
             medium(ui, r.left_center(), msg, 14., colors.text, w);
             return;
         }
+        let current_key = self.player.current().and_then(|c| {
+            let f = c.features.as_ref()?;
+            Some((f.bpm?, f.camelot.as_deref()?))
+        });
         let row_height = if compact { 48. } else { 56. };
         for (i, r) in visible_rows(ui, w, indices.len(), row_height) {
             let j = indices[i];
@@ -495,6 +550,7 @@ impl Mora {
                 fav,
                 active,
                 self.shell.collection.selection.is_none(),
+                current_key,
             ) {
                 event = Some(Pick::One(j, action));
             }

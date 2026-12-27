@@ -99,7 +99,6 @@ impl Mora {
                 Area::Sidebar => self.shell.collapsed = false,
                 _ => {}
             }
-            ctx.request_repaint();
         }
         if close {
             self.shell.editor = None;

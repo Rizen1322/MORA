@@ -2,7 +2,7 @@ use super::*;
 use collection::sleeve::Sleeve;
 use std::f32::consts::TAU;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Cover {
     id: String,
     uri: Option<String>,
@@ -14,10 +14,18 @@ struct Covers {
     current: Option<Cover>,
     previous: Option<Cover>,
     since: f64,
+    last_frame: u64,
     opacity: f32,
 }
 
 impl Covers {
+    fn snap(&mut self, next: &Cover, now: f64) {
+        self.current = Some(next.clone());
+        self.previous = None;
+        self.opacity = 1.;
+        self.since = now;
+    }
+
     fn layers(
         &mut self,
         now: f64,
@@ -127,9 +135,14 @@ impl Mora {
             None => (image(track), None),
         };
         let now = ui.input(|i| i.time);
+        let frame = ui.ctx().cumulative_pass_nr();
         let (previous, k) = ui.data_mut(|d| {
-            d.get_temp_mut_or_default::<Covers>(id.with("images"))
-                .layers(now, &next, from, reduced)
+            let covers = d.get_temp_mut_or_default::<Covers>(id.with("images"));
+            if covers.last_frame > 0 && frame > covers.last_frame + 2 {
+                covers.snap(&next, now);
+            }
+            covers.last_frame = frame;
+            covers.layers(now, &next, from, reduced)
         });
         if let Some(old) = previous {
             face.artwork(ui, old.uri.as_deref(), &old.seed, Some(tilt));
@@ -299,6 +312,21 @@ fn placeholder_and_real_artwork_crossfade_even_after_an_early_handoff() {
     assert_eq!(state.layers(2., &b, None, false).1, 1.);
     assert_eq!(state.layers(3., &a, None, false).1, 0.);
     assert_eq!(state.layers(3.2, &a, None, true).1, 1.);
+}
+
+#[test]
+fn full_cover_snaps_immediately_after_reopening_on_a_new_track() {
+    let cover = |id: &str| Cover {
+        id: id.into(),
+        uri: None,
+        seed: id.into(),
+    };
+    let mut state = Covers::default();
+    let a = cover("a");
+    let b = cover("b");
+    assert_eq!(state.layers(1.0, &a, None, false), (None, 1.));
+    state.snap(&b, 2.0);
+    assert_eq!(state.layers(2.0, &b, None, false), (None, 1.));
 }
 
 #[test]

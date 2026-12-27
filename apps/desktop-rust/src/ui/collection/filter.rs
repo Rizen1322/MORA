@@ -82,7 +82,7 @@ impl Sort {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub(super) struct Filters {
     pub liked: bool,
     pub no_dislikes: bool,
@@ -96,6 +96,31 @@ pub(super) struct Filters {
     pub duplicates: bool,
 }
 
+#[derive(Clone, PartialEq)]
+struct TracksCacheKey {
+    list_ptr: usize,
+    list_len: usize,
+    first_id: String,
+    last_id: String,
+    hidden_len: usize,
+    query: String,
+    favorites: bool,
+    custom: bool,
+    tab: Tab,
+    group: Option<(String, String)>,
+    sort: Sort,
+    ascending: bool,
+    filters: Filters,
+    reaction_sum: i64,
+    analyzed_count: usize,
+}
+
+#[derive(Clone)]
+struct TracksCache {
+    key: TracksCacheKey,
+    items: Vec<usize>,
+}
+
 #[derive(Default, Clone)]
 pub(in crate::ui) struct Browser {
     pub tab: Tab,
@@ -105,6 +130,7 @@ pub(in crate::ui) struct Browser {
     pub(super) filters: Filters,
     pub(super) expanded: bool,
     pub(super) selection: Option<HashSet<String>>,
+    cache: std::cell::RefCell<Option<TracksCache>>,
 }
 
 impl Browser {
@@ -125,6 +151,28 @@ impl Browser {
         favorites: bool,
         custom: bool,
     ) -> Vec<usize> {
+        let key = TracksCacheKey {
+            list_ptr: list.as_ptr() as usize,
+            list_len: list.len(),
+            first_id: list.first().map(|t| t.id.clone()).unwrap_or_default(),
+            last_id: list.last().map(|t| t.id.clone()).unwrap_or_default(),
+            hidden_len: hidden.len(),
+            query: query.trim().to_owned(),
+            favorites,
+            custom,
+            tab: self.tab,
+            group: self.group.clone(),
+            sort: self.sort,
+            ascending: self.ascending,
+            filters: self.filters.clone(),
+            reaction_sum: list.iter().map(|t| t.reaction as i64 + if t.available { 100 } else { 0 }).sum(),
+            analyzed_count: list.iter().filter(|t| t.features.is_some()).count(),
+        };
+        if let Some(cached) = self.cache.borrow().as_ref()
+            && cached.key == key
+        {
+            return cached.items.clone();
+        }
         let f = &self.filters;
         let low = f.min_bpm.trim().parse::<f64>().ok();
         let high = f.max_bpm.trim().parse::<f64>().ok();
@@ -236,6 +284,10 @@ impl Browser {
         if self.ascending == (self.sort == Sort::Added) {
             items.reverse();
         }
+        *self.cache.borrow_mut() = Some(TracksCache {
+            key,
+            items: items.clone(),
+        });
         items
     }
 }

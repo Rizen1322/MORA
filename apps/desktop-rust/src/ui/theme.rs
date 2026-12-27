@@ -187,14 +187,38 @@ pub(super) fn icon_button(
     resp
 }
 
+#[derive(Clone, Copy)]
+struct EqualizerClock {
+    phase: f32,
+    last_time: f64,
+}
+
+fn equalizer_phase(ctx: &Context, playing: bool) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let animate = playing && !motion::reduced(ctx);
+    ctx.data_mut(|d| {
+        let mut state = d
+            .get_temp::<EqualizerClock>(Id::new("mora-equalizer-clock"))
+            .unwrap_or(EqualizerClock {
+                phase: 0.,
+                last_time: now,
+            });
+        let dt = (now - state.last_time).clamp(0., 0.1);
+        if animate && dt > 0. {
+            state.phase = (state.phase + (dt / 0.9) as f32).rem_euclid(1.0);
+        }
+        state.last_time = now;
+        d.insert_temp(Id::new("mora-equalizer-clock"), state);
+        state.phase
+    })
+}
+
 pub(super) fn equalizer(ui: &Ui, p: Pos2, playing: bool) {
     let colors = palette(ui.ctx());
-    let phase = if playing && !motion::reduced(ui.ctx()) {
+    let phase = equalizer_phase(ui.ctx(), playing);
+    if playing && !motion::reduced(ui.ctx()) {
         ui.ctx().request_repaint_after(Duration::from_millis(32));
-        ui.input(|i| (i.time / 0.9).fract() as f32)
-    } else {
-        0.
-    };
+    }
     for i in 0..3 {
         let t = (phase + i as f32 / 3.) * std::f32::consts::TAU;
         let height = 3. + 5.5 * (1. - t.cos());
@@ -397,40 +421,68 @@ fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
         0.
     };
     let cache = (art, colors, aspect);
-    let texture = ui
-        .data(|d| d.get_temp::<((Color32, Palette, f32), TextureHandle)>(key))
-        .filter(|(color, _)| *color == cache);
-    let handle = if let Some((_, handle)) = texture {
-        handle
-    } else {
-        let mut pixels = Vec::with_capacity(256 * 64);
-        let base = colors.panel;
-        for y in 0..64 {
-            for x in 0..256 {
-                let (u, v) = (x as f32 / 255., y as f32 / 63.);
-                if dock {
-                    pixels.push(dock_color(colors, art, u, v, aspect));
-                    continue;
+    let stored = ui.data(|d| d.get_temp::<((Color32, Palette, f32), TextureHandle)>(key));
+    let handle = match stored {
+        Some((prev, handle)) if prev == cache => handle,
+        Some((_, mut handle)) => {
+            let mut pixels = Vec::with_capacity(64 * 16);
+            let base = colors.panel;
+            for y in 0..16 {
+                for x in 0..64 {
+                    let (u, v) = (x as f32 / 63., y as f32 / 15.);
+                    if dock {
+                        pixels.push(dock_color(colors, art, u, v, aspect));
+                        continue;
+                    }
+                    let (dx, dy, opacity) = if studio {
+                        ((u - 0.28) / 1.15, (v * 246. + 85.) / 300., 0.32)
+                    } else {
+                        (u - 0.4, (v * 246. + 190.) / 430., 0.30)
+                    };
+                    let intensity = (1. - dx.hypot(dy) / 0.80).max(0.) * opacity;
+                    pixels.push(blend(base, art, intensity));
                 }
-                let (dx, dy, opacity) = if studio {
-                    ((u - 0.28) / 1.15, (v * 246. + 85.) / 300., 0.32)
-                } else {
-                    (u - 0.4, (v * 246. + 190.) / 430., 0.30)
-                };
-                let intensity = (1. - dx.hypot(dy) / 0.80).max(0.) * opacity;
-                pixels.push(blend(base, art, intensity));
             }
+            handle.set(
+                ColorImage {
+                    size: [64, 16],
+                    pixels,
+                },
+                TextureOptions::LINEAR,
+            );
+            ui.data_mut(|d| d.insert_temp(key, (cache, handle.clone())));
+            handle
         }
-        let handle = ui.ctx().load_texture(
-            "Art",
-            ColorImage {
-                size: [256, 64],
-                pixels,
-            },
-            TextureOptions::LINEAR,
-        );
-        ui.data_mut(|d| d.insert_temp(key, (cache, handle.clone())));
-        handle
+        None => {
+            let mut pixels = Vec::with_capacity(64 * 16);
+            let base = colors.panel;
+            for y in 0..16 {
+                for x in 0..64 {
+                    let (u, v) = (x as f32 / 63., y as f32 / 15.);
+                    if dock {
+                        pixels.push(dock_color(colors, art, u, v, aspect));
+                        continue;
+                    }
+                    let (dx, dy, opacity) = if studio {
+                        ((u - 0.28) / 1.15, (v * 246. + 85.) / 300., 0.32)
+                    } else {
+                        (u - 0.4, (v * 246. + 190.) / 430., 0.30)
+                    };
+                    let intensity = (1. - dx.hypot(dy) / 0.80).max(0.) * opacity;
+                    pixels.push(blend(base, art, intensity));
+                }
+            }
+            let handle = ui.ctx().load_texture(
+                "Art",
+                ColorImage {
+                    size: [64, 16],
+                    pixels,
+                },
+                TextureOptions::LINEAR,
+            );
+            ui.data_mut(|d| d.insert_temp(key, (cache, handle.clone())));
+            handle
+        }
     };
     let radius = colors.radius.unwrap_or(if dock { 22 } else { 26 });
     if !dock {
@@ -559,34 +611,38 @@ pub(crate) fn solid_button(
             .min(r.width() - 14.);
         bold(ui, center - vec2(w / 2., 0.), text, 13., c, w + 3.);
     } else {
-        let offset = if tall {
-            25.
-        } else if r.height() > 40. {
-            31.
-        } else {
+        let icon_size = if tall {
             21.
+        } else if r.height() > 40. {
+            18.
+        } else {
+            16.
         };
+        let gap = 8.;
+        let max_text = (r.width() - icon_size - gap - 20.).max(0.);
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(text.into(), font("bold", 13.), c)
+            .size()
+            .x
+            .min(max_text);
+        let group_w = icon_size + gap + text_w;
+        let left = r.center().x - group_w * 0.5;
         symbol(
             ui,
-            r.left_center() + vec2(offset, 0.),
+            pos2(left + icon_size * 0.5, center.y),
             ico,
-            if tall {
-                21.
-            } else if r.height() > 40. {
-                18.
-            } else {
-                16.
-            },
+            icon_size,
             c,
             matches!(ico, icon::PLAY | icon::PAUSE),
         );
         bold(
             ui,
-            r.left_center() + vec2(offset + 16., 0.),
+            pos2(left + icon_size + gap, center.y),
             text,
             13.,
             c,
-            r.width() - offset - 21.,
+            text_w + 3.,
         );
     }
     resp.is_some_and(|r| r.clicked())
@@ -755,5 +811,39 @@ mod tests {
             assert!(start.b() < during.b() && during.b() < end.b());
         }
         assert_eq!(sample(1.4, red, true), a);
+    }
+
+    #[test]
+    fn equalizer_freezes_at_last_pose_on_pause_and_resumes_smoothly() {
+        let ctx = Context::default();
+        let step = |now, playing| {
+            let mut phase = 0.;
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(now),
+                    ..Default::default()
+                },
+                |ctx| {
+                    motion::configure(ctx, false);
+                    phase = equalizer_phase(ctx, playing);
+                    assert_eq!(equalizer_phase(ctx, playing), phase);
+                },
+            );
+            phase
+        };
+
+        assert_eq!(step(0.0, true), 0.0);
+        let p1 = step(0.09, true);
+        assert!((p1 - 0.1).abs() < 1e-4, "expected ~0.1, got {p1}");
+        let p2 = step(0.18, true);
+        assert!((p2 - 0.2).abs() < 1e-4, "expected ~0.2, got {p2}");
+
+        // Pausing keeps the exact last pose across time.
+        assert!((step(0.27, false) - p2).abs() < 1e-5);
+        assert!((step(1.50, false) - p2).abs() < 1e-5);
+
+        // Resuming advances smoothly from the frozen pose without jumping.
+        let p3 = step(1.59, true);
+        assert!((p3 - 0.3).abs() < 1e-4, "expected ~0.3, got {p3}");
     }
 }

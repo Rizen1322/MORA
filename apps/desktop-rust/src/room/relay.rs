@@ -52,13 +52,26 @@ impl Relay {
         {
             return Err(bad.into());
         }
-        let builder = Client::builder();
-        let builder = if local { builder.no_proxy() } else { builder };
-        let client = builder
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(12))
-            .build()
-            .map_err(|_| bad)?;
+        static RELAY_CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        static LAN_CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        let slot = if local { &LAN_CLIENT } else { &RELAY_CLIENT };
+        let client = if let Some(c) = slot.get() {
+            c.clone()
+        } else {
+            let builder = Client::builder();
+            let builder = if local {
+                builder.no_proxy().connect_timeout(Duration::from_secs(3))
+            } else {
+                builder.connect_timeout(Duration::from_secs(5))
+            };
+            let built = builder
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(12))
+                .build()
+                .map_err(|_| bad)?;
+            let _ = slot.set(built.clone());
+            built
+        };
         Ok(Self {
             base: url.as_str().trim_end_matches('/').to_owned(),
             client,

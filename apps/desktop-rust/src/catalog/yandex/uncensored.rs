@@ -554,8 +554,8 @@ pub fn warm(data_dir: Option<PathBuf>) {
         return;
     };
     tokio::spawn(async move {
+        let _guard = FlagGuard(&service().refreshing);
         let _ = service().refresh(&client, data_dir.as_deref()).await;
-        service().refreshing.store(false, Ordering::Release);
     });
 }
 

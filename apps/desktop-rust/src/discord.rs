@@ -230,63 +230,82 @@ pub(crate) async fn resolve_public_cover(artist: &str, title: &str) -> Option<St
         .take(120)
         .collect();
 
-    if let Ok(mut url) = reqwest::Url::parse("https://itunes.apple.com/search") {
+    async fn read_bounded_json(mut resp: reqwest::Response) -> Option<Value> {
+        let mut buf = Vec::new();
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            if buf.len() + chunk.len() > 1024 * 1024 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&buf).ok()
+    }
+
+    let itunes = async {
+        let mut url = reqwest::Url::parse("https://itunes.apple.com/search").ok()?;
         url.query_pairs_mut()
             .append_pair("term", &query)
             .append_pair("entity", "song")
             .append_pair("limit", "5");
-        if let Ok(resp) = client
+        let resp = client
             .get(url)
             .timeout(Duration::from_secs(5))
             .send()
             .await
-            && resp.status().is_success()
-            && let Ok(json) = resp.json::<Value>().await
-            && let Some(results) = json["results"].as_array()
-        {
-            for item in results {
-                let a = item["artistName"].as_str().unwrap_or_default();
-                let t = item["trackName"].as_str().unwrap_or_default();
-                if loose_match(a, primary_artist) && loose_match(t, clean_title)
-                    && let Some(art) = item["artworkUrl100"].as_str()
-                {
-                    let hi = art.replace("/100x100bb.", "/600x600bb.");
-                    if let Some(valid) = public_cover(&hi) {
-                        return Some(valid.to_owned());
-                    }
-                }
-            }
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
         }
-    }
-
-    if let Ok(mut url) = reqwest::Url::parse("https://api.deezer.com/search") {
-        url.query_pairs_mut()
-            .append_pair("q", &query)
-            .append_pair("limit", "5");
-        if let Ok(resp) = client
-            .get(url)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(json) = resp.json::<Value>().await
-            && let Some(data) = json["data"].as_array()
-        {
-            for item in data {
-                let a = item["artist"]["name"].as_str().unwrap_or_default();
-                let t = item["title"].as_str().unwrap_or_default();
-                if loose_match(a, primary_artist) && loose_match(t, clean_title)
-                    && let Some(art) = item["album"]["cover_big"]
-                        .as_str()
-                        .or_else(|| item["album"]["cover_medium"].as_str())
-                    && let Some(valid) = public_cover(art)
-                {
+        let json = read_bounded_json(resp).await?;
+        for item in json["results"].as_array()? {
+            let a = item["artistName"].as_str().unwrap_or_default();
+            let t = item["trackName"].as_str().unwrap_or_default();
+            if loose_match(a, primary_artist)
+                && loose_match(t, clean_title)
+                && let Some(art) = item["artworkUrl100"].as_str()
+            {
+                let hi = art.replace("/100x100bb.", "/600x600bb.");
+                if let Some(valid) = public_cover(&hi) {
                     return Some(valid.to_owned());
                 }
             }
         }
-    }
-    None
+        None
+    };
+
+    let deezer = async {
+        let mut url = reqwest::Url::parse("https://api.deezer.com/search").ok()?;
+        url.query_pairs_mut()
+            .append_pair("q", &query)
+            .append_pair("limit", "5");
+        let resp = client
+            .get(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let json = read_bounded_json(resp).await?;
+        for item in json["data"].as_array()? {
+            let a = item["artist"]["name"].as_str().unwrap_or_default();
+            let t = item["title"].as_str().unwrap_or_default();
+            if loose_match(a, primary_artist)
+                && loose_match(t, clean_title)
+                && let Some(art) = item["album"]["cover_big"]
+                    .as_str()
+                    .or_else(|| item["album"]["cover_medium"].as_str())
+                && let Some(valid) = public_cover(art)
+            {
+                return Some(valid.to_owned());
+            }
+        }
+        None
+    };
+
+    let (itunes_res, deezer_res) = tokio::join!(itunes, deezer);
+    itunes_res.or(deezer_res)
 }
 
 pub(crate) fn style(plan: &Value) -> &str {

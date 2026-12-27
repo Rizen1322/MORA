@@ -118,16 +118,19 @@ async fn serve(listener: TcpListener, state: Shared) {
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             result = listener.accept(), if connections.len() < 32 => {
-                let Ok((stream, SocketAddr::V4(peer))) = result else { continue };
+                let Ok((stream, SocketAddr::V4(peer))) = result else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
                 let local = peer.ip().is_loopback();
                 if !is_lan_or_vpn(*peer.ip()) { continue; }
                 let state = state.clone();
                 connections.spawn(async move {
                     let service = service_fn(move |request| respond(request, state.clone(), local));
                     let mut http = http1::Builder::new();
-                    http.keep_alive(false).max_buf_size(16384);
+                    http.keep_alive(true).max_buf_size(16384);
                     let conn = http.serve_connection(TokioIo::new(stream), service);
-                    let _ = timeout(Duration::from_secs(8), conn).await;
+                    let _ = timeout(Duration::from_secs(15), conn).await;
                 });
             }
         }

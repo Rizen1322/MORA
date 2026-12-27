@@ -85,13 +85,21 @@ pub async fn open(
             Manifest::Segments(parts) => {
                 let mut parts = parts.into_iter();
                 let first = media(&c, Catalog::SoundCloud, parts.next().unwrap()).await?;
-                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                let (tx, rx) = tokio::sync::mpsc::channel(2);
                 tokio::spawn(async move {
                     for url in parts {
                         let Ok(slot) = tx.reserve().await else { return };
                         let next = tokio::select! {
                             _=tx.closed()=>return,
-                            result=media(&c,Catalog::SoundCloud,url)=>result,
+                            result=async {
+                                match media(&c, Catalog::SoundCloud, url.clone()).await {
+                                    Ok(r) => Ok(r),
+                                    Err(_) => {
+                                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                        media(&c, Catalog::SoundCloud, url).await
+                                    }
+                                }
+                            }=>result,
                         };
                         let failed = next.is_err();
                         slot.send(next);

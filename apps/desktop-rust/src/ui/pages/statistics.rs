@@ -483,15 +483,16 @@ fn activity(ui: &Ui, p: Pos2, w: f32, s: &Statistics) {
     for (i, day) in s.days.iter().enumerate() {
         let v = day.ms.max(day.plays as i64) as f32 / max;
         let area = rect(p + vec2(i as f32 * width, 0.), width, 76.);
+        let resp = ui.interact(area, ui.id().with(("day", i)), Sense::hover());
+        let hover = motion::hover(&resp);
         let h = 76. * v.max(0.06);
-        let opacity = if v > 0. { 0.45 + 0.55 * v } else { 0.16 };
+        let opacity = (if v > 0. { 0.45 + 0.55 * v } else { 0.16 } + 0.22 * hover).min(1.);
         ui.painter().rect_filled(
             rect(area.left_bottom() - vec2(0., h), width - 4., h),
             4,
             c.accent.gamma_multiply(opacity),
         );
-        ui.interact(area, ui.id().with(("day", i)), Sense::hover())
-            .on_hover_text(format!(
+        resp.on_hover_text(format!(
                 "{} · {} просл. · {}",
                 day.date,
                 day.plays,

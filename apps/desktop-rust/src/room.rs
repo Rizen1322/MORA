@@ -56,6 +56,15 @@ struct Pending {
     relay: Relay,
     kind: &'static str,
     reply: mpsc::Receiver<Result<Reply, Failure>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
 }
 
 pub struct Session {
@@ -389,15 +398,17 @@ impl Room {
     }
     fn send(&mut self, ctx: &Context, relay: Relay, kind: &'static str, call: Call) {
         let (tx, reply) = mpsc::channel();
+        let ctx = ctx.clone();
+        let req_relay = relay.clone();
+        let task = tokio::spawn(async move {
+            let _ = tx.send(req_relay.request(call).await);
+            ctx.request_repaint();
+        });
         self.pending = Some(Pending {
-            relay: relay.clone(),
+            relay,
             kind,
             reply,
-        });
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            let _ = tx.send(relay.request(call).await);
-            ctx.request_repaint();
+            task: Some(task),
         });
     }
 
@@ -432,11 +443,13 @@ impl Room {
                             s.reconnecting = true;
                         }
                         s.sent = None;
-                        let delay_ms = if matches!(failure, Failure::Status(429)) {
-                            2500
+                        let base_ms = if matches!(failure, Failure::Status(429)) {
+                            2500u64
                         } else {
-                            1200
+                            1000u64
                         };
+                        let shift = (s.consecutive_errors.saturating_sub(1) as u32).min(3);
+                        let delay_ms = (base_ms << shift).min(8000);
                         s.tick = Instant::now() + Duration::from_millis(delay_ms);
                     }
                     if matches!(failure, Failure::Status(404)) || matches!(kind, "close" | "leave")
@@ -511,7 +524,7 @@ impl Room {
                 None
             };
             let command_seq = view.pending_command.as_ref().map_or(0, |c| c.seq);
-            let mut relay = pending.relay;
+            let mut relay = pending.relay.clone();
             if self.local {
                 relay.member_token = Some(
                     reply

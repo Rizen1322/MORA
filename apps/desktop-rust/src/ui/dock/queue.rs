@@ -276,7 +276,7 @@ impl Mora {
             }
         }
         ui.painter()
-            .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, c.line));
+            .hline(r.x_range().shrink(12.), r.bottom() - 0.5, Stroke::new(1_f32, c.line));
     }
 
     fn queue_empty(&mut self, ui: &mut Ui) {

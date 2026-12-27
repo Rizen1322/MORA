@@ -348,7 +348,7 @@ impl Mora {
             action = Some(Action::Arrange);
         }
         ui.painter()
-            .hline(hero.x_range(), hero.bottom(), Stroke::new(1_f32, c.line));
+            .hline(hero.x_range().shrink(12.), hero.bottom(), Stroke::new(1_f32, c.line));
         ui.set_opacity(opacity);
         ui.add_space(22.);
 

@@ -79,8 +79,9 @@ impl Mora {
         let bounds = row(ui, ui.available_width(), 62.);
         let mut go = None;
         let painter = ui.painter();
+        let rule = Stroke::new(1_f32, colors.line.gamma_multiply(0.6));
         for y in [bounds.top(), bounds.bottom()] {
-            painter.hline(bounds.x_range(), y, Stroke::new(1_f32, colors.line));
+            painter.hline(bounds.x_range().shrink(10.), y, rule);
         }
         let compact = bounds.width() < 820.;
         let w = (bounds.width() + if compact { 0. } else { 20. }) / 4.;
@@ -112,17 +113,17 @@ impl Mora {
                 62.,
             );
             let resp = hit(ui, r, ("shortcuts", title), title);
+            let hover = motion::hover(&resp);
+            if hover > 0. {
+                painter.rect_filled(r.shrink(4.), 10, colors.tint(12).gamma_multiply(hover));
+            }
             let p = if w < 113. {
                 r.center()
             } else {
                 r.left_center() + vec2(if i == 0 || compact { 10. } else { 30. }, 0.)
             };
             if i != 0 {
-                painter.vline(
-                    r.left(),
-                    r.y_range().shrink(13.),
-                    Stroke::new(1_f32, colors.line),
-                );
+                painter.vline(r.left(), r.y_range().shrink(13.), rule);
             }
             glyph(ui, p, icon, 18., colors.soft);
             let size = if compact { 12. } else { 13. };
@@ -133,26 +134,32 @@ impl Mora {
                 }
                 continue;
             }
-            let hover = motion::hover(&resp);
-            let name = ui.painter().text(
+            let max_text_w = (r.right() - text.x - 10.).max(0.);
+            let name_w = ui
+                .painter()
+                .layout_no_wrap(title.into(), FontId::proportional(size), colors.text)
+                .size()
+                .x
+                .min(max_text_w);
+            label(
+                ui,
                 text,
-                Align2::LEFT_CENTER,
                 title,
-                FontId::proportional(size),
+                size,
                 blend(colors.text, colors.soft, hover),
+                max_text_w,
             );
-            let mut end = name.right();
-            if !compact && !n.is_empty() {
-                end = ui
+            let mut end = text.x + name_w;
+            if !compact && !n.is_empty() && end + 20. < r.right() {
+                let count_w = (r.right() - end - 22.).max(0.);
+                let shown_w = ui
                     .painter()
-                    .text(
-                        pos2(end + 12., text.y),
-                        Align2::LEFT_CENTER,
-                        n,
-                        FontId::proportional(11.),
-                        colors.muted,
-                    )
-                    .right();
+                    .layout_no_wrap(n.clone(), FontId::proportional(11.), colors.muted)
+                    .size()
+                    .x
+                    .min(count_w);
+                label(ui, pos2(end + 12., text.y), &n, 11., colors.muted, count_w);
+                end += 12. + shown_w;
             }
             if end + 24. < r.right() {
                 glyph(

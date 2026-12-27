@@ -49,6 +49,9 @@ pub fn build(
         );
     }
     if settings["enabled"] != true {
+        if settings["crossfadeEnabled"] == false {
+            return simple::sequential(a, b, &clean, "кроссфейд выключен: без наложения");
+        }
         return simple::plain_crossfade(a, b, &clean);
     }
     let aa = &a["analysis"];

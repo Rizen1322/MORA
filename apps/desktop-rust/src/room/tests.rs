@@ -23,6 +23,7 @@ fn pending(kind: &'static str) -> Pending {
         kind,
         relay: Relay::new("https://example.invalid", false).unwrap(),
         reply: mpsc::channel().1,
+        task: None,
     }
 }
 fn view() -> Value {

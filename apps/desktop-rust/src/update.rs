@@ -146,28 +146,35 @@ mod windows {
     }
 
     async fn get(url: String) -> Result<reqwest::Response> {
-        let client = reqwest::Client::builder()
-            .user_agent("MORA-updater")
-            .https_only(true)
-            .connect_timeout(Duration::from_secs(12))
-            .read_timeout(Duration::from_secs(45))
-            .redirect(reqwest::redirect::Policy::custom(|a| {
-                if a.previous().len() <= 5
-                    && matches!(
-                        a.url().host_str(),
-                        Some(
-                            "github.com"
-                                | "release-assets.githubusercontent.com"
-                                | "objects.githubusercontent.com"
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = if let Some(c) = CLIENT.get() {
+            c.clone()
+        } else {
+            let built = reqwest::Client::builder()
+                .user_agent("MORA-updater")
+                .https_only(true)
+                .connect_timeout(Duration::from_secs(12))
+                .read_timeout(Duration::from_secs(45))
+                .redirect(reqwest::redirect::Policy::custom(|a| {
+                    if a.previous().len() <= 5
+                        && matches!(
+                            a.url().host_str(),
+                            Some(
+                                "github.com"
+                                    | "release-assets.githubusercontent.com"
+                                    | "objects.githubusercontent.com"
+                            )
                         )
-                    )
-                {
-                    a.follow()
-                } else {
-                    a.stop()
-                }
-            }))
-            .build()?;
+                    {
+                        a.follow()
+                    } else {
+                        a.stop()
+                    }
+                }))
+                .build()?;
+            let _ = CLIENT.set(built.clone());
+            built
+        };
         let response = client.get(url).send().await?;
         ensure!(response.status() == reqwest::StatusCode::OK);
         Ok(response)
@@ -201,16 +208,28 @@ mod windows {
         .await??;
         let mut digest = Sha512::new();
         let mut size = 0;
+        let mut buf = Vec::with_capacity(262_144);
         while let Some(chunk) = response.chunk().await? {
             size += chunk.len() as u64;
             ensure!(size <= r.bytes);
             digest.update(&chunk);
+            buf.extend_from_slice(&chunk);
+            if buf.len() >= 262_144 {
+                let flush = std::mem::replace(&mut buf, Vec::with_capacity(262_144));
+                tmp = tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
+                    tmp.write_all(&flush)?;
+                    Ok(tmp)
+                })
+                .await??;
+            }
+            progress.store(size, Ordering::Relaxed);
+        }
+        if !buf.is_empty() {
             tmp = tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
-                tmp.write_all(&chunk)?;
+                tmp.write_all(&buf)?;
                 Ok(tmp)
             })
             .await??;
-            progress.store(size, Ordering::Relaxed);
         }
         ensure!(size == r.bytes && digest.finalize()[..] == r.hash);
         let path = tokio::task::spawn_blocking(move || -> Result<tempfile::TempPath> {

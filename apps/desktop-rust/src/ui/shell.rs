@@ -278,6 +278,7 @@ impl Mora {
         )
         .round();
         TopBottomPanel::top("titlebar")
+            .show_separator_line(false)
             .exact_height(40.)
             .frame(Frame::NONE.fill(colors.bg))
             .show(ctx, |ui| {
@@ -445,7 +446,7 @@ impl Mora {
                     self.history_step(forward);
                 }
             } else {
-                glyph(ui, at, icon, 16., Color32::from_gray(72));
+                glyph(ui, at, icon, 16., colors.muted.gamma_multiply(0.45));
             }
         }
         let search = rect(
@@ -587,6 +588,7 @@ impl Mora {
                                     if item=="wave" && self.player.radio.is_some() {
                                         let dot = (r.right_top()+vec2(-7.,8.)).lerp(r.right_center()-vec2(16.,0.),openness);
                                         let pulse = if !self.shell.reduced_motion && !self.player.paused {
+                                            ui.ctx().request_repaint_after(Duration::from_millis(48));
                                             ui.input(|i| (i.time as f32 * 3.35).sin()+1.)
                                         }else{0.};
                                         ui.painter().circle_filled(dot,7.+pulse,colors.glow.gamma_multiply(0.13-pulse*0.035));

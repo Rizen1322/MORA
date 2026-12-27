@@ -341,7 +341,7 @@ impl Mora {
             ui.painter().rect(
                 panel,
                 radius,
-                Color32::from_rgba_unmultiplied(11, 12, 14, 247),
+                Color32::from_rgba_unmultiplied(c.panel.r(), c.panel.g(), c.panel.b(), 245),
                 Stroke::new(1_f32, c.line),
                 StrokeKind::Inside,
             );

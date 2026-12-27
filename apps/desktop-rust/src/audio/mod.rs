@@ -405,6 +405,21 @@ impl Session {
         if self.catch_up {
             settings["mixOnNext"] = json!(true);
         }
+        let audition = !self.requested && self.audition.is_some() && self.index == 0 && b.index == 1;
+        if settings["enabled"] != true && !audition {
+            let mode = if !self.requested {
+                "normal"
+            } else if settings["mixOnNext"] == false {
+                "skip"
+            } else {
+                "requested"
+            };
+            self.pending = None;
+            self.dirty = false;
+            let input = json!({"from":from,"to":to,"settings":settings,"mode":mode,"position":pos});
+            let plan = mora_audio::plan::plan(&input)?;
+            return self.arm(plan, pos);
+        }
         let history = store.dj_history();
         let feedback = store.feedback();
         let preferred = self.preferred_style;
@@ -471,11 +486,9 @@ impl Session {
         if self.transitioning {
             return Ok(());
         }
-        // Seeking past the selected exit requires a fresh handoff from the playhead.
+        // If the listener scrubbed past the planned exit, let the outro play out instead of force-mixing.
         if !self.requested && p["aExit"].as_f64().unwrap_or_default() + 0.05 < pos as f64 {
-            self.requested = true;
-            self.catch_up = true;
-            self.dirty = true;
+            self.plan = None;
             return Ok(());
         }
         // Exact album joins use the decoded frame count, avoiding millisecond

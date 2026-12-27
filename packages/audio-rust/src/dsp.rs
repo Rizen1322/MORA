@@ -720,9 +720,19 @@ impl Tone {
         self.gains = std::array::from_fn(|i| {
             round(v["gains"][i].as_f64().unwrap_or(0.).clamp(-12., 12.) * 10.) / 10.
         });
-        let pre = pre
-            .unwrap_or(number(v, "preampDb", 0.).clamp(-12., 6.))
-            .clamp(-36., 6.);
+        let pre = match pre {
+            Some(p) => p.clamp(-36., 6.),
+            None => {
+                let mut p = number(v, "preampDb", 0.).clamp(-12., 6.);
+                if self.on && v["autoHeadroom"] == true {
+                    let boost = self.gains.iter().copied().fold(0.0_f64, f64::max);
+                    if boost > 0. {
+                        p = (p - boost).max(-12.);
+                    }
+                }
+                p
+            }
+        };
         self.pre_target = if self.on { 10f64.powf(pre / 20.) } else { 1. };
         self.bal_target = if self.on {
             number(v, "balance", 0.).clamp(-1., 1.)

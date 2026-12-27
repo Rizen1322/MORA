@@ -6,6 +6,16 @@ use std::{cell::RefCell, rc::Rc};
 
 pub const CHUNK: usize = 32768;
 
+struct PcmHandle {
+    path: String,
+    file: std::fs::File,
+    scratch: Vec<u8>,
+}
+
+thread_local! {
+    static PCM_CACHE: RefCell<Option<PcmHandle>> = const { RefCell::new(None) };
+}
+
 pub(crate) fn read_pcm_file(
     path: &str,
     format: &str,
@@ -24,31 +34,51 @@ pub(crate) fn read_pcm_file(
         .checked_mul(CHUNK)
         .and_then(|n| n.checked_mul(width))
         .ok_or("Invalid PCM offset")?;
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::Start(offset as u64))
-        .map_err(|e| e.to_string())?;
-    let mut bytes = vec![0; frames * width];
-    file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-    let (mut left, mut right) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
-    for frame in bytes.chunks_exact(width) {
-        let (l, r) = if width == 8 {
-            (
-                f32::from_le_bytes(frame[0..4].try_into().unwrap()),
-                f32::from_le_bytes(frame[4..8].try_into().unwrap()),
-            )
-        } else {
-            (
-                i16::from_le_bytes(frame[0..2].try_into().unwrap()) as f32 / 16384.,
-                i16::from_le_bytes(frame[2..4].try_into().unwrap()) as f32 / 16384.,
-            )
-        };
-        if !l.is_finite() || !r.is_finite() {
-            return Err("Non-finite PCM".into());
+    let needed = frames * width;
+    PCM_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let reopen = slot.as_ref().is_none_or(|h| h.path != path);
+        if reopen {
+            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            *slot = Some(PcmHandle {
+                path: path.to_owned(),
+                file,
+                scratch: Vec::with_capacity(CHUNK * 8),
+            });
         }
-        left.push(l);
-        right.push(r);
-    }
-    Ok((left, right))
+        let handle = slot.as_mut().unwrap();
+        if let Err(e) = handle.file.seek(SeekFrom::Start(offset as u64)) {
+            *slot = None;
+            return Err(e.to_string());
+        }
+        if handle.scratch.len() < needed {
+            handle.scratch.resize(needed, 0);
+        }
+        if let Err(e) = handle.file.read_exact(&mut handle.scratch[..needed]) {
+            *slot = None;
+            return Err(e.to_string());
+        }
+        let (mut left, mut right) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
+        for frame in handle.scratch[..needed].chunks_exact(width) {
+            let (l, r) = if width == 8 {
+                (
+                    f32::from_le_bytes(frame[0..4].try_into().unwrap()),
+                    f32::from_le_bytes(frame[4..8].try_into().unwrap()),
+                )
+            } else {
+                (
+                    i16::from_le_bytes(frame[0..2].try_into().unwrap()) as f32 / 16384.,
+                    i16::from_le_bytes(frame[2..4].try_into().unwrap()) as f32 / 16384.,
+                )
+            };
+            if !l.is_finite() || !r.is_finite() {
+                return Err("Non-finite PCM".into());
+            }
+            left.push(l);
+            right.push(r);
+        }
+        Ok((left, right))
+    })
 }
 
 #[cfg(test)]

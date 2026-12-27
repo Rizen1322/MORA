@@ -184,11 +184,22 @@ impl Mora {
                 let w = card.width() - 112.;
                 let pos = pos2(card.center().x, card.top() + 68.);
                 self.seekbar(ui, pos, w);
-                ui.painter().hline(
-                    card.x_range().shrink(13.),
-                    card.top() + 84.,
-                    Stroke::new(1_f32, c.line),
-                );
+                if self.shell.appearance.layout.show_whisper_bar
+                    && !self.lyrics.open
+                    && let Some(lyric) = self
+                        .lyrics
+                        .active_line(ui.ctx(), &self.store, &self.player)
+                        .map(str::to_owned)
+                {
+                    let whisper = rect(pos2(card.left() + 14., card.top() + 87.), card.width() - 28., 16.);
+                    label(ui, whisper.left_center(), &lyric, 11., c.soft, whisper.width());
+                } else {
+                    ui.painter().hline(
+                        card.x_range().shrink(13.),
+                        card.top() + 84.,
+                        Stroke::new(1_f32, c.line),
+                    );
+                }
                 let pos = pos + vec2(0., 42.);
                 let muted = self.player.volume < 0.005;
                 let speaker = if muted {

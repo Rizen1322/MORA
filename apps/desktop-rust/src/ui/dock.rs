@@ -12,6 +12,7 @@ enum Slider<'a> {
     Volume,
     Position {
         tail: f32,
+        duration: f32,
         style: Scrubber,
         peaks: &'a [Value],
     },
@@ -33,9 +34,14 @@ fn peaks(samples: &[Value]) -> impl Iterator<Item = f32> + '_ {
 fn bar(ui: &Ui, start: Pos2, w: f32, value: f32, kind: Slider<'_>) -> Option<f32> {
     let c = palette(ui.ctx());
     let volume = matches!(kind, Slider::Volume);
-    let (tail, style, data) = match kind {
-        Slider::Volume => (0., Scrubber::Bar, &[][..]),
-        Slider::Position { tail, style, peaks } => (tail, style, peaks),
+    let (tail, duration, style, data) = match kind {
+        Slider::Volume => (0., 0., Scrubber::Bar, &[][..]),
+        Slider::Position {
+            tail,
+            duration,
+            style,
+            peaks,
+        } => (tail, duration, style, peaks),
     };
     let wave = style == Scrubber::Waveform && !data.is_empty();
     let height = if wave { 34. } else { 20. };
@@ -104,6 +110,31 @@ fn bar(ui: &Ui, start: Pos2, w: f32, value: f32, kind: Slider<'_>) -> Option<f32
             painter.circle_filled(end, radius * 1.6, c.accent.gamma_multiply(0.14));
             painter.circle_filled(end, radius, if volume { c.accent } else { c.primary });
         }
+    }
+    if !volume
+        && duration > 0.
+        && (resp.hovered() || resp.dragged())
+        && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+    {
+        let h_frac = ((pos.x - start.x) / w).clamp(0., 1.);
+        let hx = start.x + w * h_frac;
+        let tip = time(h_frac * duration);
+        painter.vline(
+            hx,
+            area.y_range(),
+            Stroke::new(1_f32, c.primary.gamma_multiply(0.45)),
+        );
+        let galley = painter.layout_no_wrap(tip, FontId::proportional(11.), c.primary);
+        let pill_w = galley.size().x + 12.;
+        let pill = Rect::from_center_size(
+            pos2(
+                hx.clamp(start.x + pill_w * 0.5, start.x + w - pill_w * 0.5),
+                area.top() - 12.,
+            ),
+            vec2(pill_w, 20.),
+        );
+        painter.rect(pill, 6, c.panel, (1., c.line), StrokeKind::Inside);
+        painter.galley(pill.center() - galley.size() * 0.5, galley, c.primary);
     }
     next.filter(|_| volume || resp.clicked() || resp.drag_stopped())
 }
@@ -311,7 +342,29 @@ impl Mora {
         let end = r.right_center() + vec2(0., 1.);
         let volume = dock.show_volume.unwrap_or(true);
         let queue = if volume { 228. } else { 84. };
-        if dock.show_next_preview == Some(true)
+        if self.shell.appearance.layout.show_whisper_bar
+            && !self.lyrics.open
+            && r.width() - queue > 96.
+        {
+            let max_w = (r.width() - queue - 20.).min(260.);
+            if let Some(lyric) = self
+                .lyrics
+                .active_line(ui.ctx(), &self.store, &self.player)
+                .map(str::to_owned)
+            {
+                let chip = rect(
+                    pos2(r.left() + 8., end.y - 14.),
+                    max_w,
+                    28.,
+                );
+                let resp = hit(ui, chip, "whisper-bar", "Открыть текст песни");
+                let fg = blend(c.soft, c.primary, motion::hover(&resp));
+                label(ui, chip.left_center() + vec2(6., 0.), &lyric, 12., fg, max_w - 12.);
+                if resp.clicked() {
+                    self.show_lyrics(true);
+                }
+            }
+        } else if dock.show_next_preview == Some(true)
             && r.width() - queue > 96.
             && let Some(i) = player::next_index(
                 &self.player.queue,
@@ -730,6 +783,7 @@ impl Mora {
         );
         let slider = Slider::Position {
             tail,
+            duration,
             style: self.shell.appearance.scrubber_style,
             peaks: self
                 .player
@@ -827,6 +881,7 @@ mod tests {
                             } else {
                                 Slider::Position {
                                     tail: 0.,
+                                    duration: 0.,
                                     style: Scrubber::Bar,
                                     peaks: &[],
                                 }

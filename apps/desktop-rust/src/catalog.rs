@@ -157,11 +157,46 @@ pub(crate) fn client() -> Result<Client> {
     Ok(client)
 }
 async fn send(request: RequestBuilder) -> Result<Response> {
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| e.without_url())
-        .context("Источник не отвечает")?;
+    let retryable = request
+        .try_clone()
+        .filter(|r| r.try_clone().is_some());
+    let mut attempt = 0u8;
+    let resp = loop {
+        let current = if attempt == 0 {
+            request
+                .try_clone()
+                .unwrap_or_else(|| unreachable!())
+        } else {
+            retryable
+                .as_ref()
+                .and_then(|r| r.try_clone())
+                .unwrap_or_else(|| unreachable!())
+        };
+        let is_get = current
+            .try_clone()
+            .and_then(|r| r.build().ok())
+            .is_some_and(|req| req.method() == reqwest::Method::GET);
+        match current.send().await {
+            Ok(r) if (r.status().is_server_error() || r.status().as_u16() == 429)
+                && attempt == 0
+                && is_get
+                && retryable.is_some() =>
+            {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            }
+            Ok(r) => break r,
+            Err(_e) if attempt == 0 && is_get && retryable.is_some() => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            }
+            Err(e) => {
+                return Err(e.without_url()).context("Источник не отвечает");
+            }
+        }
+    };
     match resp.status().as_u16() {
         200..=399 => Ok(resp),
         401 | 403 => bail!("Нет доступа. Проверьте вход и подписку"),

@@ -128,6 +128,22 @@ impl Lyrics {
         }
     }
 
+    pub(in crate::ui) fn active_line(
+        &mut self,
+        ctx: &Context,
+        db: &Store,
+        player: &Playback,
+    ) -> Option<&str> {
+        let track = player.current()?;
+        self.refresh(ctx, db, track);
+        let sheet = self.data.as_ref()?;
+        let t = lyric_time(player.pos, self.offset);
+        let idx = sheet.active(t)?;
+        let line = sheet.lines.get(idx)?;
+        let text = line.text.trim();
+        (!text.is_empty()).then_some(text)
+    }
+
     pub fn show(&mut self, ctx: &Context, db: &Store, player: &mut Playback) {
         let Some(track) = player.current() else {
             self.open = false;
