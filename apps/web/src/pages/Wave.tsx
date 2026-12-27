@@ -103,7 +103,11 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
     : p.waveLoading && (!p.waveLoadingSource || p.waveLoadingSource === source);
   const update = async (patch: Partial<NonNullable<typeof settings>['wave']>) => {
     setSaving(true);
-    try { await save({ wave: { mood, diversity, mode, ...patch } }); }
+    try {
+      await save({ wave: { mood, diversity, mode, ...patch } });
+      if (activeSource === 'own') await controller.startWave('own');
+      else if (activeSource === 'online') await startRadio();
+    }
     finally { setSaving(false); }
   };
 

@@ -49,6 +49,7 @@ pub struct Session {
     retry: Instant,
     loading: Option<Instant>,
     restart: bool,
+    replace_current: bool,
 }
 impl Session {
     pub fn starting(&self) -> bool {
@@ -67,6 +68,7 @@ impl Session {
             retry: Instant::now(),
             loading: None,
             restart: false,
+            replace_current: false,
         }
     }
     pub fn keep_reserve(&mut self, items: &mut Vec<Track>, index: usize) {
@@ -293,6 +295,7 @@ impl Mora {
         radio.pending = None;
         radio.retry = Instant::now();
         radio.restart = true;
+        radio.replace_current = true;
         self.results.clear();
     }
     pub fn preview(&mut self) {
@@ -325,8 +328,15 @@ impl Mora {
             focus: artist.then(|| t.artist.clone()),
             seed: Some(t.clone()),
         };
-        self.player.start(vec![t], 0);
-        self.player.radio = Some(Session::new(choice));
+        if self.player.current().is_some_and(|c| c.id == t.id) {
+            let mut session = Session::new(choice);
+            session.restart = true;
+            session.replace_current = true;
+            self.player.radio = Some(session);
+        } else {
+            self.player.start(vec![t], 0);
+            self.player.radio = Some(Session::new(choice));
+        }
     }
     pub fn recover_unavailable(&mut self, index: usize) {
         let t = &self.player.queue[index];
@@ -355,6 +365,7 @@ impl Mora {
             return;
         }
         if retuning
+            && !self.player.radio.as_ref().is_some_and(|r| r.replace_current)
             && self
                 .player
                 .radio
@@ -466,9 +477,14 @@ impl Mora {
                         items.retain(|t| t.reaction >= 0);
                         radio.keep_reserve(&mut items, 0);
                         radio.restart = false;
-                        self.player.queue.extend(items);
-                        if retuning {
-                            self.player.sync_order();
+                        if radio.replace_current {
+                            radio.replace_current = false;
+                            self.player.start(items, 0);
+                        } else {
+                            self.player.queue.extend(items);
+                            if retuning {
+                                self.player.sync_order();
+                            }
                         }
                         radio.retry = now;
                     }
@@ -484,9 +500,14 @@ impl Mora {
             }
         } else if left <= 6 || radio.restart {
             if now >= radio.retry && !radio.refill_reserve(&mut self.player.queue, &self.tracks) {
+                let queue_ctx = if radio.replace_current {
+                    &[][..]
+                } else {
+                    &self.player.queue[..]
+                };
                 radio.pending = Some(self.radio_request(
                     radio.choice.clone(),
-                    &self.player.queue,
+                    queue_ctx,
                     radio.restart,
                     vec![],
                 ))
@@ -821,14 +842,14 @@ async fn yandex_tuning_replaces_restored_and_preloaded_recommendations_but_keeps
         .send(Reply::Results(Ok(vec![station(8), station(9)])))
         .unwrap();
     m.refill_wave();
-    assert_eq!(m.player.pos, 22.);
+    assert_eq!(m.player.pos, 0.);
     assert_eq!(
         m.player
             .queue
             .iter()
             .map(|t| t.id.as_str())
             .collect::<Vec<_>>(),
-        ["0", "3", "8", "9"]
+        ["8", "9"]
     );
     assert!(!m.player.radio.unwrap().restart);
 }

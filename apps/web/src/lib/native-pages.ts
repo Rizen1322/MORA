@@ -907,6 +907,12 @@ export const actions: Record<string, (a: Args) => unknown> = {
     else if (a.num === true) value = value === 'off' ? null : Number(value);
     await st().saveSettings({ [group]: { ...s[group], [key]: value } });
     if (group === 'downloads' && key === 'wifiOnly') await nativePlaybackControls()?.downloads?.settings(value === true);
+    if (group === 'wave') {
+      const ctxType = st().player.context?.type;
+      if (ctxType === 'wave') await controller.startWave('own');
+      else if (ctxType === 'yandex-wave') await controller.refreshYandexWave();
+      else if (useRadio.getState().active) await startRadio();
+    }
   },
   yandexSeed: async (a) => {
     const s = st().settings;

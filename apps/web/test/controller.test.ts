@@ -1446,7 +1446,7 @@ describe('continuous wave reservoir', () => {
 
   it('fills ahead immediately and sends received IDs without waiting for batch completion', async () => {
     const { controller, w } = waveSetup();
-    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g']));
+    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g'], 'new'));
     await w.topUpWave();
     expect(api.yandexWave).toHaveBeenCalledTimes(1);
     expect(api.yandexWave).toHaveBeenCalledWith('session-old', expect.objectContaining({ queue: ['100:10','101:10','102:10'], count: 4 }));
@@ -1528,7 +1528,7 @@ describe('continuous wave reservoir', () => {
   it('replenishes and resumes when the last playable wave entry fails', async () => {
     const { controller, h } = waveSetup();
     controller.state = {...controller.state,queue:controller.state.queue.slice(0,1)};
-    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g']));
+    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g'], 'new'));
     const start = vi.spyOn(controller,'startAt').mockResolvedValue(undefined);
     await h.advanceAfterFailure();
     await vi.waitFor(() => expect(start).toHaveBeenCalledWith(0,0,'finished'));
@@ -1539,7 +1539,7 @@ describe('continuous wave reservoir', () => {
     const { controller, h } = waveSetup(true);
     controller.state = {...controller.state, queue:controller.state.queue.slice(0,1)};
     controller.instantNext = true;
-    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g']));
+    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g'], 'new'));
     await controller.nextTrack();
     await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('d'));
     expect(api.yandexWave).toHaveBeenCalledTimes(1);
@@ -1550,7 +1550,7 @@ describe('continuous wave reservoir', () => {
     const { controller, h, slot, w } = waveSetup();
     controller.state = { ...controller.state, queue: controller.state.queue.slice(0,1) };
     w.waveRetryAt = Date.now() + 1000;
-    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g']));
+    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g'], 'new'));
     const start = vi.spyOn(controller, 'startAt').mockResolvedValue(undefined);
     try {
       h.onEngine({type:'ended',deck:0,token:slot.token} as MixerEvent);
@@ -1604,26 +1604,23 @@ describe('continuous wave reservoir', () => {
     expect(api.endPlay).toHaveBeenCalledWith(11, 0, 'skip');
   });
 
-  it('applies provider settings to a fresh session while preserving paused audio, the prepared pair and manual entries', async () => {
-    const { controller, h, w, slot } = waveSetup();
-    const incoming = { ...slot, deck: 1, token: 'b-token', trackId: 'b', entryId: 'b-entry' };
-    h.next = { slot: incoming, entry: controller.state.queue[1], plan: pair('b').plan, pending: [] };
+  it('applies provider settings to a fresh session and immediately switches to the new track', async () => {
+    const { controller, w } = waveSetup();
     controller.state = { ...controller.state, status: 'paused', queue: [...controller.state.queue,
       { entryId: 'manual', trackId: 'h', origin: 'user' }] };
-    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g']));
+    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g'], 'new'));
     const start = vi.spyOn(controller, 'startAt').mockResolvedValue(undefined);
+    vi.spyOn(w, 'topUpWave').mockResolvedValue(undefined);
     await controller.refreshYandexWave();
-    expect(api.yandexWave).toHaveBeenCalledWith(null, { queue: ['100:10','101:10'], count: 4 });
-    expect(controller.state.queue.map(e => e.trackId)).toEqual(['a','b','h','d','e','f','g']);
-    expect(h.current).toBe(slot);
-    expect(h.next?.slot).toBe(incoming);
-    expect(controller.state.status).toBe('paused');
-    expect(start).not.toHaveBeenCalled();
+    expect(api.yandexWave).toHaveBeenCalledWith(null, undefined);
+    expect(controller.state.queue.map(e => e.trackId)).toEqual(['d','e','f','g']);
+    expect(start).toHaveBeenCalledWith(0, 0, 'skip');
     expect(w.yandexSession?.batchId).toBe('new');
   });
 
   it('discards a previous refill response after provider settings change', async () => {
     const { controller, w } = waveSetup();
+    vi.spyOn(controller, 'startAt').mockResolvedValue(undefined);
     const old = deferred<ReturnType<typeof batch>>();
     vi.mocked(api.yandexWave).mockReturnValueOnce(old.promise).mockResolvedValueOnce(batch(['e','f','g','h']));
     const previous = w.topUpWave();

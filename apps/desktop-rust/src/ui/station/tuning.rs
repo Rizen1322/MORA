@@ -1,7 +1,7 @@
 use super::*;
 use crate::catalog::yandex::tuning::{Group, Tuning};
 
-const HELP: &str = "Подбор Яндекса из вашего аккаунта. Новые настройки применятся к продолжению волны, текущий трек продолжит играть.";
+const HELP: &str = "Подбор Яндекса из вашего аккаунта. Новые настройки сразу обновят текущий трек и всю очередь волны.";
 
 fn options(group: &Group) -> impl Iterator<Item = (&str, &str)> {
     std::iter::once(("", "По умолчанию")).chain(
@@ -210,9 +210,9 @@ impl Mora {
             "Настроить звучание"
         };
         let detail = if narrow {
-            "Для следующих\nтреков"
+            "Сразу\nв эфир"
         } else {
-            "Для следующих треков"
+            "Сразу в эфир"
         };
         ui.painter().text(
             top + vec2(if narrow { 22. } else { 26. }, 0.),

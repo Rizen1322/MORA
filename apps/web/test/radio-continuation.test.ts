@@ -123,7 +123,7 @@ describe('similar and artist station buttons', () => {
     await startArtistRadio('DVRST', [], '123');
     expect(h.startWave).toHaveBeenCalledWith('yandex', expect.objectContaining({ seed: 'artist:123' }));
     await startSimilar({ ...h.tracks.get('b'), provider: 'yandex', sourceExternalId: '456:789' });
-    expect(h.startWave).toHaveBeenLastCalledWith('yandex', expect.objectContaining({ seed: 'track:456', keepCurrent: true }));
+    expect(h.startWave).toHaveBeenLastCalledWith('yandex', expect.objectContaining({ seed: 'track:456', keepCurrent: false }));
     expect(h.search).not.toHaveBeenCalled();
   });
   it('"similar to this song" keeps the playing song and seeds only from it', async () => {

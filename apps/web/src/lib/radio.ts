@@ -333,7 +333,8 @@ export function startSimilar(t: Track): Promise<void> {
     if (controller.currentEntry?.trackId !== t.id) await controller.playTracks([t.id], 0, context);
     const version = controller.queueVersion, entryId = controller.currentEntry?.entryId;
     const relevant = () => request === buttonRequest && controller.queueVersion === version && controller.currentEntry?.entryId === entryId;
-    if (await yandexRadio(t, relevant, true, t.provider === 'yandex' ? t.sourceExternalId ?? undefined : undefined)) return;
+    const keepCurrent = controller.currentEntry?.trackId !== t.id;
+    if (await yandexRadio(t, relevant, keepCurrent, t.provider === 'yandex' ? t.sourceExternalId ?? undefined : undefined)) return;
     const found = await station([t], controller.state.queue, t, abort.signal, relevant);
     if (!found) return abort.abort();
     if (!found.ranked.length) throw new Error('Не нашли похожих песен. Попробуйте позже или другой трек.');

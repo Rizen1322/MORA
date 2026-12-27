@@ -31,7 +31,7 @@ export function YandexWaveTuning() {
     finally { setSaving(false); }
   };
   return <div className="yandex-wave-tuning" aria-busy={saving}>
-    <p className="ws-help">Подбор Яндекса из вашего аккаунта. Новые настройки применятся к продолжению волны; текущий трек продолжит играть.</p>
+    <p className="ws-help">Подбор Яндекса из вашего аккаунта. Новые настройки сразу обновят текущий трек и очередь волны.</p>
     {!groups && !error && <p role="status" className="ws-help">Получаем настройки Яндекса…</p>}
     {error && <div role="alert" className="ws-error">{error} <button className="btn btn-ghost" onClick={() => setRevision((v) => v + 1)}>Повторить</button></div>}
     {groups?.length === 0 && <p className="ws-help">Яндекс пока не вернул доступные настройки. Попробуйте позже.</p>}
