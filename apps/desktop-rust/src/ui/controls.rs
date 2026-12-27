@@ -402,7 +402,7 @@ impl Mora {
             }
         }
     }
-    pub(super) fn start_wave(&mut self, index: usize) {
+    pub(crate) fn start_wave(&mut self, index: usize) {
         if index >= self.results.len() {
             return;
         }

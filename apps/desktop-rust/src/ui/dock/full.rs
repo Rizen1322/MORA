@@ -81,28 +81,51 @@ impl Mora {
                 let Some(t) = self.player.current() else {
                     return;
                 };
-                let source = if self.player.radio.is_some() {
-                    "Моя волна"
+                let station_active = self.active_station_label().is_some();
+                let source = if let Some(r) = &self.player.radio {
+                    r.choice.display_title()
                 } else if t.entry.is_some() {
-                    "Плейлист"
+                    "Плейлист".into()
                 } else {
                     match &t.source {
-                        library::Source::Remote(kind, _) => kind.name(),
-                        library::Source::Spotify(_) => "Spotify",
-                        _ => "Медиатека",
+                        library::Source::Remote(kind, _) => kind.name().into(),
+                        library::Source::Spotify(_) => "Spotify".into(),
+                        _ => "Медиатека".into(),
                     }
                 };
-                for (name, y, font, c) in [
-                    ("Играет из", 14., FontId::proportional(12.), colors.text),
-                    (source, 33., font("bold", 13.), colors.primary),
-                ] {
-                    ui.painter().text(
-                        top.center_top() + vec2(0., y),
-                        Align2::CENTER_CENTER,
-                        name,
-                        font,
-                        c,
-                    );
+                ui.painter().text(
+                    top.center_top() + vec2(0., 14.),
+                    Align2::CENTER_CENTER,
+                    "Играет из",
+                    FontId::proportional(12.),
+                    colors.text,
+                );
+                let mut job = text::LayoutJob::simple_singleline(
+                    source,
+                    font("bold", 13.),
+                    colors.primary,
+                );
+                job.wrap.max_width = (top.width() - 460.).max(140.);
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                let galley = ui.painter().layout_job(job);
+                let text_pos = top.center_top()
+                    + vec2(if station_active { -12. } else { 0. }, 33.)
+                    - galley.size() * 0.5;
+                let text_right = text_pos.x + galley.size().x;
+                ui.painter().galley(text_pos, galley, colors.primary);
+                if station_active
+                    && icon_button(
+                        ui,
+                        pos2(text_right + 14., top.top() + 33.),
+                        "Отменить и вернуться к «Моей волне»",
+                        icon::X,
+                        14.,
+                        false,
+                    )
+                    .clicked()
+                {
+                    self.reset_station_to_wave();
                 }
                 let queue_w = 396_f32.min(bounds.width() - 24.);
                 let side = queue_w * queue;

@@ -40,6 +40,27 @@ pub struct Choice {
     pub seed: Option<Track>,
     pub focus: Option<String>,
 }
+impl Choice {
+    pub fn station_label(&self) -> Option<String> {
+        if let Some(artist) = self
+            .focus
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(format!("Волна по артисту «{artist}»"))
+        } else if let Some(seed) = &self.seed {
+            Some(format!("Похожее на «{}»", seed.title))
+        } else {
+            None
+        }
+    }
+
+    pub fn display_title(&self) -> String {
+        self.station_label()
+            .unwrap_or_else(|| "Моя волна".into())
+    }
+}
 pub struct Session {
     pub choice: Choice,
     origin: Option<usize>,
@@ -316,6 +337,39 @@ impl Mora {
         self.status = "Подбираем треки…".into();
         self.pending = Some(self.radio_request(self.choice.clone(), &[], true, vec![]));
     }
+    pub fn active_station_label(&self) -> Option<String> {
+        self.player
+            .radio
+            .as_ref()
+            .filter(|r| !r.starting())
+            .and_then(|r| r.choice.station_label())
+    }
+
+    pub fn reset_station_to_wave(&mut self) {
+        let channel = self
+            .player
+            .radio
+            .as_ref()
+            .map(|r| r.choice.channel)
+            .unwrap_or(self.choice.channel);
+        self.choice = Choice {
+            channel,
+            seed: None,
+            focus: None,
+        };
+        if let Some(session) = self.player.radio.as_mut() {
+            session.choice = self.choice.clone();
+            session.restart = true;
+            session.replace_current = true;
+            session.pending = None;
+            session.loading = None;
+            session.retry = Instant::now();
+            session.reserve.clear();
+        } else {
+            self.start_wave(0);
+        }
+    }
+
     pub fn play_station(&mut self, mut t: Track, artist: bool) {
         t.clear_queue_context();
         let channel = match t.source {
@@ -323,6 +377,9 @@ impl Mora {
             Source::Remote(Catalog::Yandex, _) => Channel::Yandex,
             _ => Channel::Online,
         };
+        self.choice.channel = channel;
+        self.choice.seed = None;
+        self.choice.focus = None;
         let choice = Choice {
             channel,
             focus: artist.then(|| t.artist.clone()),
@@ -852,4 +909,60 @@ async fn yandex_tuning_replaces_restored_and_preloaded_recommendations_but_keeps
         ["8", "9"]
     );
     assert!(!m.player.radio.unwrap().restart);
+}
+
+#[test]
+fn station_labels_and_reset_to_wave_work() {
+    let seed = Track::new(
+        "s1".into(),
+        Source::Remote(Catalog::Yandex, "123:45".into()),
+        "Artist".into(),
+    );
+    let mut seed_with_title = seed.clone();
+    seed_with_title.title = "Track".into();
+    seed_with_title.artist = "Artist".into();
+
+    let wave = Choice {
+        channel: Channel::Yandex,
+        seed: None,
+        focus: None,
+    };
+    assert_eq!(wave.station_label(), None);
+    assert_eq!(wave.display_title(), "Моя волна");
+
+    let by_track = Choice {
+        channel: Channel::Yandex,
+        seed: Some(seed_with_title.clone()),
+        focus: None,
+    };
+    assert_eq!(
+        by_track.station_label().as_deref(),
+        Some("Похожее на «Track»")
+    );
+    assert_eq!(by_track.display_title(), "Похожее на «Track»");
+
+    let by_artist = Choice {
+        channel: Channel::Yandex,
+        seed: Some(seed_with_title.clone()),
+        focus: Some("Artist".into()),
+    };
+    assert_eq!(
+        by_artist.station_label().as_deref(),
+        Some("Волна по артисту «Artist»")
+    );
+
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    m.play_station(seed_with_title, true);
+    assert_eq!(
+        m.active_station_label().as_deref(),
+        Some("Волна по артисту «Artist»")
+    );
+    m.reset_station_to_wave();
+    assert_eq!(m.active_station_label(), None);
+    let session = m.player.radio.as_ref().unwrap();
+    assert_eq!(session.choice.channel, Channel::Yandex);
+    assert!(session.choice.seed.is_none());
+    assert!(session.choice.focus.is_none());
+    assert!(session.restart);
+    assert!(session.replace_current);
 }

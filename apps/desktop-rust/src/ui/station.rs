@@ -140,6 +140,7 @@ impl Mora {
                 .as_ref()
                 .and_then(audio::Session::next_plan)
                 .is_some();
+        let has_station = self.active_station_label().is_some();
         let details_progress = motion::toggle(
             ui.ctx(),
             Id::new("wave-details"),
@@ -177,7 +178,12 @@ impl Mora {
             let inside = width - 2. * pad;
             let side = (container * 0.18).clamp(72., 156.).min(inside * 0.43);
             match key {
-                "source" => 2. * pad + 174. + 44. * (visible - 2) as f32,
+                "source" => {
+                    2. * pad
+                        + 174.
+                        + 44. * (visible - 2) as f32
+                        + if has_station { 44. } else { 0. }
+                }
                 "tuning" if yandex => 2. * pad + tuning::yandex_height(ui, state, inside),
                 "tuning" => 2. * pad + 358. + if inside < 334. { 21. } else { 0. },
                 "onAir" => {
@@ -450,6 +456,37 @@ impl Mora {
                 self.save_settings();
                 self.shell.wave_autostart = false;
                 self.preview();
+            }
+            y += 44.;
+        }
+        if let Some(station) = self.active_station_label() {
+            let pill = rect(pos2(r.left(), y + 2.), r.width(), 36.);
+            ui.painter().rect(
+                pill,
+                9,
+                c.accent.gamma_multiply(0.12),
+                Stroke::new(1_f32, c.accent.gamma_multiply(0.45)),
+                StrokeKind::Inside,
+            );
+            label(
+                ui,
+                pill.left_center() + vec2(12., 0.),
+                &station,
+                12.5,
+                c.primary,
+                r.width() - 48.,
+            );
+            if icon_button(
+                ui,
+                pill.right_center() - vec2(18., 0.),
+                "Отменить и вернуться к «Моей волне»",
+                icon::X,
+                15.,
+                false,
+            )
+            .clicked()
+            {
+                self.reset_station_to_wave();
             }
             y += 44.;
         }

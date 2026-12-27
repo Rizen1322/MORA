@@ -80,10 +80,14 @@ impl Mora {
             self.open_track_artist(&t.clone(), &name);
             return;
         }
+        let source_text = match self.active_station_label() {
+            Some(station) => format!("{} · {}", source_title(source), station),
+            None => source_title(source).into(),
+        };
         label(
             content,
             info + vec2(0., 11.),
-            source_title(source),
+            &source_text,
             12.,
             c.text,
             text_w,
