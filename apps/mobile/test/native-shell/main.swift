@@ -181,6 +181,25 @@ print("MORA discovery: catalog, audio provider, routes and account state")
 precondition(MoraFeed.resolve("yandex", linked: false) == .duo)
 precondition(MoraFeed.resolve("ytmusic", linked: false) == .duo)
 precondition(MoraFeed.choices(linked: true) == [.duo, .soundcloud, .yandex])
+func discovery(_ provider: MoraFeed, _ seed: String, account: Int = 1, offline: Bool = false, retry: Int = 0) -> MoraFeedRequest {
+    MoraFeedRequest(feed: provider, account: account, seed: seed, offline: offline, retry: retry)
+}
+let warm = discovery(.yandex, "A")
+precondition(warm == discovery(.yandex, "B"))
+precondition(!warm.canKeep(discovery(.yandex, "A", account: 2)))
+precondition(!warm.canKeep(discovery(.yandex, "A", offline: true)))
+precondition(discovery(.yandex, "A", retry: 1).canKeep(warm))
+precondition(!warm.canKeep(discovery(.duo, "A")))
+precondition(discovery(.duo, "A") != discovery(.duo, "B"))
+precondition(discovery(.duo, "B").canKeep(discovery(.duo, "A")))
+var tide = MoraTidePhase()
+tide.setSpeed(0.65, at: 0)
+let phaseAtTap = tide.value(at: 1234)
+tide.setSpeed(1.65, at: 1234)
+precondition(tide.value(at: 1234) == phaseAtTap)
+precondition(abs(tide.value(at: 1235) - phaseAtTap - 1.65) < 1e-8)
+tide.setSpeed(0, at: 1235)
+precondition(tide.value(at: 2000) == tide.value(at: 1235))
 let arcTracks = MoraFeed.duo.combine([
     "ytmusic": [["externalId":"a"], ["externalId":"b"]],
     "youtube": [["externalId":"x","playable":false], ["externalId":"c"], ["externalId":"a"]]

@@ -23,6 +23,7 @@ struct NativeDownloadsView: View {
     @State private var busy = false
     @State private var refreshing = false
     @State private var pollEpoch = 0
+    private var visible: Bool { scenePhase == .active && store.path == "/downloads" && !store.sheetOpen }
     @State private var confirmation: Confirmation?
     private enum Confirmation: Identifiable {
         case clear, remove(NativeTrack), cancel(NativeDownloadsState.Job)
@@ -207,8 +208,8 @@ struct NativeDownloadsView: View {
     var body: some View {
         downloadList
         .refreshable { await refresh() }
-        .task(id: "\(pollEpoch)|\(scenePhase == .active)") {
-            guard scenePhase == .active else { return }
+        .task(id: "\(pollEpoch)|\(visible)") {
+            guard visible else { return }
             while !Task.isCancelled {
                 await refresh()
                 if downloads.active.isEmpty && analysis?.isWorking != true { break }
@@ -216,6 +217,7 @@ struct NativeDownloadsView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NativeDownloadManager.changed)) { _ in
+            guard visible else { return }
             let wasEmpty = downloads.active.isEmpty
             updateNative()
             if wasEmpty && !downloads.active.isEmpty { pollEpoch &+= 1 }
@@ -301,7 +303,8 @@ struct NativeDownloadsView: View {
             try Task.checkCancellation()
             try downloads.receive(response); error = nil
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
-        if let st = try? await NativeServerApp.request("GET", "/api/analysis/status") {
+        guard !Task.isCancelled else { return }
+        if let st = try? await NativeServerApp.request("GET", "/api/analysis/status"), !Task.isCancelled {
             let next = AnalysisStatus(
                 total: (st["total"] as? NSNumber)?.intValue ?? 0,
                 done: (st["done"] as? NSNumber)?.intValue ?? 0,

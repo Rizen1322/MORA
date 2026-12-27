@@ -522,6 +522,41 @@ struct NativeSearchResults {
     var isEmpty: Bool { tracks.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty }
 }
 
+/// Only inputs that actually change a catalog request belong in the task identity.
+struct MoraFeedRequest: Equatable {
+    let feed: MoraFeed
+    let account: Int
+    let seed: String
+    let offline: Bool
+    let retry: Int
+
+    init(feed: MoraFeed, account: Int, seed: String, offline: Bool, retry: Int) {
+        self.feed = feed
+        self.account = feed == .yandex ? account : 0
+        self.seed = feed == .yandex ? "" : String(seed.prefix(180))
+        self.offline = offline
+        self.retry = retry
+    }
+
+    func canKeep(_ previous: Self?) -> Bool {
+        guard let previous else { return false }
+        return !offline && !previous.offline && previous.feed == feed && previous.account == account
+    }
+}
+
+/// Advance continuously across Play/Pause, even after a long session.
+struct MoraTidePhase {
+    private var anchor = ProcessInfo.processInfo.systemUptime
+    private var phase = 0.0
+    private var speed = 0.0
+    func value(at now: TimeInterval) -> Double { phase + max(0, now - anchor) * speed }
+    mutating func setSpeed(_ rate: Double, at now: TimeInterval) {
+        phase = value(at: now)
+        anchor = now
+        speed = rate
+    }
+}
+
 /// The recommendation catalog is independent of the current playback queue.
 enum MoraFeed: String, CaseIterable {
     case duo, soundcloud, yandex

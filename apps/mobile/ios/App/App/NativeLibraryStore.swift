@@ -128,13 +128,6 @@ final class NativeLibraryStore {
                         value["catalogArtists"] = [["id": id, "name": name]]
                     }
                 }
-                if let raw = (row["source_meta"] as? String)?.data(using: .utf8),
-                   let metadata = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
-                    value["catalogArtists"] = metadata["catalogArtists"]
-                    if let id = metadata["artistId"] as? String, let name = row["artist"] as? String {
-                        value["catalogArtists"] = [["id": id, "name": name]]
-                    }
-                }
                 if let track = NativeTrack(value) {
                     if track.offline && track.pinned { offlinePaths[id] = Self.offlinePath(row) }
                     all.append(track)

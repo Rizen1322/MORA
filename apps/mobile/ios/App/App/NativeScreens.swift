@@ -553,10 +553,10 @@ struct NativeAmbientGlow: View {
 struct NativeBlurredCover: View {
     let url: String?
     var monogram: String? = nil
-    @State private var blurred: UIImage?
+    @State private var blurred: (url: String, image: UIImage)?
 
     var body: some View {
-        let hit = NativeCovers.cachedBlur(url) ?? blurred
+        let hit = NativeCovers.cachedBlur(url) ?? (blurred?.url == url ? blurred?.image : nil)
         ZStack {
             if let hit {
                 Image(uiImage: hit).resizable().scaledToFill()
@@ -571,8 +571,9 @@ struct NativeBlurredCover: View {
         .accessibilityHidden(true)
         .task(id: url ?? "") {
             guard let url, !url.isEmpty else { blurred = nil; return }
-            if let cached = NativeCovers.cachedBlur(url) { blurred = cached; return }
-            blurred = await NativeCovers.blurredImage(url)
+            let result = await NativeCovers.blurredImage(url)
+            guard !Task.isCancelled else { return }
+            blurred = result.map { (url, $0) }
         }
     }
 }
@@ -709,7 +710,26 @@ private struct MoraDiscovery: View {
         _saved = saved
     }
     @State private var songs: [[String: Any]] = []
-    @State private var loaded: MoraFeed?
+    @State private var displayed: MoraFeedRequest?
+    private var request: MoraFeedRequest {
+        MoraFeedRequest(feed: feed, account: store.catalog.yandexGeneration, seed: seed,
+                        offline: store.offline, retry: retry)
+    }
+    private var loaded: MoraFeed? {
+        let desired = request
+        return desired == displayed || desired.canKeep(displayed) ? desired.feed : nil
+    }
+    private struct SongCard: Identifiable {
+        let id: String
+        let index: Int
+        let item: [String: Any]
+    }
+    private var cards: [SongCard] {
+        songs.enumerated().compactMap { index, item in
+            guard let id = item["externalId"] as? String else { return nil }
+            return SongCard(id: feed.rawValue + "/" + id, index: index, item: item)
+        }
+    }
     @State private var error: String?
     @State private var retry = 0
     @State private var starting = false
@@ -728,7 +748,8 @@ private struct MoraDiscovery: View {
         store.artistStations.first?.artist ?? store.favoriteArtists.first?.name ?? store.recentlyPlayedTracks.first?.artist ?? ""
     }
     private var title: String {
-        feed == .yandex ? "Для вас в Яндекс Музыке" : seed.isEmpty ? "Новая музыка" : "Больше от \(seed)"
+        let artist = loaded == feed ? (displayed?.seed ?? seed) : seed
+        return feed == .yandex ? "Для вас в Яндекс Музыке" : artist.isEmpty ? "Новая музыка" : "Больше от \(artist)"
     }
     private var station: NativeWaveSource? {
         if store.offline { return .own }
@@ -812,7 +833,7 @@ private struct MoraDiscovery: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
-                        ForEach(Array(songs.prefix(6).indices), id: \.self) { i in song(songs[i], at: i, compact: false) }
+                        ForEach(cards.prefix(6)) { card in song(card.item, at: card.index, compact: false) }
                     }.scrollTargetLayout()
                 }
                 .id(feed)
@@ -826,8 +847,8 @@ private struct MoraDiscovery: View {
         }
         .navigationDestination(isPresented: $allTracks) {
             List {
-                ForEach(Array(songs.indices), id: \.self) { i in
-                    song(songs[i], at: i, compact: true).listRowBackground(Color.clear)
+                ForEach(loaded == feed ? cards : []) { card in
+                    song(card.item, at: card.index, compact: true).listRowBackground(Color.clear)
                 }
             }
             .listStyle(.plain)
@@ -850,7 +871,7 @@ private struct MoraDiscovery: View {
                 store.primeYandex([["externalId": id]], tapped: true, probe: false)
             }
         }
-        .task(id: "\(feed.rawValue)-\(retry)-\(store.offline)-\(seed)") { await reload(feed) }
+        .task(id: request) { [request] in await reload(request) }
     }
 
     private func song(_ item: [String: Any], at i: Int, compact: Bool) -> some View {
@@ -884,9 +905,11 @@ private struct MoraDiscovery: View {
         }.frame(width: compact ? nil : 150, alignment: .leading)
     }
 
-    @MainActor private func reload(_ key: MoraFeed) async {
+    @MainActor private func reload(_ target: MoraFeedRequest) async {
+        guard !Task.isCancelled, target == request else { return }
+        let key = target.feed
         let filters = store.homeFilters
-        var query = seed.isEmpty ? "new music" : String(seed.prefix(180))
+        var query = target.seed.isEmpty ? "new music" : target.seed
         if key != .yandex { query = filters.searchQuery(query) }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         error = nil
@@ -894,14 +917,15 @@ private struct MoraDiscovery: View {
             cache.removeAll()
             songs = []
             error = "Подборки появятся, когда вернётся сеть."
-            loaded = key
+            displayed = target
             return
         }
         if let entry = cache[key], entry.query == query, Date().timeIntervalSince(entry.date) < 120 {
-            apply(entry.items, for: key)
+            apply(entry.items, for: target)
             return
         }
-        loaded = nil
+        let keepVisible = target.canKeep(displayed) && !songs.isEmpty
+        if !keepVisible { displayed = nil; songs = [] }
         var batches: [String: [[String: Any]]] = [:]
         var failure: String?
         do {
@@ -920,16 +944,21 @@ private struct MoraDiscovery: View {
                 } catch { failure = error.localizedDescription }
             }
         } catch { failure = error.localizedDescription }
-        guard !Task.isCancelled, feed == key else { return }
+        guard !Task.isCancelled, request == target else { return }
         let combined = key.combine(batches)
         if key == .yandex { store.primeYandex(combined) }
         let items = key == .yandex ? combined : NativeWaveState.ranked(combined, filters: filters, library: store.byId)
         if items.isEmpty {
+            if keepVisible {
+                retuneEntry = nil
+                store.show(failure ?? "Подборку не удалось обновить")
+                return
+            }
             error = failure ?? "Сейчас нет доступных треков."
         } else if key != .yandex {
             cache[key] = CachedFeed(query: query, date: Date(), items: items)
         }
-        apply(items, for: key)
+        apply(items, for: target)
         guard let entry = retuneEntry else { return }
         retuneEntry = nil
         let queue = NativeQueueController.shared
@@ -947,10 +976,15 @@ private struct MoraDiscovery: View {
         }
     }
 
-    private func apply(_ items: [[String: Any]], for key: MoraFeed) {
-        withAnimation(reduced ? nil : .spring(response: 0.4, dampingFraction: 0.83)) {
+    private func apply(_ items: [[String: Any]], for target: MoraFeedRequest) {
+        let keeping = target.canKeep(displayed)
+        if keeping, NSArray(array: songs).isEqual(to: items) {
+            if displayed != target { displayed = target }
+            return
+        }
+        withAnimation(reduced || keeping ? nil : .spring(response: 0.4, dampingFraction: 0.83)) {
             songs = items
-            loaded = key
+            displayed = target
         }
     }
 }
@@ -1086,11 +1120,11 @@ private struct MoraCatalogRail: View {
                     .scrollClipDisabled()
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 44)
+                ProgressView().frame(maxWidth: .infinity, minHeight: 196)
             }
         }
         .task(id: attempt, priority: .background) {
-            items = nil
+            if items?.isEmpty == true { items = nil }
             let releases = block == .releases
             do {
                 try await Task.sleep(for: .milliseconds(500))
@@ -1100,9 +1134,9 @@ private struct MoraCatalogRail: View {
                 case .duo: rows = try await store.catalog.publicCatalog?.discovery(releases: releases)
                 case .soundcloud: rows = try await store.catalog.soundcloud?.discovery(releases: releases)
                 }
-                if !Task.isCancelled { items = rows ?? [] }
+                if !Task.isCancelled, items == nil || rows?.isEmpty == false { items = rows ?? [] }
             } catch {
-                if !Task.isCancelled { items = [] }
+                if !Task.isCancelled && items == nil { items = [] }
             }
         }
     }
@@ -1287,7 +1321,8 @@ struct NativeHomeView: View {
         case .liked: rail("Любимое", Array(store.liked.prefix(16)), type: "liked", all: "/liked")
         case .playlists: playlists
         case .releases, .charts:
-            MoraCatalogRail(feed: feed, block: block, font: titleFont(.title3)).id(block.rawValue + "-" + feed.rawValue)
+            MoraCatalogRail(feed: feed, block: block, font: titleFont(.title3))
+                .id("\(block.rawValue)-\(feed.rawValue)-\(feed == .yandex ? store.catalog.yandexGeneration : 0)")
         default: EmptyView()
         }
     }
@@ -1661,6 +1696,8 @@ private struct MoraTide: View {
     let active: Bool
     @State private var visible = true
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var phase = MoraTidePhase()
     static let skyRows = 12
     static let sceneRows = 46
 
@@ -1685,6 +1722,10 @@ private struct MoraTide: View {
         return n - floor(n)
     }
 
+    private static let cellNoise: [Double] = (0..<99).flatMap { column in
+        (-skyRows..<sceneRows).map { row in noise(column + row * 109) }
+    }
+
     private func render(_ context: CGContext, size: CGSize, time: Double) {
         let colors = palette
         var letters = [[CGGlyph]](repeating: [], count: colors.count)
@@ -1698,7 +1739,7 @@ private struct MoraTide: View {
             let cliff = 34 - 11 * edge * edge * edge + 2 * sin(i * 0.19 + 2) + Self.noise(column)
             let city = 31 - floor(Self.noise(column / 4) * 12) * (edge + 0.54)
             for row in -Self.skyRows..<Self.sceneRows {
-                let j = Double(row), n = Self.noise(column + row * 109)
+                let j = Double(row), n = Self.cellNoise[column * (Self.skyRows + Self.sceneRows) + row + Self.skyRows]
                 var glyph = 0, color = 0
                 var drift = CGPoint.zero
                 if row < 31 {
@@ -1765,12 +1806,16 @@ private struct MoraTide: View {
     }
 
     var body: some View {
-        let running = active && visible && !reduced
-        TimelineView(.animation(minimumInterval: playing ? 1.0 / 60.0 : 1.0 / 30.0, paused: !running)) { frame in
-            let time = reduced ? 0 : frame.date.timeIntervalSinceReferenceDate * (playing ? 1.65 : 0.65)
+        let running = active && visible && !reduced && scenePhase == .active
+        let rate = running ? (playing ? 1.65 : 0.65) : 0.0
+        TimelineView(.animation(minimumInterval: playing ? 1.0 / 60.0 : 1.0 / 30.0, paused: !running)) { _ in
+            let time = reduced ? 0 : phase.value(at: ProcessInfo.processInfo.systemUptime)
             Canvas { graphics, size in
                 graphics.withCGContext { render($0, size: size, time: time) }
             }
+        }
+        .onChange(of: rate, initial: true) { _, value in
+            phase.setSpeed(value, at: ProcessInfo.processInfo.systemUptime)
         }
         .onGeometryChange(for: Bool.self) { proxy in
             let frame = proxy.frame(in: .scrollView(axis: .vertical))
@@ -1866,7 +1911,7 @@ private struct NativeWaveHero: View {
                         if option == feed || option == preview?.target {
                             let direction = option == feed ? 0 : CGFloat(preview?.direction ?? 0)
                             MoraTide(feed: option, playing: option == feed && playing,
-                                     active: store.activeTab == .home && store.screen == .home)
+                                     active: store.activeTab == .home && store.screen == .home && !store.sheetOpen)
                                 .offset(x: travel - direction * geo.size.width)
                                 .transition(.opacity)
                         }
