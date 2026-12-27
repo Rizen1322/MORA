@@ -523,7 +523,7 @@ public class MoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                 var safeSource = source
                 safeSource.removeValue(forKey: "substitutes")
                 let request = try await NativeMediaLoader(http: http).backgroundRequest(safeSource, ticket: NativePreparationTicket())
-                let job = try NativeDownloadManager.shared.add(trackId: trackId, title: call.getString("title") ?? "Трек", artist: call.getString("artist") ?? "",
+                let job = try await NativeDownloadManager.shared.add(trackId: trackId, title: call.getString("title") ?? "Трек", artist: call.getString("artist") ?? "",
                     album: call.getString("album") ?? "", duration: duration, request: request, limit: Int64(limit))
                 call.resolve(["id": job.id])
             } catch { call.reject(error.localizedDescription) }

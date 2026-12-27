@@ -14,6 +14,8 @@ import Network
     private var started: [String: Date] = [:]
     private var readyFiles: [String: URL] = [:]
     private let io = DispatchQueue(label: "ru.mora.download-io", qos: .utility)
+    private let insertions = NativeDownloadInsertions()
+    private var pendingAdds: [String: String] = [:]
     private var lastSave = Date.distantPast
     private var limitBytes: Int64 = 512 * 1024 * 1024
     private var serverAvailableBytes: Int64?
@@ -168,7 +170,7 @@ import Network
     }
 
     private func needsDownload(_ id: String) -> Bool {
-        resolving[id] == nil && localFile(id) == nil && !jobs.contains { $0.trackId == id && tasks[$0.id] != nil }
+        resolving[id] == nil && pendingAdds[id] == nil && localFile(id) == nil && !jobs.contains { $0.trackId == id && tasks[$0.id] != nil }
     }
 
     private func enqueue(trackId: String, album: String, batch: NativeDownloadBatch?, automatic: Bool) async throws -> Bool {
@@ -196,7 +198,7 @@ import Network
                 try Task.checkCancellation()
                 guard resolving[trackId] == token else { throw CancellationError() }
                 guard let current, !current.active.contains(trackId) else { return false }
-                _ = try add(trackId: trackId, title: item["title"] as? String ?? "Трек", artist: item["artist"] as? String ?? "",
+                _ = try await add(trackId: trackId, title: item["title"] as? String ?? "Трек", artist: item["artist"] as? String ?? "",
                             album: album, duration: (item["duration"] as? NSNumber)?.doubleValue ?? 0,
                             request: request, limit: current.limit, automatic: automatic)
                 return true
@@ -207,7 +209,9 @@ import Network
         _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": trackId])
         return true
     }
-    func add(trackId: String, title: String, artist: String, album: String, duration: Double, request: URLRequest, limit: Int64, automatic: Bool = false) throws -> NativeDownloadJob {
+    func add(trackId: String, title: String, artist: String, album: String, duration: Double, request: URLRequest, limit: Int64, automatic: Bool = false) async throws -> NativeDownloadJob {
+        try Task.checkCancellation()
+        guard pendingAdds[trackId] == nil else { throw CancellationError() }
         guard let root = Self.root, !trackId.isEmpty, trackId.utf8.count <= 512, duration.isFinite, duration > 0, duration <= 86400,
               request.url?.scheme == "https", request.url?.user == nil, request.url?.password == nil else { throw failure("Источник фоновой загрузки недоступен") }
         if let existing = jobs.first(where: { $0.trackId == trackId && (tasks[$0.id] != nil || ($0.state == .done && localFile(trackId) != nil)) }) { return existing }
@@ -216,26 +220,43 @@ import Network
         UserDefaults.standard.set(available, forKey: "mora.downloads.serverAvailableBytes")
         let estimate = Int64(min(duration, 86400) * 40000)
         guard estimate <= cacheBudget else { throw failure("Недостаточно места или превышен лимит кэша") }
-        var protected = currentPinnedSet()
-        protected.insert(trackId)
-        evictOldestIfNeeded(protecting: protected, reserveBytes: estimate)
-        let occupied = occupiedBytes()
         let free = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? 0
-        guard occupied + estimate <= cacheBudget, estimate + 64 * 1024 * 1024 < free else { throw failure("Недостаточно места или превышен лимит кэша") }
+        guard estimate + 64 * 1024 * 1024 < free else { throw failure("Недостаточно места или превышен лимит кэша") }
         var job = NativeDownloadJob(trackId: trackId, title: title, artist: artist, album: album, duration: duration, expectedBytes: estimate)
-        var request = request
-        request.allowsCellularAccess = !wifiOnly
-        request.allowsExpensiveNetworkAccess = !wifiOnly
-        let task = session.downloadTask(with: request)
-        task.taskDescription = job.id
-        if automatic { task.priority = URLSessionTask.lowPriority }
-        job.state = wifiOnly && !wifi ? .queued : .downloading
-        let previous = jobs
-        jobs.removeAll { $0.trackId == trackId }
-        jobs.append(job)
-        do { try save() } catch { jobs = previous; task.cancel(); throw error }
-        tasks[job.id] = task; started[job.id] = .now
-        task.resume(); notifyChanged()
+        pendingAdds[trackId] = job.id
+        defer { if pendingAdds[trackId] == job.id { pendingAdds[trackId] = nil } }
+        do {
+            try await insertions.persist(on: io, to: root.appendingPathComponent("queue.json")) {
+                guard pendingAdds[trackId] == job.id else { throw CancellationError() }
+                var protected = currentPinnedSet()
+                protected.insert(trackId)
+                evictOldestIfNeeded(protecting: protected, reserveBytes: estimate)
+                guard occupiedBytes() + estimate <= min(available, cacheBudget) else {
+                    throw failure("Недостаточно места или превышен лимит кэша")
+                }
+                job.state = wifiOnly && !wifi ? .queued : .downloading
+                var snapshot = snapshotJobsForDisk()
+                snapshot.removeAll { $0.trackId == trackId }
+                snapshot.append(job)
+                return snapshot
+            } commit: {
+                jobs.removeAll { $0.trackId == trackId }
+                jobs.append(job)
+                var request = request
+                request.allowsCellularAccess = !wifiOnly
+                request.allowsExpensiveNetworkAccess = !wifiOnly
+                let task = session.downloadTask(with: request)
+                task.taskDescription = job.id
+                if automatic { task.priority = URLSessionTask.lowPriority }
+                tasks[job.id] = task; started[job.id] = .now
+                task.resume(); notifyChanged()
+            }
+        } catch {
+            // A cancelled insertion may already be on disk. Restore the live queue,
+            // including any progress, removals or completions since the write began.
+            publish(force: true)
+            throw error
+        }
         return job
     }
     func action(_ id: String, _ action: String) throws {
@@ -363,6 +384,7 @@ import Network
     }
     func remove(_ trackId: String) throws {
         guard let root = Self.root else { return }
+        if pendingAdds.removeValue(forKey: trackId) != nil { insertions.queueChanged() }
         resolving[trackId] = nil
         for job in jobs where job.trackId == trackId {
             tasks.removeValue(forKey: job.id)?.cancel()
@@ -372,7 +394,8 @@ import Network
         jobs.removeAll { $0.trackId == trackId }; readyFiles.removeValue(forKey: trackId); try save(); notifyChanged()
     }
     func remapTracks(_ mapping: [String: String]) {
-        for id in mapping.keys { resolving[id] = nil }
+        for id in mapping.keys { resolving[id] = nil; pendingAdds[id] = nil }
+        for id in mapping.values { pendingAdds[id] = nil }
         for i in jobs.indices { jobs[i].trackId = mapping[jobs[i].trackId] ?? jobs[i].trackId }
         rebuildReadyFilesCache()
         publish(force: true)
@@ -389,6 +412,7 @@ import Network
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "MORADownload", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     private func save() throws {
+        insertions.queueChanged()
         let payload = try encodedQueueData()
         guard let root = Self.root else { throw failure("Общая папка MORA недоступна") }
         let file = root.appendingPathComponent("queue.json")
@@ -413,6 +437,7 @@ import Network
     }
     private func publish(force: Bool = false) {
         guard force || Date().timeIntervalSince(lastSave) >= 0.5 else { return }
+        insertions.queueChanged()
         if let root = Self.root {
             let file = root.appendingPathComponent("queue.json")
             let snapshot = snapshotJobsForDisk()

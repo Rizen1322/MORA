@@ -66,4 +66,53 @@ let cancelled = Task { @MainActor in
 }
 cancelled.cancel()
 do { _ = try await cancelled.value; preconditionFailure("Cancellation ignored") } catch is CancellationError {}
+@MainActor func checkInsertions() async throws {
+    let writer = NativeDownloadInsertions()
+    let io = DispatchQueue(label: "fixture.queue.io")
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("queue.json")
+    let seed = NativeDownloadJob(trackId: "seed", title: "", artist: "", album: "", duration: 1, expectedBytes: 10)
+    var live = [seed], attempts = 0
+    func read() -> [NativeDownloadJob] {
+        try! JSONDecoder().decode([NativeDownloadJob].self, from: Data(contentsOf: file))
+    }
+    // Delay the first disk write until the main actor has processed a concurrent
+    // completion. The first snapshot must be rebuilt before either transfer starts.
+    io.suspend()
+    _ = try await NativeDownloadBatch.run(["a", "b"], automatic: false, check: { nil }) { id, _ in
+        let next = NativeDownloadJob(trackId: id, title: "", artist: "", album: "", duration: 1, expectedBytes: 10)
+        try await writer.persist(on: io, to: file) {
+            attempts += 1
+            if attempts == 1 {
+                Task { @MainActor in
+                    live[0].finish(.success(10))
+                    writer.queueChanged()
+                    io.resume()
+                }
+            }
+            return live + [next]
+        } commit: {
+            precondition(live[0].state == .done && read() == live + [next])
+            live.append(next)
+        }
+        return true
+    }
+    precondition(attempts == 3 && Set(live.map(\.trackId)) == ["seed", "a", "b"] && read() == live)
+    do {
+        try await writer.persist(on: io, to: directory) { [] } commit: {
+            preconditionFailure("Started without a durable queue")
+        }
+        preconditionFailure("Unexpected success writing to a directory")
+    } catch { precondition(read() == live) }
+    let cancelled = Task { @MainActor in
+        try await writer.persist(on: io, to: file) {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return live
+        } commit: { preconditionFailure("Started a cancelled download") }
+    }
+    do { try await cancelled.value; preconditionFailure("Expected cancellation") } catch is CancellationError {}
+}
+try await checkInsertions()
 print("Native download queue passed")

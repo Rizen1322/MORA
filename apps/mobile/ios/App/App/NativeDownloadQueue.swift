@@ -51,6 +51,44 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
     static func retryDelay(attempt: Int) -> Double { min(300, pow(2, Double(max(0, min(10, attempt)))) * 5) }
 }
 
+/// Additions share the manager's serial disk queue with progress and completion.
+/// Hold only the insertion slot across the write, never the main thread. Other
+/// mutations remain authoritative and can invalidate a snapshot while it writes.
+@MainActor final class NativeDownloadInsertions {
+    private var writing = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var revision: UInt = 0
+
+    func queueChanged() { revision &+= 1 }
+
+    func persist(on io: DispatchQueue, to file: URL, snapshot: () throws -> [NativeDownloadJob],
+                 commit: () -> Void) async throws {
+        if writing { await withCheckedContinuation { waiting.append($0) } }
+        writing = true
+        defer {
+            if waiting.isEmpty { writing = false }
+            else { waiting.removeFirst().resume() }
+        }
+        while true {
+            try Task.checkCancellation()
+            let jobs = try snapshot()
+            let expected = revision
+            try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
+                io.async {
+                    result.resume(with: Result {
+                        let data = try JSONEncoder().encode(jobs)
+                        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    })
+                }
+            }
+            try Task.checkCancellation()
+            guard expected == revision else { continue }
+            commit()
+            return
+        }
+    }
+}
+
 /// One /api/downloads scan walks the entire server cache. Share it briefly while
 /// resolving links, without sharing the per-file disk checks or reservations.
 struct NativeDownloadBatch {
