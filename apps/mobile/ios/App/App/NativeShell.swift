@@ -478,6 +478,26 @@ extension MoraRootViewController {
                     guard host.snapshot["playing"] as? Bool == true, host.snapshot["entryId"] as? String == before.first else {
                         throw NativeShellError.page
                     }
+                    // Reopen through the mini player and feed the pan handler before presentation completes.
+                    try await wait("mini player ready for early swipe", 4) {
+                        self.miniPlayerSourceView != nil && self.transitionCoordinator == nil
+                    }
+                    status = "early swipe during full player presentation"
+                    shell.openPlayer()
+                    guard let reopened = presentedViewController as? NativePlayerHostingController,
+                          reopened !== sheet else { throw NativeShellError.page }
+                    var finishes = 0
+                    let finish = reopened.rootView.model.onFinish
+                    reopened.rootView.model.onFinish = { action in
+                        finishes += 1
+                        finish?(action)
+                    }
+                    guard reopened.checkEarlySwipe() else { throw NativeShellError.page }
+                    try await wait("early swipe returns to mini player", 4) {
+                        self.presentedViewController == nil && self.miniPlayerSourceView != nil && finishes == 1
+                    }
+                    guard host.snapshot["playing"] as? Bool == true, host.snapshot["entryId"] as? String == before.first,
+                          queue.entries.map(\.entryId) == before else { throw NativeShellError.page }
                 }
             }
             try await queue.command("pause")
@@ -1113,7 +1133,7 @@ final class NativeShellStore: ObservableObject {
     private var bannerTask: DispatchWorkItem?
     private var reactions = NativeReactionOutbox()
     private var sendingReactions = false
-    private var sheetOpen = false
+    @Published private(set) var sheetOpen = false
     private var pending: (path: String, at: Date)?
     private var navHistory: [String] = []
     private var stationWrite: DispatchWorkItem?
@@ -1631,8 +1651,9 @@ final class NativeShellStore: ObservableObject {
             Task.detached(priority: .utility) { [weak self] in
                 let color = NativeCovers.dominantColor(from: art)
                 await MainActor.run {
+                    guard let self, self.ambientKey == key else { return }
                     MoraThemeManager.shared.updateDynamic(from: art)
-                    guard let self, self.ambientKey == key, self.ambientColor != color else { return }
+                    guard self.ambientColor != color else { return }
                     self.ambientColor = color
                 }
             }
@@ -1646,8 +1667,9 @@ final class NativeShellStore: ObservableObject {
                 Task.detached(priority: .utility) { [weak self] in
                     let color = NativeCovers.dominantColor(from: cached)
                     await MainActor.run {
+                        guard let self, self.ambientKey == key else { return }
                         MoraThemeManager.shared.updateDynamic(from: cached)
-                        guard let self, self.ambientKey == key, self.ambientColor != color else { return }
+                        guard self.ambientColor != color else { return }
                         self.ambientColor = color
                     }
                 }
@@ -1655,8 +1677,9 @@ final class NativeShellStore: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let img = await NativeCovers.image(coverUrl) else { return }
                     let color = await Task.detached(priority: .utility) { NativeCovers.dominantColor(from: img) }.value
+                    guard let self, self.ambientKey == key else { return }
                     MoraThemeManager.shared.updateDynamic(from: img)
-                    guard let self, self.ambientKey == key, self.ambientColor != color else { return }
+                    guard self.ambientColor != color else { return }
                     self.ambientColor = color
                 }
             }
@@ -2971,7 +2994,7 @@ struct NativeCover: View {
     var monogram: String? = nil
     var aspectSquare: Bool = false
     var topAligned: Bool = false
-    @State private var loaded: UIImage?
+    @State private var loaded: (key: String, image: UIImage)?
     @State private var retryTick = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -2982,7 +3005,7 @@ struct NativeCover: View {
     var body: some View {
         let embKey = embedded.map(Self.embeddedKey)
         let cachedHit = image ?? embKey.flatMap { NativeCovers.cachedEmbedded($0) } ?? NativeCovers.cached(url)
-        let shown = cachedHit ?? loaded
+        let shown = cachedHit ?? (loaded?.key == (embKey ?? url) ? loaded?.image : nil)
         let artwork = ZStack {
             if let shown {
                 Image(uiImage: shown).resizable().scaledToFill()
@@ -3012,20 +3035,21 @@ struct NativeCover: View {
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .accessibilityHidden(true)
         .onReceive(NotificationCenter.default.publisher(for: NativeCovers.retryNotification)) { _ in
-            if image == nil && url != nil && loaded == nil && NativeCovers.cached(url) == nil {
+            if image == nil && url != nil && shown == nil {
                 retryTick &+= 1
             }
         }
         .task(id: "\(embKey ?? url ?? "")|\(retryTick)") {
             guard image == nil else { return }
+            guard let key = embKey ?? url else { loaded = nil; return }
+            let result: UIImage?
             if let embedded, let embKey {
-                loaded = await NativeCovers.embeddedImage(id: embKey, b64: embedded)
-            } else if let url {
-                if let hit = NativeCovers.cached(url) { loaded = hit; return }
-                loaded = await NativeCovers.image(url)
+                result = await NativeCovers.embeddedImage(id: embKey, b64: embedded)
             } else {
-                loaded = nil
+                result = await NativeCovers.image(key)
             }
+            guard !Task.isCancelled else { return }
+            loaded = result.map { (key, $0) }
         }
     }
 }

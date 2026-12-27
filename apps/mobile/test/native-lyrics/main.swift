@@ -23,6 +23,42 @@ check(abs(parsed[1].time - 1.5) < 0.001 && parsed[1].text == "Chorus line", "sor
 check(abs(parsed[2].time - 5.0) < 0.001 && parsed[2].text == "Middle line", "colon fractional separator")
 check(abs(parsed[3].time - 9.5) < 0.001 && parsed[3].text == "Chorus line", "second chorus stamp")
 
+let partial = NativeLyricsParser.parseLrc("[00:10.00]<00:10.00>AB <00:10.90>CD\n[00:12.00]EF")
+let complete = NativeLyricsParser.parseLrc("[00:10.00]<00:10.00>AB <00:10.90>CD<00:11.20>")
+check(partial[0].words.map(\.time) == [10, 10.9] && partial[0].words.map(\.text).joined() == "AB CD",
+      "missing closing marker preserves the last start and spacing")
+check(complete[0].words.map(\.end) == [10.9, 11.2], "explicit end wins")
+let repeated = NativeLyricsParser.parseLrc("[offset:+500]\n[00:10][00:20]<00:10>AB <00:10.90>CD")
+check(repeated[1].words.count == 2 && abs(repeated[1].words[1].time - 20.4) < 0.001, "repeat and offset shift the final start")
+let malformed = NativeLyricsParser.parseLrc("[00:10]prefix <00:10>AB <00:10.90>CD")
+check(malformed[0].words.isEmpty && malformed[0].text == "prefix AB CD", "incomplete coverage keeps the full line")
+let timed = NativeLyricTiming(complete[0], next: 12, duration: 20)
+check(timed.phase(at: 10.899) == 10 && timed.phase(at: 10.9) == 10.9 && timed.phase(at: 11.2) == 11.2,
+      "word transition, end and gap")
+let estimated = NativeLyricTiming(NativeLyricLine(time: 0, text: "a b c d e f g h"), next: 4, duration: 20)
+check(Set((0..<120).map { estimated.phase(at: Double($0) / 30) }).count == 8, "120 ticks need only eight colour states")
+
+let display = await NativeLyricsDisplay.prepare(NativeLyricsResult(status: "synced", lines: partial, plain: "", source: "file"),
+                                                recording: "a", duration: 20)
+check(display.timings.count == 2 && display.timings[0].phase(at: 10.9) == 10.9, "prepared timings match displayed rows")
+check(display.canSeek(currentRecording: "a", stationChangedTrack: false) &&
+      !display.canSeek(currentRecording: "a", stationChangedTrack: true) &&
+      !display.canSeek(currentRecording: "b", stationChangedTrack: false), "block line taps after a Station or local skip")
+let paused = NativePlaybackAnchor(position: 12, playing: false, host: ["playbackRate": 1.2, "sampleUptime": 1.0])
+let stalled = NativePlaybackAnchor(position: 12, playing: true, host: ["streamStarved": true, "sampleUptime": 1.0])
+check(paused.projected(at: 31) == 12 && stalled.projected(at: 31) == 12, "long pause or media starvation stays still")
+for rate in [0.8, 1.0, 1.2] {
+    let resumed = NativePlaybackAnchor(position: 12.005, playing: true, host: ["playbackRate": rate, "sampleUptime": 31.0])
+    check(abs(resumed.projected(at: 31.9) - (12.005 + 0.9 * rate)) < 0.0001, "resume reanchors at media rate")
+    check(resumed.projected(at: 30) == 12.005, "sample cannot extrapolate backwards")
+}
+let firstSeek = NativePlayerSeek(entry: "a", time: 3)
+let latestSeek = NativePlayerSeek(entry: "a", time: 3)
+check(!latestSeek.resolved(entry: "a", after: firstSeek.id) && !latestSeek.resolved(entry: "a", after: nil),
+      "old response or pre-seek poll cannot clear a second seek to the same timestamp")
+check(latestSeek.resolved(entry: "a", after: latestSeek.id) && latestSeek.resolved(entry: "b", after: nil),
+      "post-command response and track change release the target")
+
 check(NativeLyricsParser.cleanTitle("Song (Official Music Video) [Lyrics] (Премьера 2026)") == "Song", "strips decorations")
 check(NativeLyricsParser.cleanTitle("Song (Remix) (HD)") == "Song (Remix)", "preserves remix version")
 check(NativeLyricsParser.cleanTitle("Track [Live] [4K]") == "Track [Live]", "preserves live version")
@@ -155,4 +191,4 @@ check(netLoads == 3 && offlineSidecar.lines.first?.text == "Sidecar line", "offl
 let sidecar = NativeLyricsParser.sidecarLyrics(audioFile: audioURL)
 check(sidecar?.status == "synced" && sidecar?.source == "file" && sidecar?.lines.first?.text == "Sidecar line", "sidecar lrc parsed")
 
-print("Native lyrics: LRC, cleaning, confidence matching, Whisper validation, LRCLIB retries/fallback, sidecar and cache passed")
+print("Native lyrics: LRC, karaoke phases, playback clock, repeated seek, Station guard, cleaning, matching, Whisper, retries, sidecar and cache passed")

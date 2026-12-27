@@ -1,6 +1,42 @@
 import Foundation
 import CryptoKit
 
+/// One sample for both karaoke and the seek bar. Local host and Station supply
+/// independent timestamps so polling the phone never restarts a remote sample.
+struct NativePlaybackAnchor: Equatable {
+    let position: Double
+    let rate: Double
+    let uptime: TimeInterval
+
+    init(position: Double, rate: Double, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.position = position
+        self.rate = rate
+        self.uptime = uptime
+    }
+
+    init(position: Double, playing: Bool, host: [String: Any]) {
+        let advancing = playing && host["streamStarved"] as? Bool != true
+        self.init(position: position, rate: advancing ? (host["playbackRate"] as? Double ?? 1) : 0,
+                  uptime: host["sampleUptime"] as? Double ?? ProcessInfo.processInfo.systemUptime)
+    }
+
+    func projected(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+        position + max(0, now - uptime) * rate
+    }
+}
+
+/// Identical timestamps still represent different commands. Only a valid
+/// sample requested after this command completed may clear the target.
+struct NativePlayerSeek {
+    let id = UUID()
+    let entry: String
+    let time: Double
+
+    func resolved(entry current: String, after command: UUID?) -> Bool {
+        current != entry || command == id
+    }
+}
+
 /// Single karaoke word span with exact start/end timestamps (seconds).
 struct NativeLyricWord: Equatable {
     let time: Double
@@ -34,6 +70,45 @@ struct NativeLyricLine: Equatable {
             cursor += span * Double(weights[index]) / Double(total)
             return NativeLyricWord(time: start, end: cursor, text: (index > 0 ? " " : "") + String(token))
         }
+    }
+}
+
+/// Build interpolated words and their colour boundaries once per loaded line.
+struct NativeLyricTiming {
+    let words: [NativeLyricWord]
+    private let boundaries: [Double]
+
+    init(_ line: NativeLyricLine, next: Double?, duration: Double) {
+        words = line.displayWords(next: next, duration: duration)
+        boundaries = words.flatMap { [$0.time, $0.end] }.sorted()
+    }
+
+    func phase(at time: Double) -> Double {
+        var lower = 0, upper = boundaries.count
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            if boundaries[mid] <= time { lower = mid + 1 } else { upper = mid }
+        }
+        return lower == 0 ? -.infinity : boundaries[lower - 1]
+    }
+}
+
+/// Shared by the portrait and landscape presentations of the same recording.
+struct NativeLyricsDisplay {
+    let recording: String
+    var result: NativeLyricsResult
+    let timings: [NativeLyricTiming]
+
+    static func prepare(_ result: NativeLyricsResult, recording: String, duration: Double) async -> Self {
+        let lines = result.lines
+        let timings = lines.indices.map { i in
+            NativeLyricTiming(lines[i], next: i + 1 < lines.count ? lines[i + 1].time : nil, duration: duration)
+        }
+        return Self(recording: recording, result: result, timings: timings)
+    }
+
+    func canSeek(currentRecording: String, stationChangedTrack: Bool) -> Bool {
+        !stationChangedTrack && currentRecording == recording
     }
 }
 
@@ -206,13 +281,23 @@ enum NativeLyricsParser {
             for m in matches {
                 guard let time = timestamp(m, in: line) else { continue }
                 let shift = time - original - offsetSeconds
-                let words: [NativeLyricWord] = zip(markers, markers.dropFirst()).compactMap { marker, next in
+                var words: [NativeLyricWord] = zip(markers, markers.dropFirst()).compactMap { marker, next in
                     guard let start = timestamp(marker, in: body), let end = timestamp(next, in: body),
                           let range = Range(NSRange(location: NSMaxRange(marker.range),
                               length: next.range.location - NSMaxRange(marker.range)), in: body) else { return nil }
                     let word = String(body[range]), t = max(0, start + shift), e = max(0, end + shift)
                     guard e > t, !word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                     return NativeLyricWord(time: t, end: e, text: word)
+                }
+                // Some enhanced LRC files timestamp each start but omit the
+                // closing marker. Estimate only that tail, never earlier starts.
+                if !words.isEmpty, words.count == markers.count - 1, let last = markers.last,
+                   let range = Range(last.range, in: body), let start = timestamp(last, in: body) {
+                    let tail = String(body[range.upperBound...])
+                    if !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let t = max(0, start + shift)
+                        words.append(NativeLyricWord(time: t, end: t + 0.62, text: tail))
+                    }
                 }
                 let complete = words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) == text
                 entries.append((counter, NativeLyricLine(time: max(0, time - offsetSeconds), text: text,

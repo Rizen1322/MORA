@@ -10,6 +10,26 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
     fileprivate var transitionController: NativePlayerTransitionController?
     fileprivate var dismissGesture: NativePlayerDismissGesture?
     private(set) weak var rotationWindow: UIWindow?
+    fileprivate var scrubberFrame = CGRect.zero
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        dismissGesture?.attach()
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    // Inject motion into the same handler as UIKit. This does not simulate hit-testing.
+    func checkEarlySwipe() -> Bool {
+        guard let gesture = dismissGesture, gesture.phase == .opening,
+              gesture.canBegin(velocity: CGPoint(x: 10, y: 800)) else { return false }
+        gesture.handle(.began, dy: 12, vy: 800, height: view.bounds.height)
+        gesture.handle(.cancelled, dy: 160, vy: 800, height: view.bounds.height)
+        guard gesture.phase == .opening else { return false }
+        gesture.handle(.began, dy: 12, vy: 800, height: view.bounds.height)
+        gesture.handle(.ended, dy: 160, vy: 800, height: view.bounds.height)
+        return gesture.phase == .pending && !isBeingDismissed
+    }
+    #endif
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -20,6 +40,7 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        dismissGesture?.detach()
         if isBeingDismissed || presentingViewController == nil {
             // Wait for dismissal to complete. A cancelled swipe must keep the player in landscape.
             if let window = rotationWindow, window.traitCollection.userInterfaceIdiom == .phone {
@@ -34,28 +55,46 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
     }
 }
 
-/// Swipe-down for the zoom-presented player. UIKit arms its own sheet dismissal only once the zoom
-/// transition settles, which can take seconds; this recognizer closes the player as soon as the
-/// gesture ends, so an early swipe never feels stuck.
+/// Zoom and the custom transition can show a snapshot before the player receives touches.
+/// Listen on the presenting window during that interval, scoped to this presentation.
 private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDelegate {
-    private weak var controller: UIViewController?
+    private weak var controller: NativePlayerHostingController?
+    private let pan = UIPanGestureRecognizer()
+    private(set) var phase = NativePlayerDismissal.opening
 
-    init(controller: UIViewController) {
+    init(controller: NativePlayerHostingController) {
         self.controller = controller
         super.init()
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.addTarget(self, action: #selector(handlePan(_:)))
         pan.delegate = self
         pan.maximumNumberOfTouches = 1
-        controller.view.addGestureRecognizer(pan)
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let controller, !controller.isBeingPresented, !controller.isBeingDismissed,
-              let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
-        let velocity = pan.velocity(in: view)
-        guard velocity.y > 0, velocity.y > abs(velocity.x) * 1.2 else { return false }
-        var cursor: UIView? = view.hitTest(pan.location(in: view), with: nil)
-        while let current = cursor, current !== view {
+    func attach() {
+        guard let controller, pan.view == nil else { return }
+        if phase == .opening, let window = controller.presentingViewController?.viewIfLoaded?.window {
+            window.addGestureRecognizer(pan)
+        } else {
+            controller.view.addGestureRecognizer(pan)
+        }
+    }
+
+    func detach() { pan.view?.removeGestureRecognizer(pan) }
+
+    private var canDismiss: Bool {
+        guard let controller, let parent = controller.presentingViewController else { return false }
+        return parent.presentedViewController === controller && controller.presentedViewController == nil
+            && !controller.isBeingDismissed && !parent.isBeingDismissed
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard canDismiss, let controller, let hit = touch.view,
+              phase == .opening || phase == .visible else { return false }
+        // Only transition surfaces can be outside the hosting view during presentation.
+        guard hit.isDescendant(of: controller.view) || (phase == .opening && controller.isBeingPresented) else { return false }
+        guard !controller.scrubberFrame.contains(touch.location(in: controller.view)) else { return false }
+        var cursor: UIView? = hit
+        while let current = cursor, current !== controller.view {
             if current is UISlider { return false }
             if let scroll = current as? UIScrollView, scroll.contentOffset.y > -scroll.adjustedContentInset.top + 2 { return false }
             cursor = current.superview
@@ -63,75 +102,69 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         return true
     }
 
-    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
-        guard let controller, let view = pan.view else { return }
-        let dy = pan.translation(in: view).y
-        let vy = pan.velocity(in: view).y
-        if pan.state == .ended, dy > 80 || vy > 600 {
-            controller.dismiss(animated: true)
-        }
-    }
-}
-
-private final class NativePlayerTransitionController: NSObject, UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning, UIGestureRecognizerDelegate {
-    weak var sourceView: UIView?
-    private weak var presented: UIViewController?
-    private var presenting = true
-    private var interactive: UIPercentDrivenInteractiveTransition?
-
-    init(sourceView: UIView) {
-        self.sourceView = sourceView
-        super.init()
-    }
-
-    func attachDismissGesture(to controller: UIViewController) {
-        self.presented = controller
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.delegate = self
-        pan.maximumNumberOfTouches = 1
-        controller.view.addGestureRecognizer(pan)
-    }
-
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
-        let velocity = pan.velocity(in: view)
-        guard velocity.y > 0, velocity.y > abs(velocity.x) * 1.25 else { return false }
-        let hit = view.hitTest(pan.location(in: view), with: nil)
-        var cursor: UIView? = hit
-        while let current = cursor, current !== view {
-            if current is UISlider { return false }
-            if let scroll = current as? UIScrollView, scroll.contentOffset.y > -scroll.adjustedContentInset.top + 2 {
-                return false
-            }
-            cursor = current.superview
+        canBegin(velocity: pan.velocity(in: pan.view))
+    }
+
+    func canBegin(velocity: CGPoint) -> Bool {
+        canDismiss && (phase == .opening || phase == .visible)
+            && NativePlayerDismissal.canBegin(velocity: velocity, custom: controller?.transitionController != nil)
+    }
+
+    func presentationCompleted() {
+        if phase.presented(canDismiss: canDismiss) {
+            controller?.dismiss(animated: true)
+        } else if pan.view is UIWindow, pan.numberOfTouches == 0, pan.state == .possible {
+            // Restore normal player-local gesture precedence. Never move a pan mid-touch.
+            controller?.view.addGestureRecognizer(pan)
         }
-        return true
+    }
+
+    func requestClose() {
+        guard canDismiss, phase.request() else { return }
+        controller?.dismiss(animated: true)
     }
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
-        guard let presented else { return }
-        let dy = max(0, pan.translation(in: pan.view).y)
-        let vy = pan.velocity(in: pan.view).y
-        let height = max(320, pan.view?.bounds.height ?? 700)
-        let progress = min(1, dy / (height * 0.45))
-        switch pan.state {
+        guard let view = pan.view else { return }
+        handle(pan.state, dy: pan.translation(in: view).y, vy: pan.velocity(in: view).y, height: view.bounds.height)
+    }
+
+    func handle(_ state: UIGestureRecognizer.State, dy: CGFloat, vy: CGFloat, height: CGFloat) {
+        guard let controller else { return }
+        let custom = controller.transitionController
+        switch state {
         case .began:
-            let driver = UIPercentDrivenInteractiveTransition()
-            interactive = driver
-            presented.presentingViewController?.dismiss(animated: true)
+            // Keep interactive dismissal on iOS 17 once presentation is complete.
+            if phase == .visible, canDismiss, let custom {
+                custom.interactive = UIPercentDrivenInteractiveTransition()
+                controller.dismiss(animated: true)
+            }
         case .changed:
-            interactive?.update(progress)
+            custom?.interactive?.update(min(1, max(0, dy) / (max(320, height) * 0.45)))
         case .ended, .cancelled, .failed:
-            guard let driver = interactive else { break }
-            interactive = nil
-            if pan.state == .ended && (progress > 0.28 || vy > 700) {
-                driver.finish()
-            } else {
-                driver.cancel()
+            let close = NativePlayerDismissal.confirms(ended: state == .ended, distance: dy,
+                                                        velocity: vy, customHeight: custom == nil ? nil : height)
+            if let driver = custom?.interactive {
+                custom?.interactive = nil
+                if close { driver.finish() } else { driver.cancel() }
+            } else if close {
+                requestClose()
             }
         default:
             break
         }
+    }
+}
+
+private final class NativePlayerTransitionController: NSObject, UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning {
+    weak var sourceView: UIView?
+    private var presenting = true
+    var interactive: UIPercentDrivenInteractiveTransition?
+
+    init(sourceView: UIView) {
+        self.sourceView = sourceView
+        super.init()
     }
 
     func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
@@ -149,7 +182,8 @@ private final class NativePlayerTransitionController: NSObject, UIViewController
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        0.44
+        if UIAccessibility.isReduceMotionEnabled { return presenting ? 0.2 : 0.18 }
+        return presenting ? 0.44 : 0.40
     }
 
     func animateTransition(using ctx: UIViewControllerContextTransitioning) {
@@ -188,7 +222,7 @@ private final class NativePlayerTransitionController: NSObject, UIViewController
             }
             sourceView?.isHidden = true
 
-            let animator = UIViewPropertyAnimator(duration: reduce ? 0.2 : 0.44, dampingRatio: reduce ? 1.0 : 0.88) {
+            let animator = UIViewPropertyAnimator(duration: transitionDuration(using: ctx), dampingRatio: reduce ? 1.0 : 0.88) {
                 dim.alpha = 1
                 toView.frame = targetFrame
                 toView.layer.cornerRadius = 0
@@ -212,7 +246,7 @@ private final class NativePlayerTransitionController: NSObject, UIViewController
             container.insertSubview(dim, belowSubview: fromView)
             fromView.layer.cornerCurve = .continuous
             fromView.layer.masksToBounds = true
-            let animator = UIViewPropertyAnimator(duration: reduce ? 0.18 : 0.40, dampingRatio: reduce ? 1.0 : 0.9) {
+            let animator = UIViewPropertyAnimator(duration: transitionDuration(using: ctx), dampingRatio: reduce ? 1.0 : 0.9) {
                 dim.alpha = 0
                 fromVC.view.transform = .identity
                 toVC.view.transform = .identity
@@ -258,25 +292,25 @@ enum NativePlayerSheet {
             controller.preferredTransition = .zoom(options: options) { [weak parent, weak resolvedSource] _ in
                 resolvedSource ?? (parent as? MoraRootViewController)?.miniPlayerSourceView
             }
-            controller.dismissGesture = NativePlayerDismissGesture(controller: controller)
         } else if let resolvedSource {
             let delegate = NativePlayerTransitionController(sourceView: resolvedSource)
             controller.transitionController = delegate
             controller.modalPresentationStyle = .custom
             controller.transitioningDelegate = delegate
-            delegate.attachDismissGesture(to: controller)
         } else {
             controller.modalPresentationStyle = .pageSheet
             controller.sheetPresentationController?.prefersGrabberVisible = true
         }
-        parent.present(controller, animated: true)
+        if resolvedSource != nil { controller.dismissGesture = NativePlayerDismissGesture(controller: controller) }
+        parent.present(controller, animated: true) { [weak controller] in
+            controller?.dismissGesture?.presentationCompleted()
+        }
     }
 }
 
 final class NativePlayerClock: ObservableObject {
-    @Published var position = 0.0
+    @Published var anchor = NativePlaybackAnchor(position: 0, rate: 0)
     @Published var blendProgress = 0.0
-    @Published var receivedAt = Date()
 }
 
 final class NativePlayerModel: ObservableObject {
@@ -300,7 +334,9 @@ final class NativePlayerModel: ObservableObject {
     private var ratingDismissTask: Task<Void, Never>?
     private var shownRatingLogIds: Set<Int> = []
     /// The seek target from the moment the finger lifts until the host reports it.
-    @Published var scrub: Double?
+    @Published private var pendingSeek: NativePlayerSeek?
+    private var completedSeek: UUID?
+    var scrub: Double? { pendingSeek?.time }
     @Published private(set) var reaction = 0
     @Published private(set) var modes = NativePlaybackModes()
     @Published private(set) var changingMode = false
@@ -309,8 +345,7 @@ final class NativePlayerModel: ObservableObject {
     @Published private(set) var offline = false
     @Published private(set) var automixStyle = "auto"
     @Published var playlistTarget: [NativeTrack] = []
-    /// When `state.position` was read: the scrubber runs the clock on from there between polls.
-    private(set) var receivedAt = Date()
+    fileprivate var cachedLyrics: NativeLyricsDisplay?
     weak var controller: UIViewController?
     var onFinish: ((String) -> Void)?
     private var action = "close"
@@ -334,9 +369,8 @@ final class NativePlayerModel: ObservableObject {
                     "entryId": p.entryId,
                     "currentTrack": ["trackId": p.trackId, "title": p.title, "artist": p.artist],
                 ])
-                self.clock.position = self.state.position
+                self.clock.anchor = NativePlaybackAnchor(position: self.state.position, rate: self.state.playing ? 1 : 0)
                 self.clock.blendProgress = self.state.blendProgress
-                self.clock.receivedAt = Date()
                 self.artwork = store.artwork ?? store.byId[p.trackId]?.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(p.trackId)
                 if !p.trackId.isEmpty { loadNavigation(p.trackId); loadPeaksIfNeeded(p.trackId) }
@@ -349,9 +383,8 @@ final class NativePlayerModel: ObservableObject {
                     "entryId": now.entryId,
                     "currentTrack": ["trackId": now.id, "title": now.title, "artist": now.artist],
                 ])
-                self.clock.position = self.state.position
+                self.clock.anchor = NativePlaybackAnchor(position: self.state.position, rate: self.state.playing ? 1 : 0)
                 self.clock.blendProgress = self.state.blendProgress
-                self.clock.receivedAt = Date()
                 self.artwork = now.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(now.id)
                 if !now.id.isEmpty { loadNavigation(now.id); loadPeaksIfNeeded(now.id) }
@@ -370,13 +403,11 @@ final class NativePlayerModel: ObservableObject {
     #endif
     func installVisualFixture() {
         visualCheck = true
-        receivedAt = Date()
         state = NativePlayerState(["active": true, "playing": true, "duration": 180.0, "position": 160.0,
             "entryId": "visual-a", "currentTrack": ["title": "MORA · Native Player", "artist": "Проверка интерфейса", "trackId": "visual-a"],
             "blend": ["index": 1, "progress": 0.4], "upcoming": [["entryId": "visual-b", "title": "Следующий трек", "artist": "Очередь", "transition": ["method": "beatmatch_blend"]]]])
-        clock.position = state.position
+        clock.anchor = NativePlaybackAnchor(position: state.position, rate: 1)
         clock.blendProgress = state.blendProgress
-        clock.receivedAt = receivedAt
         modes = NativeShellStore.shared?.ui.playback ?? NativePlaybackModes()
         artists = [NativeCatalogLink(["id": "77", "title": "Native Artist", "path": "/catalog/artist/77"])!]
         albumPath = "/catalog/album/88"
@@ -429,13 +460,13 @@ final class NativePlayerModel: ObservableObject {
         return UIImage(cgImage: cgOut)
     }
 
-    func refresh(then: (() -> Void)? = nil) {
+    func refresh() {
         #if DEBUG
-        if visualCheck { then?(); return }
+        if visualCheck { return }
         #endif
         if let current = NativeShellStore.shared?.offline, current != offline { offline = current }
+        let seekID = completedSeek
         host.playerState { [weak self] result in
-            defer { then?() }
             guard let self, case .success(let value) = result,
                   NativeMixTimeline.currentHostUpdate(value, latest: self.host.snapshot) else { return }
             var next = NativePlayerState(value)
@@ -445,7 +476,7 @@ final class NativePlayerModel: ObservableObject {
                     "position": restored.position, "duration": restored.duration,
                     "currentTrack": ["trackId": restored.id, "title": restored.title, "artist": restored.artist]])
             }
-            MainActor.assumeIsolated { StationSelection.shared.apply(to: &next) }
+            let stationAnchor = MainActor.assumeIsolated { StationSelection.shared.apply(to: &next) }
             // Show the requested queue immediately, while native resolves/copies its sources in batches.
             if let store = NativeShellStore.shared, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
                 let planned = Dictionary(next.upcoming.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -482,12 +513,14 @@ final class NativePlayerModel: ObservableObject {
                 ) ? .heavy : .soft
                 UIImpactFeedbackGenerator(style: impact).impactOccurred()
             }
-            if next.entryId != self.state.entryId { self.scrub = nil }
-            let now = Date()
-            if abs(self.clock.position - next.position) > 0.01 || next.playing != self.state.playing || next.entryId != self.state.entryId {
-                self.receivedAt = now
-                self.clock.receivedAt = now
-                self.clock.position = next.position
+            let anchor = stationAnchor ?? NativePlaybackAnchor(position: next.position, playing: next.playing, host: value)
+            if anchor != self.clock.anchor && (anchor.rate != 0 || self.clock.anchor.rate != 0 ||
+                anchor.position != self.clock.anchor.position || next.entryId != self.state.entryId) {
+                self.clock.anchor = anchor
+            }
+            if self.pendingSeek?.resolved(entry: next.entryId, after: seekID) == true {
+                self.pendingSeek = nil
+                self.completedSeek = nil
             }
             if abs(self.clock.blendProgress - next.blendProgress) > 0.005 || next.blending != self.state.blending {
                 self.clock.blendProgress = next.blendProgress
@@ -552,8 +585,7 @@ final class NativePlayerModel: ObservableObject {
     }
 
     /// The same command path as the lock screen.
-    private func send(_ action: String, time: Double? = nil, style: String? = nil, then: (() -> Void)? = nil) {
-        // `then` runs once the post-command state is shown, so a seek target never flashes back to the old position.
+    private func send(_ action: String, time: Double? = nil, style: String? = nil, seekID: UUID? = nil) {
         let queueHandlesNext = action == "nexttrack" && MainActor.assumeIsolated { NativeQueueController.shared.handlesNext }
         let retryPlay = action == "play" && host.snapshot["failed"] as? Bool == true
         if let store = NativeShellStore.shared,
@@ -571,7 +603,8 @@ final class NativePlayerModel: ObservableObject {
                 } catch {
                     if !NativeShellStore.isCancelled(error) { self.actionError = error.localizedDescription }
                 }
-                self.refresh(then: then)
+                if let seekID, self.pendingSeek?.id == seekID { self.completedSeek = seekID }
+                self.refresh()
             }
             return
         }
@@ -583,14 +616,19 @@ final class NativePlayerModel: ObservableObject {
                 if case .failure(let error) = result, action == "mixnow" {
                     self.actionError = error.localizedDescription
                 }
-                self.refresh(then: then)
-            } else { then?() }
+                if let seekID, self.pendingSeek?.id == seekID { self.completedSeek = seekID }
+                self.refresh()
+            }
         }
     }
     func transport(_ action: String) {
         if MainActor.assumeIsolated({ StationSelection.shared.route(action) }) { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if action == "play" || action == "pause" { state.playing = action == "play" }
+        if action == "play" || action == "pause" {
+            // Freeze the displayed position until the host confirms its new rate.
+            clock.anchor = NativePlaybackAnchor(position: clock.anchor.projected(), rate: 0)
+            state.playing = action == "play"
+        }
         send(action)
     }
     func mixNow(style: String? = nil) {
@@ -630,14 +668,15 @@ final class NativePlayerModel: ObservableObject {
     }
     func seek(to time: Double) {
         if MainActor.assumeIsolated({ StationSelection.shared.route("seekto", time: time) }) {
-            scrub = nil
+            pendingSeek = nil
+            completedSeek = nil
             return
         }
-        scrub = time
+        let request = NativePlayerSeek(entry: state.entryId, time: time)
+        pendingSeek = request
+        completedSeek = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        send("seekto", time: time) { [weak self] in
-            if self?.scrub == time { self?.scrub = nil }
-        }
+        send("seekto", time: time, seekID: request.id)
     }
     func rateTransition(_ rating: String) {
         guard let chip = ratingChip, !ratingBusy else { return }
@@ -943,8 +982,15 @@ final class NativePlayerModel: ObservableObject {
 
     func close(_ action: String) {
         self.action = action
-        // From the presenter: dismissing this controller would only close the queue sheet above it.
-        controller?.presentingViewController?.dismiss(animated: true)
+        MainActor.assumeIsolated {
+            if let player = controller as? NativePlayerHostingController, player.presentedViewController == nil,
+               let gesture = player.dismissGesture {
+                gesture.requestClose()
+            } else {
+                // Dismiss the whole stack when a picker is above the player.
+                controller?.presentingViewController?.dismiss(animated: true)
+            }
+        }
     }
     /// Also reached by swipe-down, which dismisses without close().
     func finish() {
@@ -1353,7 +1399,10 @@ private struct IconButton: View {
     typealias Station = NativeYandexStation
     static let shared = StationSelection()
     @Published private(set) var device: Station?
-    @Published private(set) var playback: Station.Playback?
+    @Published private(set) var playback: Station.Playback? {
+        didSet { sampleUptime = ProcessInfo.processInfo.systemUptime }
+    }
+    private var sampleUptime = ProcessInfo.processInfo.systemUptime
     @Published var problem: String?
     private(set) var entry = ""
     private var original = ""
@@ -1396,8 +1445,8 @@ private struct IconButton: View {
         }
     }
 
-    func apply(to state: inout NativePlayerState) {
-        guard let playback, entry == state.entryId else { return }
+    func apply(to state: inout NativePlayerState) -> NativePlaybackAnchor? {
+        guard let playback, entry == state.entryId else { return nil }
         state.playing = playback.playing
         state.position = playback.position
         if playback.duration > 0 || changedTrack { state.duration = playback.duration }
@@ -1407,6 +1456,7 @@ private struct IconButton: View {
         }
         state.blending = false
         state.mixStart = nil
+        return NativePlaybackAnchor(position: playback.position, rate: playback.playing ? 1 : 0, uptime: sampleUptime)
     }
 
     @discardableResult
@@ -1572,7 +1622,7 @@ private struct StationPicker: View {
                     guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
                     let current = try await socket.launch(track: track)
                     guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
-                    let seek = NativeYandexStation.resumePosition(model.clock.position, on: current)
+                    let seek = NativeYandexStation.resumePosition(model.clock.anchor.projected(), on: current)
                     if model.state.playing { model.transport("pause") }
                     selection.start(device, socket: socket, entry: entry, state: current)
                     if let seek { selection.route("seekto", time: seek) }
@@ -1612,7 +1662,7 @@ private struct RoutePicker: UIViewRepresentable {
 private struct HorizontalCoverSwipe: UIViewRepresentable {
     var enabled: Bool
     var onDrag: (CGFloat) -> Void
-    var onEnd: (CGFloat, CGFloat) -> Void
+    var onEnd: (NativeCoverSwipe?) -> Void
     var onDoubleTap: (() -> Void)? = nil
     var onLongPress: (() -> Void)? = nil
 
@@ -1660,7 +1710,8 @@ private struct HorizontalCoverSwipe: UIViewRepresentable {
             case .began, .changed:
                 parent.onDrag(translation.x)
             case .ended, .cancelled, .failed:
-                parent.onEnd(translation.x, velocity.x)
+                parent.onEnd(NativeCoverSwipe.action(ended: pan.state == .ended && parent.enabled,
+                                                     distance: translation.x, velocity: velocity.x))
             default:
                 break
             }
@@ -1732,6 +1783,8 @@ struct NativePlayerView: View {
                 portraitBody(s)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { model.close("close") }
         .padding(.horizontal, isLandscape ? 18 : 24)
         .padding(.top, 8)
         .padding(.bottom, 8)
@@ -1774,7 +1827,7 @@ struct NativePlayerView: View {
                 .presentationDragIndicator(.visible)
                 .tint(accent)
         }
-        .onChange(of: station.playback, initial: true) { _, _ in model.refresh() }
+        .onChange(of: station.playback) { _, _ in model.refresh() }
         .onChange(of: model.state.entryId) { _, entry in
             if !entry.isEmpty && station.device != nil && station.entry != entry { station.clear() }
         }
@@ -1857,7 +1910,7 @@ struct NativePlayerView: View {
                 compactLyricsHeader(s)
                     .padding(.top, 4)
                     .padding(.bottom, 6)
-                NativeLyricsView(model: model, clockState: model.clock, externalRefresh: lyricsRefreshToken)
+                lyricsContent()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 16)))
             } else if queueOpen {
@@ -1907,6 +1960,20 @@ struct NativePlayerView: View {
     private func scrubber(_ state: NativePlayerState) -> some View {
         NativeScrubber(state: state, clock: model.clock, pending: model.scrub, peaks: model.peaks,
                        primaryInk: primaryInk, accent: accent) { model.seek(to: $0) }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                (model.controller as? NativePlayerHostingController)?.scrubberFrame = frame
+            }
+    }
+
+    @ViewBuilder private func lyricsContent(party: NativePartyLayout? = nil) -> some View {
+        if station.changedTrack {
+            Label("Текст другого трека на Станции недоступен", systemImage: "hifispeaker")
+                .foregroundStyle(primaryInk.opacity(0.75))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            NativeLyricsView(model: model, clockState: model.clock, externalRefresh: lyricsRefreshToken,
+                             party: party, partyFont: party == nil ? .system : partyLyricsFont)
+        }
     }
 
     /// Rotate the existing full player in place. The portrait panel, host and route survive rotation.
@@ -1920,20 +1987,14 @@ struct NativePlayerView: View {
                     partyHeader(s)
                     if partyQueueOpen {
                         NativeQueueContent(model: model)
-                    } else if station.changedTrack {
-                        Label("Текст другого трека на Станции недоступен", systemImage: "hifispeaker")
-                            .foregroundStyle(primaryInk.opacity(0.75))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        NativeLyricsView(model: model, clockState: model.clock,
-                                         externalRefresh: lyricsRefreshToken, party: layout, partyFont: partyLyricsFont)
+                        lyricsContent(party: layout)
                     }
                 }
                 .frame(width: layout.lyricsWidth, height: geometry.size.height, alignment: .top)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("player.party")
-            .accessibilityAction(.escape) { model.close("close") }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: partyQueueOpen)
     }
@@ -2351,13 +2412,13 @@ struct NativePlayerView: View {
                             guard !reduceMotion else { return }
                             coverDragOffset = dx * 0.72 / (1 + abs(dx) / 160)
                         },
-                        onEnd: { dx, vx in
-                            if dx < -60 || vx < -420 {
+                        onEnd: { action in
+                            if action == .next {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 swipeDirection = 1
                                 nextTapCount &+= 1
                                 model.transport("nexttrack")
-                            } else if dx > 60 || vx > 420 {
+                            } else if action == .previous {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 swipeDirection = -1
                                 prevTapCount &+= 1
@@ -2491,6 +2552,19 @@ private struct NativeBlendDarkLayer<Content: View>: View {
     }
 }
 
+/// Between word boundaries the text and all its colour runs are unchanged.
+private struct NativeKaraokeText: View, Equatable {
+    let words: [NativeLyricWord]
+    let phase: Double
+    var body: some View {
+        let ink = Color.moraTextPrimary
+        return words.reduce(Text("")) { line, word in
+            let color: Color = phase >= word.end ? ink : (phase >= word.time ? .moraMint : ink.opacity(0.38))
+            return line + Text(word.text).foregroundColor(color)
+        }
+    }
+}
+
 private struct NativeLyricsView: View {
     @ObservedObject var model: NativePlayerModel
     @ObservedObject var clockState: NativePlayerClock
@@ -2501,14 +2575,13 @@ private struct NativeLyricsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .title) private var lyricFontSize: CGFloat = 29
-    @State private var lyrics: NativeLyricsResult?
+    @State private var display: NativeLyricsDisplay?
     @State private var failure: String?
     @State private var retry = 0
     @State private var offsetMs = 0.0
     @State private var follow = true
     @State private var refreshRequested = false
     @State private var showTimingTools = false
-    @State private var loadedRecording: String?
     private var fontSize: CGFloat {
         guard let party else { return min(lyricFontSize, 38) }
         return min(44, party.lyricSize * lyricFontSize / 29)
@@ -2517,13 +2590,13 @@ private struct NativeLyricsView: View {
 
     private var activeOffset: Double { offsetMs / 1000.0 }
     private func clock() -> Double {
-        let elapsed = model.state.playing && scenePhase == .active ? max(0, Date().timeIntervalSince(clockState.receivedAt)) : 0
-        return (model.scrub ?? (clockState.position + elapsed)) + activeOffset
+        (model.scrub ?? clockState.anchor.projected()) + activeOffset
     }
 
     var body: some View {
         let id = model.state.trackId
         let recording = NativeShellStore.shared?.byId[id]?.binding ?? id
+        let lyrics = display?.recording == recording ? display?.result : nil
         let lines = lyrics?.lines ?? []
         let synced = lyrics?.status == "synced" && !lines.isEmpty
         ScrollViewReader { proxy in
@@ -2542,34 +2615,25 @@ private struct NativeLyricsView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.top, 56)
-                    } else if let lyrics {
+                    } else if let lyrics, let display {
                         if !lines.isEmpty {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !model.state.playing || scenePhase != .active)) { _ in
+                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: clockState.anchor.rate == 0 || scenePhase != .active || model.scrub != nil)) { _ in
                                 let now = clock()
                                 let active = lyrics.activeIndex(at: now)
                                 LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
-                                        let next = lines.indices.contains(index + 1) ? lines[index + 1].time : nil
-                                        lyricRow(lines[index], index: index, active: active, now: now, next: next)
+                                        lyricRow(display, index: index, active: active, now: now)
                                     }
                                 }
                                 .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: active)
-                                .onChange(of: active, initial: true) { _, index in
-                                    if follow && index >= 0 {
-                                        withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.9)) {
-                                            proxy.scrollTo(index, anchor: anchor)
-                                        }
+                                .onChange(of: follow ? active : nil, initial: true) { _, index in
+                                    guard let index else { return }
+                                    withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.9)) {
+                                        proxy.scrollTo(max(0, index), anchor: index < 0 ? .top : anchor)
                                     }
                                 }
                                 .onChange(of: partyFont) { _, _ in
                                     if follow && active >= 0 { proxy.scrollTo(active, anchor: anchor) }
-                                }
-                                .onChange(of: follow) { _, isFollowing in
-                                    if isFollowing && active >= 0 {
-                                        withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88)) {
-                                            proxy.scrollTo(active, anchor: anchor)
-                                        }
-                                    }
                                 }
                             }
                         } else if lyrics.status == "plain" && !lyrics.plain.isEmpty {
@@ -2619,7 +2683,9 @@ private struct NativeLyricsView: View {
                 .padding(.top, synced ? (party.map { $0.lyricsHeight * 0.30 } ?? 28) : 28)
                 .padding(.bottom, synced ? (party.map { $0.lyricsHeight * 0.62 } ?? 96) : 96)
             }
-            .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in if follow { follow = false } })
+            .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { value in
+                if follow && abs(value.translation.height) > abs(value.translation.width) { follow = false }
+            })
             .mask(
                 LinearGradient(
                     stops: [
@@ -2729,7 +2795,7 @@ private struct NativeLyricsView: View {
         .task(id: "\(id)|\(recording)|\(model.offline)|\(retry)") {
             let shouldRefresh = refreshRequested
             refreshRequested = false
-            if !shouldRefresh, loadedRecording == recording, let lyrics, lyrics.status != "none" { return }
+            if !shouldRefresh, let lyrics, lyrics.status != "none" { return }
             await load(id, recording: recording, refresh: shouldRefresh)
         }
         .onChange(of: externalRefresh) { _, _ in
@@ -2740,9 +2806,10 @@ private struct NativeLyricsView: View {
 
     private var ink: Color { Color.moraTextPrimary }
 
-    private func lyricRow(_ line: NativeLyricLine, index: Int, active: Int, now: Double, next: Double?) -> some View {
+    private func lyricRow(_ display: NativeLyricsDisplay, index: Int, active: Int, now: Double) -> some View {
+        let line = display.result.lines[index]
+        let timing = display.timings[index]
         let isActive = index == active
-        let words = isActive ? line.displayWords(next: next, duration: model.state.duration) : []
         let distance = active < 0 ? 0 : abs(index - active)
         let opacityValue: Double = {
             if isActive { return 1.0 }
@@ -2763,13 +2830,15 @@ private struct NativeLyricsView: View {
         }()
 
         return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            let id = model.state.trackId
+            guard display.canSeek(currentRecording: NativeShellStore.shared?.byId[id]?.binding ?? id,
+                                  stationChangedTrack: StationSelection.shared.changedTrack) else { return }
             follow = true
             model.seek(to: max(0, line.time - activeOffset))
         } label: {
             Group {
-                if !words.isEmpty {
-                    karaoke(words, now: now)
+                if isActive && !timing.words.isEmpty {
+                    NativeKaraokeText(words: timing.words, phase: timing.phase(at: now)).equatable()
                 } else {
                     Text(line.text.isEmpty ? "♪" : line.text)
                         .foregroundStyle(isActive ? ink : ink.opacity(0.95))
@@ -2790,14 +2859,6 @@ private struct NativeLyricsView: View {
         .id(index)
     }
 
-    /// Word texts carry their own spacing (as in the web WordLyricLine).
-    private func karaoke(_ words: [NativeLyricWord], now: Double) -> Text {
-        words.reduce(Text("")) { line, word in
-            let color: Color = now >= word.end ? ink : (now >= word.time ? .moraMint : ink.opacity(0.38))
-            return line + Text(word.text).foregroundColor(color)
-        }
-    }
-
     private func shiftOffset(by deltaMs: Double) { shiftOffset(to: offsetMs + deltaMs) }
     private func shiftOffset(to rawMs: Double) {
         let clamped = min(30_000, max(-30_000, rawMs.rounded()))
@@ -2805,6 +2866,7 @@ private struct NativeLyricsView: View {
         let id = model.state.trackId
         guard !id.isEmpty else { return }
         let keyId = NativeShellStore.shared?.byId[id]?.binding ?? id
+        if model.cachedLyrics?.recording == keyId { model.cachedLyrics?.result.offsetMs = clamped }
         NativeLyricsService.shared.saveOffsetMs(clamped, for: keyId)
         guard !model.offline, NativeShellStore.shared?.sharedLibrary == true else { return }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
@@ -2830,8 +2892,14 @@ private struct NativeLyricsView: View {
     }
 
     @MainActor private func load(_ id: String, recording: String, refresh: Bool) async {
-        lyrics = nil; failure = nil; follow = true; showTimingTools = false
+        display = nil; failure = nil; follow = true; showTimingTools = false
         guard !id.isEmpty else { failure = "Трек недоступен"; return }
+        if !refresh, let cached = model.cachedLyrics, cached.recording == recording {
+            offsetMs = cached.result.offsetMs
+            display = cached
+            return
+        }
+        model.cachedLyrics = nil
         let track = NativeShellStore.shared?.byId[id]
         let title = track?.title ?? model.state.title
         let artist = track?.artist ?? model.state.artist
@@ -2861,13 +2929,16 @@ private struct NativeLyricsView: View {
                 localOnly: model.offline,
                 yandexFallback: yandexFallback
             )
+            try Task.checkCancellation()
+            let prepared = await NativeLyricsDisplay.prepare(loaded, recording: recording, duration: duration)
             guard !Task.isCancelled, id == model.state.trackId,
                   (NativeShellStore.shared?.byId[id]?.binding ?? id) == recording else { return }
-            loadedRecording = recording
+            if loaded.status != "none" { model.cachedLyrics = prepared }
             offsetMs = loaded.offsetMs
-            lyrics = loaded
+            display = prepared
         } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
+            if !Task.isCancelled, id == model.state.trackId,
+               (NativeShellStore.shared?.byId[id]?.binding ?? id) == recording { failure = error.localizedDescription }
         }
     }
 }
@@ -3041,8 +3112,8 @@ private struct NativeScrubber: View {
     var body: some View {
         let duration: Double = max(state.duration, 1)
         let isDragging: Bool = drag != nil
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !state.playing || scenePhase != .active || isDragging || pending != nil)) { context in
-            let live: Double = min(state.duration, clock.position + (state.playing ? max(0, context.date.timeIntervalSince(clock.receivedAt)) : 0))
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: clock.anchor.rate == 0 || scenePhase != .active || isDragging || pending != nil)) { _ in
+            let live: Double = min(state.duration, clock.anchor.projected())
             let shown: Double = drag ?? pending ?? live
             let shownFrac: Double = min(1, max(0, shown / duration))
             VStack(spacing: 6) {

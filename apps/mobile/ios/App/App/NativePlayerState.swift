@@ -1,5 +1,47 @@
 import Foundation
 
+/// One presentation owns one pending close. A gesture may end before UIKit finishes presenting.
+enum NativePlayerDismissal {
+    case opening, pending, visible, closing
+
+    mutating func request() -> Bool {
+        switch self {
+        case .opening: self = .pending
+        case .visible: self = .closing; return true
+        case .pending, .closing: break
+        }
+        return false
+    }
+
+    mutating func presented(canDismiss: Bool = true) -> Bool {
+        guard self == .opening || self == .pending else { return false }
+        let queued = self == .pending && canDismiss
+        self = queued ? .closing : .visible
+        return queued
+    }
+
+    static func canBegin(velocity: CGPoint, custom: Bool) -> Bool {
+        velocity.y > abs(velocity.x) * (custom ? 1.25 : 1.2)
+    }
+
+    static func confirms(ended: Bool, distance: CGFloat, velocity: CGFloat, customHeight: CGFloat?) -> Bool {
+        guard ended else { return false }
+        if let height = customHeight { return distance > max(320, height) * 0.45 * 0.28 || velocity > 700 }
+        return distance > 80 || velocity > 600
+    }
+}
+
+enum NativeCoverSwipe {
+    case next, previous
+
+    static func action(ended: Bool, distance: CGFloat, velocity: CGFloat) -> Self? {
+        guard ended else { return nil }
+        if distance < -60 || velocity < -420 { return .next }
+        if distance > 60 || velocity > 420 { return .previous }
+        return nil
+    }
+}
+
 /// What the native full player shows, mapped from NativeMixHost.playerState. Foundation only (swiftc test).
 struct NativePlayerRow: Equatable, Identifiable {
     let id: String

@@ -1,5 +1,37 @@
 import Foundation
 
+// Both orders occur during a quick open and close: finger up before presentation or after.
+var early = NativePlayerDismissal.opening
+precondition(!early.request() && !early.request() && early == .pending)
+precondition(early.presented() && early == .closing)
+precondition(!early.presented() && !early.request())
+var covered = NativePlayerDismissal.opening
+precondition(!covered.request() && !covered.presented(canDismiss: false))
+precondition(covered == .visible && covered.request())
+var settled = NativePlayerDismissal.opening
+precondition(!settled.presented() && settled == .visible)
+precondition(settled.request() && !settled.request())
+for height: CGFloat? in [nil, 800] {
+    let custom = height != nil
+    precondition(NativePlayerDismissal.canBegin(velocity: CGPoint(x: 20, y: 650), custom: custom))
+    for velocity in [CGPoint(x: 200, y: 200), CGPoint(x: 0, y: -500), .zero] {
+        precondition(!NativePlayerDismissal.canBegin(velocity: velocity, custom: custom))
+    }
+    precondition(!NativePlayerDismissal.confirms(ended: false, distance: 140, velocity: 900, customHeight: height))
+    precondition(!NativePlayerDismissal.confirms(ended: true, distance: 35, velocity: 100, customHeight: height))
+    precondition(NativePlayerDismissal.confirms(ended: true, distance: 140, velocity: 0, customHeight: height))
+    precondition(NativePlayerDismissal.confirms(ended: true, distance: 20, velocity: 750, customHeight: height))
+    precondition(NativePlayerDismissal.confirms(ended: true, distance: 90, velocity: 650, customHeight: height) == !custom)
+}
+for direction: CGFloat in [-1, 1] {
+    let expected: NativeCoverSwipe = direction < 0 ? .next : .previous
+    precondition(NativeCoverSwipe.action(ended: false, distance: 70 * direction, velocity: 500 * direction) == nil)
+    precondition(NativeCoverSwipe.action(ended: true, distance: 70 * direction, velocity: 0) == expected)
+    precondition(NativeCoverSwipe.action(ended: true, distance: 12 * direction, velocity: 500 * direction) == expected)
+    precondition(NativeCoverSwipe.action(ended: true, distance: 60 * direction, velocity: 420 * direction) == nil)
+}
+print("Native player: early and settled dismissal, cancellation, directions, cover transport")
+
 precondition(NativePlayerTime.text(0) == "0:00")
 precondition(NativePlayerTime.text(65.9) == "1:05")
 precondition(NativePlayerTime.text(3725) == "1:02:05")
