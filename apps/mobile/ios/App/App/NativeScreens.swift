@@ -1232,6 +1232,7 @@ struct NativeHomeView: View {
                 NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing).opacity(0.22)
                 MoraFeedGlow(feed: feed, preview: state.preview).opacity(0.08)
             }
+            .drawingGroup()
             .frame(height: 660)
             .offset(y: -min(state.scroll, 420))
             .opacity(1 - t * t * (3 - 2 * t))
@@ -1659,7 +1660,6 @@ private struct MoraTide: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     let active: Bool
     @State private var visible = true
-    @State private var elapsed = 0.0
 
     static let skyRows = 12
     static let sceneRows = 46
@@ -1765,23 +1765,11 @@ private struct MoraTide: View {
     }
 
     var body: some View {
-        let time = reduced ? 0 : elapsed
         let running = active && visible && !reduced
-        Canvas { graphics, size in
-            graphics.withCGContext { render($0, size: size, time: time) }
-        }
-        // The app embeds SwiftUI in UIKit. Drive the canvas from monotonic time while on Home.
-        .task(id: running ? (playing ? 24 : 13) : 0) {
-            guard running else { return }
-            var last = CACurrentMediaTime()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(playing ? 41 : 76))
-                guard !Task.isCancelled else { return }
-                let now = CACurrentMediaTime()
-                if UIApplication.shared.applicationState == .active {
-                    elapsed += min(now - last, 0.1) * (playing ? 1.65 : 0.65)
-                }
-                last = now
+        TimelineView(.animation(minimumInterval: playing ? 1.0 / 60.0 : 1.0 / 30.0, paused: !running)) { frame in
+            let time = reduced ? 0 : frame.date.timeIntervalSinceReferenceDate * (playing ? 1.65 : 0.65)
+            Canvas { graphics, size in
+                graphics.withCGContext { render($0, size: size, time: time) }
             }
         }
         .onGeometryChange(for: Bool.self) { proxy in
@@ -2126,11 +2114,12 @@ struct NativeTrackListView: View {
 
 struct NativePlayingIndicator: View {
     let playing: Bool
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if playing && !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 12.0)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: scenePhase != .active)) { context in
                 bars(at: context.date.timeIntervalSinceReferenceDate)
             }
         } else {
@@ -3601,7 +3590,7 @@ private struct MoraAurora: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduced || phase != .active)) { frame in
+        TimelineView(.animation(paused: reduced || phase != .active)) { frame in
             Canvas { context, size in
                 let t = frame.date.timeIntervalSinceReferenceDate * 1.35
                 let w = size.width, h = size.height
@@ -3626,12 +3615,12 @@ private struct MoraAurora: View {
                             control1: CGPoint(x: crest + pass * w * 0.12, y: peak),
                             control2: CGPoint(x: w - x - pass * w * 0.28, y: y))
                     }
-                    var light = context
-                    light.addFilter(.blur(radius: i < 2 ? 14 : 6))
                     let gradient = Gradient(colors: [.clear, palette[i].opacity(i < 2 ? 0.72 : 0.38), .clear])
-                    light.fill(ribbon, with: .linearGradient(gradient, startPoint: left, endPoint: right))
+                    context.fill(ribbon, with: .linearGradient(gradient, startPoint: left, endPoint: right))
                 }
             }
+            .blur(radius: 12)
+            .drawingGroup()
         }
         .scaleEffect(x: 1, y: strength)
         .animation(reduced ? nil : .spring(duration: 0.55), value: strength)

@@ -2544,7 +2544,7 @@ private struct NativeLyricsView: View {
                         .padding(.top, 56)
                     } else if let lyrics {
                         if !lines.isEmpty {
-                            TimelineView(.animation(minimumInterval: 0.15, paused: !model.state.playing || scenePhase != .active)) { _ in
+                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !model.state.playing || scenePhase != .active)) { _ in
                                 let now = clock()
                                 let active = lyrics.activeIndex(at: now)
                                 LazyVStack(alignment: .leading, spacing: 24) {
@@ -3041,7 +3041,7 @@ private struct NativeScrubber: View {
     var body: some View {
         let duration: Double = max(state.duration, 1)
         let isDragging: Bool = drag != nil
-        TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || scenePhase != .active || isDragging || pending != nil)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !state.playing || scenePhase != .active || isDragging || pending != nil)) { context in
             let live: Double = min(state.duration, clock.position + (state.playing ? max(0, context.date.timeIntervalSince(clock.receivedAt)) : 0))
             let shown: Double = drag ?? pending ?? live
             let shownFrac: Double = min(1, max(0, shown / duration))
