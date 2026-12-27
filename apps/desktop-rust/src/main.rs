@@ -63,6 +63,7 @@ struct Mora {
     scan: audio::Scan,
     imports: std::collections::VecDeque<library::Import>,
     picker: Option<mpsc::Receiver<Vec<std::path::PathBuf>>>,
+    queue_saved: (Option<String>, usize, usize, f32, bool, std::time::Instant),
     store: store::Store,
     wave_settings: wave::Settings,
     choice: radio::Choice,
@@ -164,6 +165,7 @@ impl Mora {
             scan,
             imports,
             picker: None,
+            queue_saved: (None, 0, 0, -1., true, std::time::Instant::now()),
             wave_settings,
             choice: radio::Choice {
                 channel: serde_json::from_value(settings["waveSource"].clone()).unwrap_or_default(),
@@ -545,6 +547,31 @@ impl Mora {
             }
         }
     }
+    pub(crate) fn maybe_save_queue(&mut self, force: bool) {
+        if self.player.audition.is_some() {
+            return;
+        }
+        let cur_id = self.player.current().map(|t| t.id.clone());
+        let idx = self.player.index;
+        let len = self.player.queue.len();
+        let pos = self.player.pos;
+        let paused = self.player.paused;
+        let (ref prev_id, prev_idx, prev_len, prev_pos, prev_paused, prev_at) = self.queue_saved;
+        let elapsed = prev_at.elapsed();
+        let meta_changed = *prev_id != cur_id
+            || prev_idx != idx
+            || prev_len != len
+            || prev_paused != paused;
+        let should_save = force
+            || (meta_changed && elapsed >= Duration::from_millis(400))
+            || ((pos - prev_pos).abs() >= 3.0 && elapsed >= Duration::from_secs(5));
+        if !should_save {
+            return;
+        }
+        if self.store.save_queue(&self.player, &self.tracks).is_ok() {
+            self.queue_saved = (cur_id, idx, len, pos, paused, std::time::Instant::now());
+        }
+    }
 }
 impl eframe::App for Mora {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -553,11 +580,7 @@ impl eframe::App for Mora {
         #[cfg(feature = "discord-voice")]
         self.discord_bot.stop();
         self.discord.close();
-        if self.player.audition.is_none()
-            && let Err(e) = self.store.save_queue(&self.player, &self.tracks)
-        {
-            eprintln!("Не удалось сохранить очередь · {e}");
-        }
+        self.maybe_save_queue(true);
         self.player.stop();
         self.flush_history()
     }
@@ -588,6 +611,7 @@ impl eframe::App for Mora {
         }
         self.poll();
         self.refill_wave();
+        self.maybe_save_queue(false);
         if let Some(index) = self.player.tick(&self.store, &mut self.tracks) {
             self.recover_unavailable(index);
         }
@@ -735,6 +759,7 @@ impl eframe::App for Mora {
         self.draw(ctx);
         #[cfg(windows)]
         if self.updates.poll(ctx) {
+            self.maybe_save_queue(true);
             self.tray = None;
         }
         if !self.shell.queue && !self.sound_open {

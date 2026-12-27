@@ -205,6 +205,7 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
                 toggle(ui, "Обложка", &mut p.show_cover);
                 toggle(ui, "Статус-пилюля AutoMix", &mut p.show_automix_pill);
                 toggle(ui, "Строка текста в плеере (Whisper Bar)", &mut p.show_whisper_bar);
+                toggle(ui, "Подсветка зоны перехода на полосе", &mut p.show_transition_tail);
                 toggle(
                     ui,
                     "Регулятор громкости в полноэкранном плеере",

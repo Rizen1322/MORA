@@ -172,9 +172,13 @@ impl Tray {
 
 impl Mora {
     pub(crate) fn tray_events(&mut self, ctx: &Context) {
-        let Some(tray) = &mut self.tray else { return };
+        if self.tray.is_none() {
+            return;
+        }
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         if self.close_to_tray && ctx.input(|i| i.viewport().close_requested()) {
+            self.maybe_save_queue(true);
+            let tray = self.tray.as_mut().unwrap();
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             let desired = if !self.player.paused
                 || self.player.loading()
@@ -191,7 +195,10 @@ impl Mora {
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
-        } else if tray.hidden || minimized {
+            return;
+        }
+        let Some(tray) = &mut self.tray else { return };
+        if tray.hidden || minimized {
             let desired = if !self.player.paused
                 || self.player.loading()
                 || self.shell.room.session.is_some()
@@ -266,6 +273,7 @@ impl Mora {
         {
             match action.as_str() {
                 "quit" => {
+                    self.maybe_save_queue(true);
                     self.tray = None;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }

@@ -454,7 +454,9 @@ impl Mora {
         medium(
             ui,
             badge + vec2(13., 0.),
-            if playing {
+            if self.player.loading() {
+                "Загружаю трек…"
+            } else if playing {
                 "Сейчас играет"
             } else {
                 "На паузе"

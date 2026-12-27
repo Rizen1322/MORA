@@ -126,15 +126,22 @@ fn bar(ui: &Ui, start: Pos2, w: f32, value: f32, kind: Slider<'_>) -> Option<f32
         );
         let galley = painter.layout_no_wrap(tip, FontId::proportional(11.), c.primary);
         let pill_w = galley.size().x + 12.;
+        let screen = ui.ctx().screen_rect();
         let pill = Rect::from_center_size(
             pos2(
-                hx.clamp(start.x + pill_w * 0.5, start.x + w - pill_w * 0.5),
-                area.top() - 12.,
+                hx.clamp(
+                    screen.left() + pill_w * 0.5 + 4.,
+                    screen.right() - pill_w * 0.5 - 4.,
+                ),
+                (area.top() - 14.).max(screen.top() + 14.),
             ),
             vec2(pill_w, 20.),
         );
-        painter.rect(pill, 6, c.panel, (1., c.line), StrokeKind::Inside);
-        painter.galley(pill.center() - galley.size() * 0.5, galley, c.primary);
+        let tip_painter = ui
+            .ctx()
+            .layer_painter(LayerId::new(Order::Tooltip, id.with("time-tip")));
+        tip_painter.rect(pill, 6, c.panel, (1., c.line), StrokeKind::Inside);
+        tip_painter.galley(pill.center() - galley.size() * 0.5, galley, c.primary);
     }
     next.filter(|_| volume || resp.clicked() || resp.drag_stopped())
 }
@@ -208,6 +215,51 @@ impl Mora {
                 _ => {}
             }
             left += w;
+        }
+        if self.shell.appearance.layout.show_whisper_bar
+            && !self.lyrics.open
+            && !self.shell.full
+            && let Some(lyric) = self
+                .lyrics
+                .active_line(ui.ctx(), &self.store, &self.player)
+                .map(str::to_owned)
+        {
+            let c = palette(ui.ctx());
+            let max_w = (r.width() - 80.).clamp(180., 520.);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(lyric.clone(), FontId::proportional(12.), c.soft);
+            let pill_w = (galley.size().x + 28.).min(max_w);
+            let pill_pos = pos2(r.center().x - pill_w * 0.5, r.top() - 32.);
+            let mut open_lyrics = false;
+            Area::new(Id::new("whisper-bar-area"))
+                .order(Order::Foreground)
+                .fixed_pos(pill_pos)
+                .show(ui.ctx(), |ui| {
+                    let pill = rect(Pos2::ZERO, pill_w, 26.);
+                    let (resp, painter) = ui.allocate_painter(pill.size(), Sense::click());
+                    let resp = resp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Открыть текст песни");
+                    let bg = Color32::from_rgba_unmultiplied(c.panel.r(), c.panel.g(), c.panel.b(), 235);
+                    let fg = blend(c.soft, c.primary, motion::hover(&resp));
+                    let rect_local = resp.rect;
+                    painter.rect(rect_local, 13, bg, (1., c.line), StrokeKind::Inside);
+                    let clipped = painter.with_clip_rect(rect_local.shrink2(vec2(12., 0.)));
+                    clipped.text(
+                        rect_local.center(),
+                        Align2::CENTER_CENTER,
+                        &lyric,
+                        FontId::proportional(12.),
+                        fg,
+                    );
+                    if resp.clicked() {
+                        open_lyrics = true;
+                    }
+                });
+            if open_lyrics {
+                self.show_lyrics(true);
+            }
         }
     }
 
@@ -342,29 +394,7 @@ impl Mora {
         let end = r.right_center() + vec2(0., 1.);
         let volume = dock.show_volume.unwrap_or(true);
         let queue = if volume { 228. } else { 84. };
-        if self.shell.appearance.layout.show_whisper_bar
-            && !self.lyrics.open
-            && r.width() - queue > 96.
-        {
-            let max_w = (r.width() - queue - 20.).min(260.);
-            if let Some(lyric) = self
-                .lyrics
-                .active_line(ui.ctx(), &self.store, &self.player)
-                .map(str::to_owned)
-            {
-                let chip = rect(
-                    pos2(r.left() + 8., end.y - 14.),
-                    max_w,
-                    28.,
-                );
-                let resp = hit(ui, chip, "whisper-bar", "Открыть текст песни");
-                let fg = blend(c.soft, c.primary, motion::hover(&resp));
-                label(ui, chip.left_center() + vec2(6., 0.), &lyric, 12., fg, max_w - 12.);
-                if resp.clicked() {
-                    self.show_lyrics(true);
-                }
-            }
-        } else if dock.show_next_preview == Some(true)
+        if dock.show_next_preview == Some(true)
             && r.width() - queue > 96.
             && let Some(i) = player::next_index(
                 &self.player.queue,
@@ -782,7 +812,11 @@ impl Mora {
             47.,
         );
         let slider = Slider::Position {
-            tail,
+            tail: if self.shell.appearance.layout.show_transition_tail {
+                tail
+            } else {
+                0.
+            },
             duration,
             style: self.shell.appearance.scrubber_style,
             peaks: self

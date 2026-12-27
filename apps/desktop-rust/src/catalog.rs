@@ -160,22 +160,20 @@ async fn send(request: RequestBuilder) -> Result<Response> {
     let retryable = request
         .try_clone()
         .filter(|r| r.try_clone().is_some());
+    let is_get = request
+        .try_clone()
+        .and_then(|r| r.build().ok())
+        .is_some_and(|req| req.method() == reqwest::Method::GET);
+    let mut first = Some(request);
     let mut attempt = 0u8;
     let resp = loop {
-        let current = if attempt == 0 {
-            request
-                .try_clone()
-                .unwrap_or_else(|| unreachable!())
+        let current = if let Some(req) = first.take() {
+            req
+        } else if let Some(req) = retryable.as_ref().and_then(|r| r.try_clone()) {
+            req
         } else {
-            retryable
-                .as_ref()
-                .and_then(|r| r.try_clone())
-                .unwrap_or_else(|| unreachable!())
+            bail!("Источник не отвечает");
         };
-        let is_get = current
-            .try_clone()
-            .and_then(|r| r.build().ok())
-            .is_some_and(|req| req.method() == reqwest::Method::GET);
         match current.send().await {
             Ok(r) if (r.status().is_server_error() || r.status().as_u16() == 429)
                 && attempt == 0

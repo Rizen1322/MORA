@@ -138,6 +138,7 @@ pub struct Session {
     pub preferred_style: Option<&'static str>,
     pub audition: Option<Value>,
     dirty: bool,
+    zero_stall: Option<std::time::Instant>,
 }
 impl Session {
     pub fn new(
@@ -180,6 +181,7 @@ impl Session {
             preferred_style: None,
             audition: None,
             dirty: true,
+            zero_stall: None,
         }
     }
     #[cfg(feature = "discord-voice")]
@@ -261,6 +263,7 @@ impl Session {
         self.engine.command(json!({"cmd":"pause","paused":paused}));
     }
     pub fn seek(&mut self, position: f32) {
+        self.zero_stall = None;
         let slot = self.main;
         if self.loading() {
             return;
@@ -346,6 +349,7 @@ impl Session {
         self.catch_up = false;
         self.plan = None;
         self.dirty = true;
+        self.zero_stall = None;
     }
     pub fn next(&mut self) -> bool {
         if self.transitioning {
@@ -560,6 +564,9 @@ impl Session {
                         self.buffering = info["starved"] == true;
                         position =
                             info["position"].as_f64().unwrap_or_default() as f32 / RATE as f32;
+                        if position > 0.05 {
+                            self.zero_stall = None;
+                        }
                         out.push(Event::Position(position));
                     }
                 }
@@ -619,7 +626,17 @@ impl Session {
                             .as_ref()
                             .is_some_and(|p| p["id"] == event["planId"]) =>
                 {
-                    self.reset_plan();
+                    if self.main != self.front {
+                        self.release_front();
+                        self.reset_plan();
+                        if let Some(d) = self.decks[self.front].as_ref()
+                            && d.pcm.is_some()
+                        {
+                            self.engine.command(json!({"cmd":"start","deck":self.front,"token":d.token,"paused":paused,"frame":0}));
+                        }
+                    } else {
+                        self.reset_plan();
+                    }
                 }
                 "ended"
                     if self.decks[self.main]
@@ -661,7 +678,7 @@ impl Session {
                                 d.gain(&self.settings),
                                 frame,
                             );
-                            if slot == self.front {
+                            if slot == self.main && !self.transitioning {
                                 self.engine.command(json!({"cmd":"start","deck":slot,"token":d.token,"paused":paused,
                                     "frame":frame}));
                             }
@@ -765,6 +782,18 @@ impl Session {
                     out.push(Event::Error("Ошибка расчёта перехода".into()));
                 }
                 _ => {}
+            }
+        }
+        if paused || self.transitioning || self.buffering || position > 0.05 {
+            self.zero_stall = None;
+        } else if let Some(d) = self.decks[self.main].as_ref()
+            && d.pcm.is_some()
+        {
+            let now = std::time::Instant::now();
+            let started = *self.zero_stall.get_or_insert(now);
+            if now.duration_since(started) >= std::time::Duration::from_millis(1500) {
+                self.zero_stall = Some(now + std::time::Duration::from_millis(2500));
+                self.engine.command(json!({"cmd":"start","deck":self.main,"token":d.token,"paused":false,"frame":0}));
             }
         }
         Ok(out)
