@@ -97,8 +97,13 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
   const unavailable = source === 'own' ? !count : source === 'yandex' ? !yandexConnected : false;
   const update = async (patch: Partial<NonNullable<typeof settings>['wave']>) => {
     setSaving(true);
-    try { await save({ wave: { mood, diversity, mode, ...patch } }); }
-    finally { setSaving(false); }
+    try {
+      await save({ wave: { mood, diversity, mode, ...patch } });
+      if (activeSource === 'own') await controller.startWave('own');
+      else if (activeSource === 'online') await startRadio();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const builtIn: Record<WaveBlockId, ReactElement> = {
@@ -119,7 +124,7 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
     ),
     tuning: (
     <section className="ws-tuning" aria-labelledby="wave-tuning">
-      <div className="ws-section-heading"><h2 id="wave-tuning"><SlidersHorizontal size={19} /> {tr('Настроить звучание', 'Tune the stream')}</h2><span aria-live="polite">{saving ? tr('Сохраняю…', 'Saving…') : tr('Для следующих треков', 'Applies to next tracks')}</span></div>
+      <div className="ws-section-heading"><h2 id="wave-tuning"><SlidersHorizontal size={19} /> {tr('Настроить звучание', 'Tune the stream')}</h2><span aria-live="polite">{saving ? tr('Сохраняю…', 'Saving…') : tr('Сразу в эфир', 'Plays right away')}</span></div>
       {source === 'online' ? <RadioTuning /> : source === 'yandex' ? <YandexWaveTuning /> : <div className="ws-tuning-grid">
         <fieldset className="ws-control" disabled={!settings || saving}>
           <legend>{tr('Энергия', 'Energy')}</legend>

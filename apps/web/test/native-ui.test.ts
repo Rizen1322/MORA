@@ -228,6 +228,7 @@ it('gives focus exclusively to native content and restores web inputs for web sc
 
 it('describes wave tuning over the current screen without navigating or starting playback', async () => {
   const { commands } = await import('../src/lib/native-ui.ts');
+  h.app.player.context = null;
   h.app.settings = { wave: { mood: 'normal', diversity: 'balanced', mode: 'normal', yandexSeeds: [] } };
   h.app.saveSettings = vi.fn(async (patch: any) => { h.app.settings = { ...h.app.settings, ...patch }; });
   const before = location.hash;

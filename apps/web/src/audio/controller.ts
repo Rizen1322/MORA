@@ -2038,20 +2038,42 @@ export class PlayerController {
     }
   }
 
-  /** Apply saved provider settings to future recommendations without cutting audio. */
+  /** Apply saved provider settings and immediately switch to a fresh wave track and queue. */
   async refreshYandexWave(): Promise<void> {
-    if (this.state.context?.type !== 'yandex-wave') return;
-    const exhausted = this.waveExhausted;
+    const ctx = this.state.context;
+    if (ctx?.type !== 'yandex-wave') return;
     this.resetWaveBuffer();
-    this.waveExhausted = exhausted;
+    const epoch = this.waveEpoch;
     this.yandexSession = null;
     this.yandexSessionReset = true;
-    const preparedId = this.next?.entry.entryId;
-    const queue = this.state.queue.filter((entry, index) => index <= this.state.index ||
-      entry.origin !== 'yandex' || entry.entryId === preparedId);
-    this.set({ queue });
+    const w = await api.yandexWave(null, ctx.id ? { seed: ctx.id } : undefined);
+    if (epoch !== this.waveEpoch) return;
+    const entries: QueueEntry[] = [];
+    const seen = new Set<string>();
+    for (const i of w.items) {
+      if (!i.trackId || seen.has(i.trackId)) continue;
+      if (this.track(i.trackId)?.reaction === -1) continue;
+      seen.add(i.trackId);
+      entries.push({
+        entryId: uid(),
+        trackId: i.trackId,
+        origin: 'yandex',
+        yandexId: i.yandexId,
+        yandexSessionId: w.sessionId,
+        yandexBatchId: w.batchId,
+        reasons: ['из «Моей волны» Яндекса'],
+      });
+      if (entries.length >= 4) break;
+    }
+    this.yandexSession = { sessionId: w.sessionId, batchId: w.batchId };
+    this.set({ queue: entries, index: 0, waveRefillError: null });
     this.onQueueChanged();
-    await this.topUpWave();
+    if (!entries.length) {
+      this.set({ waveRefillError: 'Яндекс не вернул подходящих треков' });
+      return;
+    }
+    await this.startAt(0, 0, 'skip');
+    void this.topUpWave();
   }
 
   private waveReserve(): number { return this.native && this.nativeMix.prepareQueue ? 12 : 6; }
