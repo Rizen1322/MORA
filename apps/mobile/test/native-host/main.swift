@@ -245,7 +245,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
     private func waveStreamRegression(id: String, base: URL, pending: () async throws -> Void) async throws {
         func start(_ entry: String) async throws {
             let item: [String: Any] = ["entryId": entry, "trackId": entry, "duration": 6.0, "mixingAllowed": false,
-                "source": ["kind": "direct", "url": base.appendingPathComponent("audio-starved").absoluteString, "allowHTTP": true]]
+                "source": ["kind": "direct", "url": base.appendingPathComponent("audio-starved").appendingPathComponent(entry).absoluteString, "allowHTTP": true]]
             last = try await call { host.prepareStart(id: id, item: item,
                 config: ["sampleRate": 48000.0, "position": 0.0, "waveStart": true], networkTimeout: 4, completion: $0) }
             try require(last["entryId"] as? String == entry && last["playing"] as? Bool == true &&
@@ -261,8 +261,9 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             throw Failure.check(message)
         }
         func release(_ path: String) async throws {
-            let (body, _) = try await URLSession.shared.data(from: base.appendingPathComponent(path))
-            try require(body == Data("released".utf8), "No partial HTTP response to release")
+            let (body, response) = try await URLSession.shared.data(from: base.appendingPathComponent(path))
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            try require(code == 200 && body == Data("released".utf8), "Fixture \(path) failed with HTTP \(code)")
         }
         var interruption: [String: Any]?
         let previous = host.onNowPlaying
@@ -279,7 +280,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                     "Paused Wave still reported starvation")
         _ = try await call { host.command("play", source: "fixture", completion: $0) }
         try await wait("Playing the incomplete file lost the stall") { last["streamStarved"] as? Bool == true }
-        try await release("audio-resume")
+        try await release("audio-resume/starved")
         try await wait("Wave did not resume beyond the original two seconds") {
             last["entryId"] as? String == "starved" && last["playing"] as? Bool == true &&
             last["streamStarved"] as? Bool != true && (last["position"] as? Double ?? 0) > 2.2
@@ -287,7 +288,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         try require(interruption == nil, "A temporary stall interrupted the Wave")
         // Keep the response open. Next must use the partial file already being decoded.
         let next: [String: Any] = ["entryId": "in-flight", "trackId": "in-flight", "file": 0, "duration": 6.0,
-            "mixingAllowed": false, "source": ["kind": "direct", "url": base.appendingPathComponent("audio-starved").absoluteString, "allowHTTP": true]]
+            "mixingAllowed": false, "source": ["kind": "direct", "url": base.appendingPathComponent("audio-starved/in-flight").absoluteString, "allowHTTP": true]]
         _ = try await call { host.prepareQueue(id: id, manifest: [
             "from": (last["index"] as! Int) + 1, "queueEntryId": "starved", "items": [next], "replaceFuture": true,
             "previous": ["trackId": "starved", "duration": 6.0, "mixingAllowed": false],
@@ -300,13 +301,12 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         try require(last["entryId"] as? String == "in-flight" && last["playing"] as? Bool == true,
                     "Next discarded the in-flight download or waited for EOF")
         _ = try await call { host.command("previoustrack", source: "fixture", completion: $0) }
-        try await release("audio-cut")
+        try await release("audio-cut/in-flight")
         try await wait("Broken future entry remained in the playback window") {
             last["entryId"] as? String == "starved" && last["nextEntryId"] == nil
         }
         _ = try await call { host.command("seekto", time: 0.1, source: "fixture", completion: $0) }
         try require(interruption == nil, "A discarded future stream stopped the current song")
-        try await release("audio-reset")
         try await start("cut")
         let replacement = Task {
             let item: [String: Any] = ["entryId": "replacement", "trackId": "replacement", "mixingAllowed": false,
@@ -315,7 +315,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                 config: ["sampleRate": 48000.0, "position": 0.0, "waveStart": true], completion: $0) }
         }
         try await pending()
-        try await release("audio-cut")
+        try await release("audio-cut/cut")
         try await wait("A dropped Wave stream never notified the queue") { interruption != nil }
         try require(interruption?["entryId"] as? String == "cut" && interruption?["failed"] as? Bool == true &&
                     NativeMixTimeline.currentHostUpdate(interruption ?? [:], latest: last),

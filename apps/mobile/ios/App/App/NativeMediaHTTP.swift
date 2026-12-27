@@ -21,6 +21,7 @@ final class NativePreparationTicket: @unchecked Sendable {
     private var mediaRequested = false
     private var lastMediaByte: TimeInterval?
     private var mediaComplete = false
+    private var handedOff = false
     private var expiry: Error?
     private var tasks: [ObjectIdentifier: URLSessionTask] = [:]
     var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
@@ -50,10 +51,18 @@ final class NativePreparationTicket: @unchecked Sendable {
     func remove(_ task: URLSessionTask) { lock.lock(); tasks.removeValue(forKey: ObjectIdentifier(task)); lock.unlock() }
     func cancel() { stop(expired: false) }
     // A user cancellation cannot subsequently be reclassified as a network timeout.
+    // A startup deadline must not interrupt the renderer's growing PCM during
+    // graph startup. User cancellation still owns the transfer after handoff.
+    func claimStart() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !stopped else { return false }
+        handedOff = true
+        return true
+    }
     func expireStart() { stop(expired: true) }
     private func stop(expired: Bool) {
         lock.lock()
-        guard !stopped else { lock.unlock(); return }
+        guard !stopped, !expired || !handedOff else { lock.unlock(); return }
         stopped = true
         if expired {
             if mediaRequested && !mediaComplete { expiry = NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue) }

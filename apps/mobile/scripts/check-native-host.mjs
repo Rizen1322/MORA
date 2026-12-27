@@ -33,26 +33,37 @@ wave.copy(growingWave, 0, 0, 44);
 growingWave.writeUInt32LE(growingWave.length - 8, 4);
 growingWave.writeUInt32LE(growingWave.length - 44, 40);
 const split = 44 + 2 * 192000;
-let streaming, disconnected = false;
+// Name the fixture, never the recording. A late close or retry from the
+// previous scenario must not steal the command intended for the next one.
+const streaming = new Map(), disconnected = new Set();
+const streamRoute = /^\/audio-(starved|resume|cut)\/(starved|in-flight|cut)$/;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const server = createServer((req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.url.startsWith('/cover/')) { covers.add(res); reportPending(); res.on('close', () => covers.delete(res)); }
   else if (req.url === '/audio-wait') { audio.add(res); res.on('close', () => audio.delete(res)); }
   else if (req.url === '/audio-pending') { res.end(String(audio.size)); }
-  else if (req.url === '/audio-reset') { disconnected = false; res.end('released'); }
   else if (req.url === '/audio-release') { for (const pending of audio) { pending.writeHead(200, { 'Content-Type': 'audio/wav' }); pending.end(wave); } audio.clear(); res.end('released'); }
-  else if (req.url === '/audio-starved') {
-    if (disconnected) { res.writeHead(410); res.end(); return; } // Reject any transport retry after the cut.
-    streaming = res;
-    res.on('close', () => { if (streaming === res) streaming = undefined; });
-    res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': growingWave.length });
-    res.write(growingWave.subarray(0, split));
-  }
-  else if (req.url === '/audio-resume' || req.url === '/audio-cut') {
-    if (!streaming) { res.writeHead(409); res.end(); return; }
-    if (req.url === '/audio-cut') { disconnected = true; streaming.destroy(); }
-    else streaming.end(growingWave.subarray(split));
+  else if (streamRoute.test(req.url)) {
+    const [, action, fixture] = streamRoute.exec(req.url);
+    const pending = streaming.get(fixture) ?? new Set();
+    if (action === 'starved') {
+      if (disconnected.has(fixture)) { res.writeHead(410); res.end(); return; }
+      streaming.set(fixture, pending);
+      pending.add(res);
+      res.on('close', () => { pending.delete(res); });
+      res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': growingWave.length });
+      res.write(growingWave.subarray(0, split));
+      return;
+    }
+    const open = [...pending].filter(response => !response.destroyed && !response.writableEnded);
+    if (!open.length) { res.writeHead(409); res.end('no open transfer'); return; }
+    if (action === 'cut') disconnected.add(fixture);
+    for (const response of open) {
+      pending.delete(response);
+      if (action === 'cut') response.destroy();
+      else response.end(growingWave.subarray(split));
+    }
     res.end('released');
   }
   else if (req.url === '/pending') {

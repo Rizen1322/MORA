@@ -164,6 +164,17 @@ Task.detached {
         catch NativeMediaHTTP.Failure.tooLarge {}
         do { _ = try await client.data(base.appendingPathComponent("chunked"), limit: 10, ticket: NativePreparationTicket()); fatalError("Streaming limit ignored") }
         catch NativeMediaHTTP.Failure.tooLarge {}
+        let handedOff = NativePreparationTicket()
+        precondition(!handedOff.canExtendStart(4))
+        handedOff.receivedMedia()
+        precondition(handedOff.canExtendStart(4) && handedOff.claimStart())
+        handedOff.expireStart()
+        precondition(!handedOff.cancelled && handedOff.deadlineFailure == nil)
+        handedOff.cancel()
+        precondition(handedOff.cancelled && !handedOff.claimStart())
+        let expiredStart = NativePreparationTicket()
+        expiredStart.expireStart()
+        precondition(!expiredStart.claimStart())
         let ticket = NativePreparationTicket(); ticket.cancel()
         do { _ = try await client.data(base.appendingPathComponent("body"), ticket: ticket); fatalError("Cancellation ignored") }
         catch NativeMediaHTTP.Failure.cancelled {}

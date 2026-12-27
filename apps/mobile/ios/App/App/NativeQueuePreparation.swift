@@ -129,6 +129,10 @@ final class NativeQueuePreparation: @unchecked Sendable {
         lock.lock(); let current = item; lock.unlock(); current?.cancel()
         if !keepAnalysis { analysis.cancel() }
     }
+    func loadingTicket(for entry: String) -> NativePreparationTicket? {
+        lock.lock(); defer { lock.unlock() }
+        return cached["loadingEntryId"] as? String == entry ? item : nil
+    }
     /// The host started the song still downloading: its download no longer stops with this job.
     func detach() -> NativePreparationTicket {
         lock.lock(); defer { lock.unlock() }

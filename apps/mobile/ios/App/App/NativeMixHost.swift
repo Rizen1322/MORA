@@ -205,7 +205,11 @@ final class NativeMixHost {
             let stage = skip.job.snapshot
             if skip.epoch == epoch, skip.control == controlRevision,
                let reason = stage["reason"] as? String, ["connection", "preparation_timeout"].contains(reason) {
-                reply(skip.reply, .failure(NativePreparationTimeout(mediaProgress: stage["mediaProgress"] as? Bool == true)))
+                if reason == "connection", let progress = stage["mediaProgress"] as? Bool {
+                    reply(skip.reply, .failure(NativeMediaStall(mediaProgress: progress)))
+                } else {
+                    reply(skip.reply, .failure(NativePreparationTimeout(mediaProgress: stage["mediaProgress"] as? Bool == true)))
+                }
             } else {
                 reply(skip.reply, .success(result["entryId"] as? String == skip.entry ? result : [:]))
             }
@@ -885,7 +889,14 @@ final class NativeMixHost {
                 MoraPlaybackJournal.record("native.preparation.plan", ["seq": at, "method": plan["method"] as? String ?? "",
                     "fallback": plan["fallbackReason"] as? String ?? "", "early": early])
             }
-            if early { growing[key] = job.detach() }
+            if early {
+                let transfer = job.detach()
+                growing[key] = transfer
+                guard transfer.claimStart() else {
+                    interruptedStream(key: key)
+                    return true
+                }
+            }
             if wanted {
                 if requested { controlRevision += 1 }
                 try select(index: at, position: 0,
@@ -962,8 +973,12 @@ final class NativeMixHost {
     /// Native player sheet (Swift only): the view state with the queue and the current artwork.
     func playerState(includeQueue: Bool = true, _ completion: @escaping Reply) {
         work.async {
-            self.updatePosition(); self.save()
+            self.updatePosition()
+            let sample = ProcessInfo.processInfo.systemUptime
+            self.save()
             var value = self.viewState()
+            value["sampleUptime"] = sample
+            value["playbackRate"] = self.playbackRate
             if includeQueue {
                 value["upcoming"] = Array(self.tracks.dropFirst(self.index + 1))
                 value["manifestItems"] = self.knownManifest?["items"] as? [[String: Any]] ?? []
@@ -1284,6 +1299,31 @@ final class NativeMixHost {
         command("nexttrack", source: "native", expectedPair: (current, next), validity: validity, completion: completion)
     }
 
+    // Next joins a transfer in progress. The producer keeps its own deadline,
+    // so this watchdog must not report a false stall during the bounded grace.
+    private func checkWaitingSkip(id: String, after timeout: TimeInterval, allowGrace: Bool) {
+        work.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let self, let skip = self.waitingSkip, skip.id == id else { return }
+            guard skip.validity?.cancelled != true, self.preparation === skip.job,
+                  skip.epoch == self.epoch, skip.control == self.controlRevision, self.wantsPlaying,
+                  let item = skip.job.loadingTicket(for: skip.entry) else {
+                self.waitingSkip = nil
+                self.reply(skip.reply, .success([:]))
+                return
+            }
+            if allowGrace && item.canExtendStart(timeout) {
+                self.checkWaitingSkip(id: id, after: timeout, allowGrace: false)
+                return
+            }
+            self.waitingSkip = nil
+            if item.requestedMedia, item.deadlineFailure is NativeMediaHTTP.Failure {
+                self.reply(skip.reply, .failure(NativeMediaStall(mediaProgress: item.mediaProgress)))
+            } else {
+                self.reply(skip.reply, .failure(NativePreparationTimeout(mediaProgress: item.mediaProgress)))
+            }
+        }
+    }
+
     func cancelWaitingSkip() {
         work.async {
             if self.initialValidity?.cancelled == true {
@@ -1334,11 +1374,7 @@ final class NativeMixHost {
                        let job = self.preparation, job.snapshot["loadingEntryId"] as? String == pair.1 {
                         let timeout = self.knownManifest?["networkStartTimeout"] as? Double ?? 25
                         self.waitingSkip = (id, job, pair.1, self.epoch, self.controlRevision, validity, completion)
-                        self.work.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                            guard let self, let skip = self.waitingSkip, skip.id == id else { return }
-                            self.waitingSkip = nil
-                            self.reply(skip.reply, .failure(NativePreparationTimeout(mediaProgress: false)))
-                        }
+                        self.checkWaitingSkip(id: id, after: timeout, allowGrace: true)
                         return
                     }
                     guard let at = self.tracks.indices.dropFirst(self.index + 1).first(where: {
