@@ -19,6 +19,8 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
 
     #if DEBUG && targetEnvironment(simulator)
     // Inject motion into the same handler as UIKit. This does not simulate hit-testing.
+    var checkSwipePhase: String { String(describing: dismissGesture?.phase) }
+
     func checkEarlySwipe() -> Bool {
         guard let gesture = dismissGesture, gesture.phase == .opening,
               gesture.canBegin(velocity: CGPoint(x: 10, y: 800)) else { return false }
@@ -112,8 +114,17 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
     }
 
     func presentationCompleted() {
+        // UIKit may still be unwinding the zoom transition inside present's completion.
+        // Keep the request pending until the next main turn and recheck modal ownership then.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.phase == .opening || self.phase == .pending else { return }
+            self.settlePresentation()
+        }
+    }
+
+    private func settlePresentation() {
         if phase.presented(canDismiss: canDismiss) {
-            controller?.dismiss(animated: true)
+            dismissPlayer()
         } else if pan.view is UIWindow, pan.numberOfTouches == 0, pan.state == .possible {
             // Restore normal player-local gesture precedence. Never move a pan mid-touch.
             controller?.view.addGestureRecognizer(pan)
@@ -122,7 +133,18 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
 
     func requestClose() {
         guard canDismiss, phase.request() else { return }
-        controller?.dismiss(animated: true)
+        dismissPlayer()
+    }
+
+    private func dismissPlayer() {
+        guard let controller, let parent = controller.presentingViewController else { return }
+        let model = controller.rootView.model
+        parent.dismiss(animated: true) { [weak controller] in
+            // During a rapid zoom reversal the disappearance callback can arrive before
+            // the presenting relationship is cleared. Only finish a fully detached player.
+            guard controller?.presentingViewController == nil, model.onFinish != nil else { return }
+            model.finish()
+        }
     }
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {

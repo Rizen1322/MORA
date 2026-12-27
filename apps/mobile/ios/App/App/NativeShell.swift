@@ -493,8 +493,13 @@ extension MoraRootViewController {
                         finish?(action)
                     }
                     guard reopened.checkEarlySwipe() else { throw NativeShellError.page }
-                    try await wait("early swipe returns to mini player", 4) {
-                        self.presentedViewController == nil && self.miniPlayerSourceView != nil && finishes == 1
+                    do {
+                        try await wait("early swipe returns to mini player", 4) {
+                            self.presentedViewController == nil && self.miniPlayerSourceView != nil && finishes == 1
+                        }
+                    } catch {
+                        detail = "phase=\(reopened.checkSwipePhase) presented=\(self.presentedViewController != nil) mini=\(self.miniPlayerSourceView != nil) finishes=\(finishes)"
+                        throw error
                     }
                     guard host.snapshot["playing"] as? Bool == true, host.snapshot["entryId"] as? String == before.first,
                           queue.entries.map(\.entryId) == before else { throw NativeShellError.page }
