@@ -14,7 +14,7 @@ precondition(settled.request() && !settled.request())
 for height: CGFloat? in [nil, 800] {
     let custom = height != nil
     precondition(NativePlayerDismissal.canBegin(velocity: CGPoint(x: 20, y: 650), custom: custom))
-    for velocity in [CGPoint(x: 200, y: 200), CGPoint(x: 0, y: -500), .zero] {
+    for velocity in [CGPoint(x: 200, y: 200), CGPoint(x: 0, y: -500), CGPoint(x: 0, y: 0)] {
         precondition(!NativePlayerDismissal.canBegin(velocity: velocity, custom: custom))
     }
     precondition(!NativePlayerDismissal.confirms(ended: false, distance: 140, velocity: 900, customHeight: height))
