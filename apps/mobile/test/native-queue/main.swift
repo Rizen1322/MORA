@@ -119,9 +119,25 @@ final class NativeShellStore {
     func show(_ text: String) {}
 }
 final class NativeMixHost {
+    #if !MORA_BASELINE
+    var holdStart: String?
+    var resumeStart: (() -> Void)?
+    var advanceBeforeSkipFailure: String?
+    #endif
     func cancelWaitingSkip() {}
     func skipPrepared(from current: String, to next: String, validity: NativePreparationTicket? = nil, completion: Reply) {
         precondition(snapshot["entryId"] as? String == current)
+        #if !MORA_BASELINE
+        if let advanced = advanceBeforeSkipFailure {
+            advanceBeforeSkipFailure = nil
+            snapshot["entryId"] = advanced
+            snapshot["index"] = 1
+            snapshot["count"] = 2
+            snapshot["nextEntryId"] = nil
+            completion(.failure(NativePreparationTimeout(mediaProgress: false)))
+            return
+        }
+        #endif
         if emulateHost {
             guard let at = prepared.firstIndex(of: next) else { completion(.success([:])); return }
             snapshot["previousEntryId"] = at == 0 ? current : prepared[at - 1]
@@ -222,6 +238,18 @@ final class NativeMixHost {
     func prepareStart(id: String, item: [String: Any], config: [String: Any], networkTimeout: Double,
                       validity: NativePreparationTicket? = nil, completion: @escaping Reply) {
         guard validity?.cancelled != true else { completion(.failure(CancellationError())); return }
+        #if !MORA_BASELINE
+        if let holdStart, item["trackId"] as? String == holdStart {
+            self.holdStart = nil
+            // Recheck validity at commit, just as NativeMixHost.begin does after decoding.
+            resumeStart = { [unowned self] in
+                self.resumeStart = nil
+                self.prepareStart(id: id, item: item, config: config, networkTimeout: networkTimeout,
+                                  validity: validity, completion: completion)
+            }
+            return
+        }
+        #endif
         #if MORA_LOOPBACK
         if let source = item["source"] as? [String: Any], let mode = source["mediaFixture"] as? String {
             Task { @MainActor in
@@ -449,6 +477,109 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
     }
 
     switch scenario {
+    #if !MORA_BASELINE
+    case "mixed-prepared", "mixed-retry":
+        try await queue.startWave(source: "yandex", offline: false)
+        try await wait { host.prepared.count == 3 }
+        guard host.prepared.count == 3 else { return false }
+        let first = queue.entries[1], before = host.queueManifests.count
+        downloads.install(ids + [queue.entries[2].trackId])
+        let retry = scenario == "mixed-retry"
+        if retry {
+            host.prepared = []
+            host.snapshot["count"] = 1
+            host.snapshot["nextEntryId"] = nil
+        }
+        var singles = 0
+        let provider = NativeServerApp.fixture!
+        NativeServerApp.fixture = { path, body in
+            if path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
+               rows.count == 1, rows.first?["entryId"] as? String == first.entryId { singles += 1 }
+            return try await provider(path, body)
+        }
+        failRefill = true
+        queue.refreshUpcomingTransitions()
+        try await wait { manifestTimeouts > 0 && (!retry || host.queueManifests.count > before) }
+        failRefill = false
+        print("mixed timeout=\(manifestTimeouts) singles=\(singles) retained=\(host.prepared.first == first.entryId)")
+        guard manifestTimeouts == 1, singles == (retry ? 1 : 0), host.prepared.first == first.entryId,
+              host.queueManifests.count == before + (retry ? 1 : 0) else { return false }
+        // Advance the host's actual prepared head, without resolving a fresh manual Next.
+        host.command("nexttrack", source: "fixture") { _ in }
+        queue.syncFromHost(host.snapshot)
+        return queue.currentEntry == first && MoraPlaybackJournal.fallbacks.isEmpty
+    case "selection-owner":
+        try await queue.startWave(source: "yandex", offline: false)
+        try await wait { host.prepared.count == 3 }
+        guard host.prepared.count == 3 else { return false }
+        let initial = queue.entries, provider = NativeServerApp.fixture!
+        var reject = true
+        NativeServerApp.fixture = { path, body in
+            if path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
+               rows.count == 1, rows.first?["trackId"] as? String == "remote-3" {
+                // B finishes decoding after C was tapped but before C reaches prepareStart.
+                host.resumeStart?()
+                if reject { return ["items": []] }
+            }
+            return try await provider(path, body)
+        }
+        host.holdStart = "remote-2"
+        let older = Task { @MainActor in try await queue.editQueue(action: "jump", entryId: initial[1].entryId) }
+        try await wait { host.resumeStart != nil }
+        guard host.resumeStart != nil else { return false }
+        do { try await queue.editQueue(action: "jump", entryId: initial[2].entryId); return false }
+        catch { guard (error as NSError).code == 5 else { return false } }
+        try await older.value
+        guard queue.currentEntry == initial[0], queue.entries == initial, host.starts == ["remote-1"],
+              host.snapshot["entryId"] as? String == initial[0].entryId else { return false }
+        reject = false
+        let album = NativeQueueController.Context(type: "album", id: "test", label: "Test")
+        host.holdStart = "remote-2"
+        let replaced = Task { @MainActor in try await queue.play(trackIds: ["remote-2"], at: 0, context: album) }
+        try await wait { host.resumeStart != nil }
+        guard host.resumeStart != nil else { return false }
+        try await queue.play(trackIds: ["remote-3"], at: 0, context: album)
+        try await replaced.value
+        print("explicit selections=\(host.starts)")
+        return host.starts == ["remote-1", "remote-3"] && queue.currentEntry?.trackId == "remote-3" &&
+               host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
+    case "stale-skip":
+        try await queue.startWave(source: "yandex", offline: false)
+        try await wait { host.prepared.count == 3 }
+        guard host.prepared.count == 3 else { return false }
+        let initial = queue.entries
+        // The renderer advanced before the old skip timeout reached the main actor.
+        host.advanceBeforeSkipFailure = initial[1].entryId
+        try await queue.command("nexttrack")
+        queue.syncFromHost(host.snapshot)
+        guard queue.currentEntry == initial[1], host.starts == ["remote-1"],
+              MoraPlaybackJournal.fallbacks.isEmpty else { return false }
+        // Let the first host move finish installing its new window before forcing a cold skip.
+        try await wait { host.prepared.first == initial[2].entryId }
+        guard host.prepared.first == initial[2].entryId else { return false }
+        let provider = NativeServerApp.fixture!
+        var advanced = false
+        host.prepared = []
+        host.snapshot["count"] = 2
+        host.snapshot["nextEntryId"] = nil
+        NativeServerApp.fixture = { path, body in
+            if path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
+               rows.count == 1, rows.first?["entryId"] as? String == initial[2].entryId {
+                // The prepared target has already begun while its cold manifest was pending.
+                advanced = true
+                host.snapshot["entryId"] = initial[2].entryId
+                host.snapshot["index"] = 2
+                host.snapshot["count"] = 3
+                host.snapshot["position"] = 0.75
+            }
+            return try await provider(path, body)
+        }
+        try await queue.command("nexttrack")
+        queue.syncFromHost(host.snapshot)
+        print("stale skip advanced=\(advanced) starts=\(host.starts)")
+        return advanced && queue.currentEntry == initial[2] && host.starts == ["remote-1"] &&
+               host.snapshot["position"] as? Double == 0.75 && MoraPlaybackJournal.fallbacks.isEmpty
+    #endif
     case "dislike":
         try await queue.startWave(source: "yandex", offline: false)
         try await wait { host.prepared.count == 3 }

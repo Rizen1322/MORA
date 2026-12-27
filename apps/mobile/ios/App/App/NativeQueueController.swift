@@ -61,6 +61,10 @@ import Foundation
         }
     }
 
+    private static func manifestTimedOut(_ error: Error) -> Bool {
+        (error as? NativeServer.RequestFailure)?.timedOut == true || (error as? URLError)?.code == .timedOut
+    }
+
     private func sources(_ batch: [Entry], previous: String, localOnly: Bool, verified: [String]? = nil, urgent: Bool = false) async throws -> [String: Any] {
         let native = verified ?? downloadedIds(for: batch.map(\.trackId))
         let available = Set(native)
@@ -82,6 +86,10 @@ import Foundation
                                              timeout: offline || urgent ? 0.75 : isWave ? 2 : 30)
         } catch {
             guard !native.isEmpty, !Task.isCancelled else { throw error }
+            // A saved song later in the window cannot replace a remote head whose
+            // manifest timed out. Let syncQueue retain its PCM or retry it alone.
+            if !offline, let head = batch.first, !available.contains(head.trackId),
+               Self.manifestTimedOut(error), isWave || hasPreparedSuccessor() { throw error }
             manifest = [:]
         }
         try Task.checkCancellation()
@@ -130,11 +138,13 @@ import Foundation
     private var sessionId: String?
     private var revision = 0
     private var startingRevision: Int?
+    private var selectionValidity: NativePreparationTicket?
     private var hostIndex = 0
     private var waveOffline = false
     private var waveOfflineOnly = false
     private(set) var waveRequestId = 0 {
         didSet {
+            cancelSelection()
             retuneTask?.cancel()
             retuneTask = nil
             cancelSkip()
@@ -548,8 +558,7 @@ import Foundation
                 scheduleSync()
             }
         case "jump":
-            index = from
-            onStateChange?()
+            // startAt commits the index by entryId only when the host accepts the selection.
             try await startAt(from, paused: false)
         case "next":
             let target = min(entries.count - 1, index + 1)
@@ -584,6 +593,13 @@ import Foundation
 
     // A burst has one destination. Appending recommendations must not invalidate it.
     private var pendingSkip: (target: Int, validity: NativePreparationTicket, task: Task<Void, Error>)?
+
+    private func cancelSelection() {
+        guard let selectionValidity else { return }
+        selectionValidity.cancel()
+        self.selectionValidity = nil
+        NativeMixHost.shared.cancelWaitingSkip()
+    }
 
     private func cancelSkip() {
         guard let pendingSkip else { return }
@@ -738,7 +754,8 @@ import Foundation
                     (error as? NativeServer.RequestFailure)?.timedOut == true else { throw error }
                 // A manual cold skip can be the first real media request. Only
                 // its still-current, unpaused owner may consume this fallback.
-                guard !Task.isCancelled, request == waveRequestId, revision == attempt,
+                guard !Task.isCancelled, !validity.cancelled, request == waveRequestId, revision == attempt,
+                      NativeMixTimeline.currentHostUpdate(state, latest: host.snapshot),
                       currentEntry?.entryId == anchor, !pausedSince(control) else { return }
                 guard isWave, !paused, !waveOfflineOnly, !waveFallbackActive else { throw error }
                 if hasPreparedSuccessor() {
@@ -748,9 +765,11 @@ import Foundation
                     syncFromHost(ready)
                     return
                 }
-                switchToDownloads(stall != nil ? .mediaStall : .preparation, mediaProgress: stall?.mediaProgress ?? timeout?.mediaProgress)
+                switchToDownloads(stall != nil ? .mediaStall : .preparation,
+                                  mediaProgress: stall?.mediaProgress ?? timeout?.mediaProgress, skip: validity)
                 if let fallbackTask { await fallbackTask.value }
-                guard !Task.isCancelled, request == waveRequestId, revision == attempt,
+                guard !Task.isCancelled, !validity.cancelled, request == waveRequestId, revision == attempt,
+                      NativeMixTimeline.currentHostUpdate(state, latest: host.snapshot),
                       currentEntry?.entryId == anchor, !pausedSince(control) else { return }
                 guard waveFallbackActive, entries.indices.contains(index + 1) else { throw error }
                 try await startAt(index + 1, paused: false, validity: validity)
@@ -1263,17 +1282,20 @@ import Foundation
     }
 
     private var fallbackTask: Task<Void, Never>?
-    private func switchToDownloads(_ reason: FallbackReason, mediaProgress: Bool? = nil, whileStalled: (() -> Bool)? = nil) {
+    private func switchToDownloads(_ reason: FallbackReason, mediaProgress: Bool? = nil,
+                                   skip: NativePreparationTicket? = nil, whileStalled: (() -> Bool)? = nil) {
         guard let source = waveSource, !waveFallbackActive, !waveOfflineOnly,
               !waveLoading, fallbackTask == nil, !hasPreparedSuccessor() else { return }
         let request = waveRequestId
         let anchor = currentEntry?.entryId
         let validity = queueSnapshot
         let attempt = revision
-        let control = NativeMixHost.shared.snapshot["controlRevision"] as? Int
+        let state = NativeMixHost.shared.snapshot
+        let control = state["controlRevision"] as? Int
         fallbackTask = Task { @MainActor in
             defer { if waveRequestId == request { fallbackTask = nil } }
             let picks = await fetchOfflineWaveTrackIds(count: 4, excluding: Set(entries.prefix(index + 1).map(\.trackId)))
+            if let skip, skip.cancelled || !NativeMixTimeline.currentHostUpdate(state, latest: NativeMixHost.shared.snapshot) { return }
             guard waveRequestId == request, source == waveSource, anchor == currentEntry?.entryId,
                   revision == attempt, !pausedSince(control), !validity.cancelled, !Task.isCancelled, !hasPreparedSuccessor(),
                   !waveFallbackActive, startingRevision == nil, whileStalled?() != false else { return }
@@ -1755,6 +1777,11 @@ import Foundation
                          retunedWave: [Entry] = [], validity: NativePreparationTicket? = nil) async throws -> Bool {
         guard validity?.cancelled != true, !retunedWave.isEmpty || entries.indices.contains(targetIndex) else { return false }
         if let pendingSkip, pendingSkip.validity !== validity { cancelSkip() }
+        // Supersede an in-flight decoder before spending time resolving the new
+        // manifest. Borrowed skip and queue tickets are owned by their callers.
+        cancelSelection()
+        let owner = validity ?? NativePreparationTicket()
+        if validity == nil { selectionValidity = owner }
         let entry = retunedWave.first ?? entries[targetIndex]
         rescuedEndedEntryId = nil
         let station = waveRequestId
@@ -1765,11 +1792,22 @@ import Foundation
         windowContinuation = nil
         let waveTimeout = isWave ? Self.waveTimeout : nil
         let host = NativeMixHost.shared
+        let skipAnchor = pendingSkip?.validity === owner ? host.snapshot : nil
+        func canPrepare() -> Bool {
+            guard !owner.cancelled, rev == revision, station == waveRequestId else { return false }
+            // Autoplay may have moved while a cold Next waited for its manifest.
+            if let skipAnchor { return NativeMixTimeline.currentHostUpdate(skipAnchor, latest: host.snapshot) }
+            return true
+        }
         defer {
+            if selectionValidity === owner { selectionValidity = nil }
             if startingRevision == rev {
                 startingRevision = nil
                 let state = host.snapshot
                 if state["streamInterrupted"] as? Bool == true { monitorWaveStall(state) }
+                else if let skipAnchor, !owner.cancelled, !NativeMixTimeline.currentHostUpdate(skipAnchor, latest: state) {
+                    syncFromHost(state)
+                }
             }
         }
         let control = host.snapshot["controlRevision"] as? Int
@@ -1798,9 +1836,9 @@ import Foundation
             }
             manifest = try await sources([entry], previous: entry.trackId, localOnly: offlineOnly, verified: nativeFiles)
         }
+        guard canPrepare() else { return false }
         try respectPause()
         let resolvedAt = ProcessInfo.processInfo.systemUptime
-        guard rev == revision, station == waveRequestId else { return false }
         guard let item = (manifest["items"] as? [[String: Any]])?.first else {
             throw NSError(domain: "NativeQueue", code: 5, userInfo: [NSLocalizedDescriptionKey: "Источник трека недоступен"])
         }
@@ -1813,8 +1851,8 @@ import Foundation
         }
         guard let sid = sessionId, rev == revision, station == waveRequestId else { return false }
         let resolved = try await resolveUploadSources([item], sessionId: sid)
+        guard canPrepare() else { return false }
         try respectPause()
-        guard rev == revision, station == waveRequestId else { return false }
         guard let preparedItem = resolved.first else {
             throw NSError(domain: "NativeQueue", code: 5, userInfo: [NSLocalizedDescriptionKey: "Файл трека недоступен"])
         }
@@ -1832,9 +1870,9 @@ import Foundation
         let state: [String: Any]
         do {
             do {
-                state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: waveTimeout ?? 25, validity: validity, completion: $0) }
+                state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: waveTimeout ?? 25, validity: owner, completion: $0) }
             } catch {
-                guard rev == revision, station == waveRequestId, sessionId == sid else { return false }
+                guard canPrepare(), sessionId == sid else { return false }
                 guard !isWave, !offlineOnly, !NativeShellStore.isCancelled(error),
                       var source = preparedItem["source"] as? [String: Any],
                       source["kind"] as? String == "yandex",
@@ -1846,7 +1884,7 @@ import Foundation
                 var original = preparedItem
                 original["source"] = source
                 try respectPause()
-                state = try await hostReply { host.prepareStart(id: sid, item: original, config: config, networkTimeout: 25, validity: validity, completion: $0) }
+                state = try await hostReply { host.prepareStart(id: sid, item: original, config: config, networkTimeout: 25, validity: owner, completion: $0) }
             }
         } catch {
             guard rev == revision, station == waveRequestId, sessionId == sid else { return false }
@@ -1857,7 +1895,7 @@ import Foundation
             }
             throw error
         }
-        guard rev == revision, station == waveRequestId else { return false }
+        guard !owner.cancelled, rev == revision, station == waveRequestId else { return false }
         startingRevision = nil
         if ready != nil || waveSource == "yandex" || (preparedItem["source"] as? [String: Any])?["kind"] as? String == "yandex" {
             MoraPlaybackJournal.record(ready != nil ? "native.download.prepared" : "native.yandex.prepared", [
@@ -1999,10 +2037,10 @@ import Foundation
                 } catch {
                     // A slow tail manifest is not proof that the next song is unavailable.
                     // Keep confirmed PCM, otherwise try just the next row once before fallback.
-                    guard isCurrent(), isWave, !recoveringWave, !downloadsOnly, batch.count > 1,
-                          (error as? NativeServer.RequestFailure)?.timedOut == true || (error as? URLError)?.code == .timedOut
+                    guard isCurrent(), !recoveringWave, !downloadsOnly, batch.count > 1, Self.manifestTimedOut(error)
                     else { throw error }
                     if hasPreparedSuccessor() { return }
+                    guard isWave else { throw error }
                     manifest = try await sources([batch[0]], previous: current.trackId, localOnly: false, urgent: true)
                     nextOffset -= batch.count - 1
                     hasMore = true
@@ -2022,8 +2060,7 @@ import Foundation
             if recoveringWave { return }
             if isCurrent(), isWave, !waveFallbackActive, !waveOfflineOnly, !NativeShellStore.isCancelled(error) {
                 deferWaveRetry()
-                let timedOut = (error as? NativeServer.RequestFailure)?.timedOut == true || (error as? URLError)?.code == .timedOut
-                switchToDownloads(timedOut ? .preparation : .unavailable)
+                switchToDownloads(Self.manifestTimedOut(error) ? .preparation : .unavailable)
             } else if isCurrent(), !NativeShellStore.isCancelled(error) {
                 NativeShellStore.shared?.show(error.localizedDescription)
             }
