@@ -763,7 +763,12 @@ impl eframe::App for Mora {
             self.tray = None;
         }
         if !self.shell.queue && !self.sound_open {
-            self.lyrics.show(ctx, &self.store, &mut self.player);
+            self.lyrics.show(
+                ctx,
+                &self.store,
+                &mut self.player,
+                self.shell.show_whisper_bar(),
+            );
         }
         if self.sp.playlist.is_some() {
             self.spotify_playlist_panel(ctx);

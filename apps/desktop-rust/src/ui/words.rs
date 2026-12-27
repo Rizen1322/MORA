@@ -144,7 +144,7 @@ impl Lyrics {
         (!text.is_empty()).then_some(text)
     }
 
-    pub fn show(&mut self, ctx: &Context, db: &Store, player: &mut Playback) {
+    pub fn show(&mut self, ctx: &Context, db: &Store, player: &mut Playback, keep_alive: bool) {
         let Some(track) = player.current() else {
             self.open = false;
             self.party = false;
@@ -164,8 +164,10 @@ impl Lyrics {
         }
         let slide = motion::toggle(ctx, Id::new("lyrics-panel-slide"), self.open, 0.26);
         if slide <= 0. {
-            self.pending = None;
-            self.key.clear();
+            if !keep_alive {
+                self.pending = None;
+                self.key.clear();
+            }
             return;
         }
         self.refresh(ctx, db, track);
@@ -559,7 +561,7 @@ async fn old_yandex_edit_and_offset_render_in_both_panel_and_karaoke() {
                 if app.shell.full {
                     app.full_player(ctx, 1., 1., 0.);
                 }
-                app.lyrics.show(ctx, &app.store, &mut app.player);
+                app.lyrics.show(ctx, &app.store, &mut app.player, false);
             },
         )
     };
@@ -600,4 +602,34 @@ fn editor_keeps_alternate_versions_without_saving_estimated_word_times() {
     assert_eq!(edit.translation, sheet.translation);
     assert_eq!(edit.romanized, sheet.romanized);
     assert!(edit.lines.iter().all(|l| l.words.is_empty()));
+}
+
+#[test]
+fn closed_lyrics_panel_keeps_pending_load_alive_for_whisper_bar() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    let t = Track::new(
+        "track-1".into(),
+        library::Source::File("song.mp3".into()),
+        "Song".into(),
+    );
+    app.player.start(vec![t.clone()], 0);
+    app.player.dormant = true;
+    app.lyrics.open = false;
+    app.lyrics.key = lyrics::key(&t);
+    let (_tx, rx) = oneshot::channel();
+    app.lyrics.pending = Some(rx);
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(rect(Pos2::ZERO, 1040., 720.)),
+            ..Default::default()
+        },
+        |ctx| {
+            motion::configure(ctx, true);
+            app.lyrics.show(ctx, &app.store, &mut app.player, true);
+        },
+    );
+    assert_eq!(app.lyrics.key, lyrics::key(&t));
+    assert!(app.lyrics.pending.is_some());
 }

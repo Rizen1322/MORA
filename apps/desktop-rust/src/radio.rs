@@ -401,8 +401,12 @@ impl Mora {
         if !network && let Some(local) = self.tracks.iter_mut().find(|x| x.id == t.id) {
             local.available = false;
         }
+        let has_more = index + 1 < self.player.queue.len();
         let mut fallback = vec![];
-        if network && let Some(session) = self.player.radio.as_mut() {
+        if network
+            && !has_more
+            && let Some(session) = self.player.radio.as_mut()
+        {
             session.retry = Instant::now() + RETRY;
             session.pending = None;
             session.loading = None;
@@ -965,4 +969,26 @@ fn station_labels_and_reset_to_wave_work() {
     assert!(session.choice.focus.is_none());
     assert!(session.restart);
     assert!(session.replace_current);
+}
+
+#[test]
+fn online_radio_skips_to_next_queued_track_without_dumping_yandex_tracks() {
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    let mut cached_yandex = Catalog::Yandex.track("12345", "Yandex Cached").unwrap();
+    cached_yandex.cached = Some("12345.mp3".into());
+    m.tracks.push(cached_yandex);
+
+    let yt1 = Catalog::YouTube.track("abcdefghijk", "Online 1").unwrap();
+    let yt2 = Catalog::YouTube.track("12345678901", "Online 2").unwrap();
+    m.player.start(vec![yt1, yt2], 0);
+    m.player.dormant = true;
+    m.player.radio = Some(Session::new(Choice {
+        channel: Channel::Online,
+        ..Default::default()
+    }));
+
+    m.recover_unavailable(0);
+    assert_eq!(m.player.queue.len(), 1);
+    assert_eq!(m.player.queue[0].id, "youtube:12345678901");
+    assert!(!m.player.error.contains("продолжаем локально"));
 }

@@ -48,6 +48,10 @@ impl Shell {
         self.editor.is_some()
     }
 
+    pub(crate) fn show_whisper_bar(&self) -> bool {
+        self.appearance.layout.show_whisper_bar
+    }
+
     pub fn new(db: &store::Store, settings: &serde_json::Value) -> Self {
         let mut appearance: appearance::Config =
             serde_json::from_value(settings["appearance"].clone()).unwrap_or_default();

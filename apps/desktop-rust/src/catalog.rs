@@ -274,10 +274,19 @@ pub async fn related(kind: Catalog, id: &str, accounts: &Accounts) -> Result<Vec
     }
 }
 
-async fn media(client: &Client, kind: Catalog, mut url: Url) -> Result<Response> {
+async fn media_with_ua(
+    client: &Client,
+    kind: Catalog,
+    mut url: Url,
+    ua: Option<&str>,
+) -> Result<Response> {
     for _ in 0..=3 {
         ensure!(allowed(&url, kind.hosts()), "Неподдерживаемый адрес аудио");
-        let resp = send(client.get(url.clone())).await?;
+        let mut req = client.get(url.clone());
+        if let Some(ua) = ua {
+            req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+        let resp = send(req).await?;
         if resp.status().is_redirection() {
             let location = resp
                 .headers()
@@ -289,6 +298,10 @@ async fn media(client: &Client, kind: Catalog, mut url: Url) -> Result<Response>
         return Ok(resp);
     }
     bail!("Слишком много перенаправлений")
+}
+
+async fn media(client: &Client, kind: Catalog, url: Url) -> Result<Response> {
+    media_with_ua(client, kind, url, None).await
 }
 
 pub async fn audio(
@@ -313,7 +326,7 @@ pub async fn audio(
         }
         Catalog::Subsonic => return subsonic::audio(accounts, id, quality, stop).await,
         Catalog::SoundCloud => return soundcloud::audio(c, accounts, id, quality, stop).await,
-        Catalog::YouTube | Catalog::Music => youtube::stream(&c, kind, id, quality).await?,
+        Catalog::YouTube | Catalog::Music => return youtube::audio(c, kind, id, quality, stop).await,
         Catalog::Wave => bail!("Не выбран источник"),
     };
     Media::new(media(&c, kind, url).await?, stop)

@@ -195,5 +195,6 @@ async fn only_matching_profiles_forward_and_a_closed_instance_can_restart() {
     assert!(acquire(&a, &[]).await.unwrap().is_none());
     assert!(owner.launches.try_recv().unwrap().is_empty());
     drop(owner);
+    tokio::task::yield_now().await;
     assert!(acquire(&a, &[]).await.unwrap().is_some());
 }

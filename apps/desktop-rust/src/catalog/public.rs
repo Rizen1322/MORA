@@ -65,14 +65,13 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
-    use std::{
-        collections::HashMap,
-        sync::{Mutex, OnceLock},
-        time::Instant,
-    };
-    ensure!(kind.valid_id(id), "Некорректный трек");
-    static CACHE: OnceLock<Mutex<HashMap<(u8, String, u8), (Url, Instant)>>> = OnceLock::new();
+fn stream_cache() -> &'static std::sync::Mutex<std::collections::HashMap<(u8, String, u8), (Url, std::time::Instant)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(u8, String, u8), (Url, std::time::Instant)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn stream_cache_key(kind: Catalog, id: &str, quality: Quality) -> (u8, String, u8) {
     let kind_key = match kind {
         Catalog::Music => 1,
         Catalog::YouTube => 2,
@@ -84,14 +83,27 @@ pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
         Quality::High => 1,
         Quality::Lossless => 2,
     };
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    (kind_key, id.to_owned(), q_key)
+}
+
+pub fn invalidate(kind: Catalog, id: &str, quality: Quality) {
+    if let Ok(mut map) = stream_cache().lock() {
+        map.remove(&stream_cache_key(kind, id, quality));
+    }
+}
+
+pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
+    use std::time::Instant;
+    ensure!(kind.valid_id(id), "Некорректный трек");
+    let key = stream_cache_key(kind, id, quality);
+    let cache = stream_cache();
     if let Ok(mut map) = cache.lock()
-        && let Some((url, at)) = map.get(&(kind_key, id.to_owned(), q_key))
+        && let Some((url, at)) = map.get(&key)
     {
         if at.elapsed() < Duration::from_secs(600) {
             return Ok(url.clone());
         }
-        map.remove(&(kind_key, id.to_owned(), q_key));
+        map.remove(&key);
     }
 
     let page = match kind {
@@ -106,18 +118,7 @@ pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
             } else {
                 "bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
             };
-            resolve(
-                &[
-                    "--extractor-args",
-                    "youtube:player_client=android_vr,ios,web",
-                    "--no-playlist",
-                    "-f",
-                    fmt,
-                    "--get-url",
-                ],
-                &page,
-            )
-            .await?
+            resolve(&["--no-playlist", "-f", fmt, "--get-url"], &page).await?
         }
         Catalog::SoundCloud => {
             let fmt = if quality == Quality::Economy {
@@ -138,10 +139,7 @@ pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
                 map.clear();
             }
         }
-        map.insert(
-            (kind_key, id.to_owned(), q_key),
-            (url.clone(), Instant::now()),
-        );
+        map.insert(key, (url.clone(), Instant::now()));
     }
     Ok(url)
 }

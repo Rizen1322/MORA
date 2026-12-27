@@ -204,12 +204,16 @@ fn audio_url(v: &Value, kind: Catalog, quality: Quality) -> Option<Url> {
         .map(|(_, _, u)| u)
 }
 
-async fn player_direct(c: &Client, id: &str, client_info: Value) -> Result<Value> {
+const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+async fn player_direct(c: &Client, id: &str, client_info: Value, ua: &str) -> Result<Value> {
     let origin = "https://www.youtube.com";
     fetch(
         c.post(format!("{origin}/youtubei/v1/player?prettyPrint=false"))
             .header("origin", origin)
             .header("referer", format!("{origin}/"))
+            .header(reqwest::header::USER_AGENT, ua)
             .json(&json!({
                 "videoId": id,
                 "context": { "client": client_info }
@@ -218,80 +222,118 @@ async fn player_direct(c: &Client, id: &str, client_info: Value) -> Result<Value
     .await
 }
 
-pub async fn stream(c: &Client, kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
+pub async fn audio(
+    c: Client,
+    kind: Catalog,
+    id: &str,
+    quality: Quality,
+    stop: Arc<AtomicBool>,
+) -> Result<Media> {
     use std::{
         collections::HashMap,
         sync::{Mutex, OnceLock},
         time::Instant,
     };
-    static CACHE: OnceLock<Mutex<HashMap<(String, u8), (Url, Instant)>>> = OnceLock::new();
+    type CacheEntry = (Url, Option<&'static str>, Instant);
+    static CACHE: OnceLock<Mutex<HashMap<(String, u8), CacheEntry>>> = OnceLock::new();
     let q_key = match quality {
         Quality::Economy => 0,
         Quality::High => 1,
         Quality::Lossless => 2,
     };
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(mut map) = cache.lock()
-        && let Some((url, at)) = map.get(&(id.to_owned(), q_key))
-    {
-        if at.elapsed() < Duration::from_secs(600) {
-            return Ok(url.clone());
+    let cached = cache.lock().ok().and_then(|mut map| {
+        let key = (id.to_owned(), q_key);
+        if let Some((url, ua, at)) = map.get(&key).cloned() {
+            if at.elapsed() < Duration::from_secs(600) {
+                return Some((url, ua));
+            }
+            map.remove(&key);
         }
-        map.remove(&(id.to_owned(), q_key));
+        None
+    });
+    if let Some((url, ua)) = cached {
+        if let Ok(resp) = super::media_with_ua(&c, kind, url, ua).await {
+            return Media::new(resp, stop);
+        }
+        if let Ok(mut map) = cache.lock() {
+            map.remove(&(id.to_owned(), q_key));
+        }
     }
 
-    let clients = [
-        json!({
-            "clientName": "ANDROID_VR",
-            "clientVersion": "1.60.19",
-            "deviceMake": "Oculus",
-            "deviceModel": "Quest 3",
-            "osName": "Android",
-            "osVersion": "12L",
-            "androidSdkVersion": 32,
-            "hl": "ru",
-            "gl": "RU"
-        }),
-        json!({
-            "clientName": "IOS",
-            "clientVersion": "20.10.4",
-            "deviceMake": "Apple",
-            "deviceModel": "iPhone16,2",
-            "osName": "iPhone",
-            "osVersion": "18.3.0.22D60",
-            "hl": "ru",
-            "gl": "RU"
-        }),
-    ];
-    let mut resolved = None;
-    for client_info in clients {
-        if let Ok(v) = player_direct(c, id, client_info).await
-            && let Some(url) = audio_url(&v, kind, quality)
-        {
-            resolved = Some(url);
-            break;
+    let store_cache = |url: Url, ua: Option<&'static str>| {
+        if let Ok(mut map) = cache.lock() {
+            if map.len() >= 128 {
+                map.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(600));
+                if map.len() >= 128 {
+                    map.clear();
+                }
+            }
+            map.insert((id.to_owned(), q_key), (url, ua, Instant::now()));
         }
-    }
-    let url = if let Some(url) = resolved {
-        url
-    } else if let Ok(v) = request(c, "player", json!({"videoId":id})).await
-        && let Some(url) = audio_url(&v, kind, quality)
-    {
-        url
-    } else {
-        public::stream(kind, id, quality).await?
     };
 
-    if let Ok(mut map) = cache.lock() {
-        if map.len() >= 128 {
-            map.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
-            if map.len() >= 128 {
-                map.clear();
-            }
+    let clients = [
+        (
+            json!({
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.60.19",
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32,
+                "hl": "ru",
+                "gl": "RU"
+            }),
+            ANDROID_VR_UA,
+        ),
+        (
+            json!({
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.0.22D60",
+                "hl": "ru",
+                "gl": "RU"
+            }),
+            IOS_UA,
+        ),
+    ];
+    for (client_info, ua) in clients {
+        if let Ok(v) = player_direct(&c, id, client_info, ua).await
+            && let Some(url) = audio_url(&v, kind, quality)
+            && let Ok(resp) = super::media_with_ua(&c, kind, url.clone(), Some(ua)).await
+        {
+            store_cache(url, Some(ua));
+            return Media::new(resp, stop);
         }
-        map.insert((id.to_owned(), q_key), (url.clone(), Instant::now()));
     }
-    Ok(url)
+    if let Ok(v) = request(&c, "player", json!({"videoId": id})).await
+        && let Some(url) = audio_url(&v, kind, quality)
+        && let Ok(resp) = super::media_with_ua(&c, kind, url.clone(), None).await
+    {
+        store_cache(url, None);
+        return Media::new(resp, stop);
+    }
+
+    let url = public::stream(kind, id, quality).await?;
+    let resp = match super::media_with_ua(&c, kind, url.clone(), None).await {
+        Ok(resp) => {
+            store_cache(url, None);
+            resp
+        }
+        Err(_) => {
+            public::invalidate(kind, id, quality);
+            let url = public::stream(kind, id, quality).await?;
+            let resp = super::media_with_ua(&c, kind, url.clone(), None).await?;
+            store_cache(url, None);
+            resp
+        }
+    };
+    Media::new(resp, stop)
 }
 #[cfg(test)]
 mod tests {
