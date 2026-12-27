@@ -191,18 +191,107 @@ fn audio_url(v: &Value, kind: Catalog, quality: Quality) -> Option<Url> {
                 .is_some_and(|s| s.starts_with("audio/"))
                 && f["drmFamilies"].is_null()
         })
-        .filter_map(|f| Some((f["bitrate"].as_u64()?, Url::parse(f["url"].as_str()?).ok()?)))
-        .filter(|(_, u)| allowed(u, kind.hosts()))
-        .max_by_key(|(rate, _)| quality.rank(*rate))
-        .map(|(_, u)| u)
+        .filter_map(|f| {
+            let mime = f["mimeType"].as_str()?;
+            Some((
+                f["bitrate"].as_u64()?,
+                mime.starts_with("audio/webm"),
+                Url::parse(f["url"].as_str()?).ok()?,
+            ))
+        })
+        .filter(|(_, _, u)| allowed(u, kind.hosts()))
+        .max_by_key(|(rate, webm, _)| (quality.rank(*rate), *webm))
+        .map(|(_, _, u)| u)
 }
+
+async fn player_direct(c: &Client, id: &str, client_info: Value) -> Result<Value> {
+    let origin = "https://www.youtube.com";
+    fetch(
+        c.post(format!("{origin}/youtubei/v1/player?prettyPrint=false"))
+            .header("origin", origin)
+            .header("referer", format!("{origin}/"))
+            .json(&json!({
+                "videoId": id,
+                "context": { "client": client_info }
+            })),
+    )
+    .await
+}
+
 pub async fn stream(c: &Client, kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
-    if let Ok(v) = request(c, "player", json!({"videoId":id})).await
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+        time::Instant,
+    };
+    static CACHE: OnceLock<Mutex<HashMap<(String, u8), (Url, Instant)>>> = OnceLock::new();
+    let q_key = match quality {
+        Quality::Economy => 0,
+        Quality::High => 1,
+        Quality::Lossless => 2,
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut map) = cache.lock()
+        && let Some((url, at)) = map.get(&(id.to_owned(), q_key))
+    {
+        if at.elapsed() < Duration::from_secs(600) {
+            return Ok(url.clone());
+        }
+        map.remove(&(id.to_owned(), q_key));
+    }
+
+    let clients = [
+        json!({
+            "clientName": "ANDROID_VR",
+            "clientVersion": "1.60.19",
+            "deviceMake": "Oculus",
+            "deviceModel": "Quest 3",
+            "osName": "Android",
+            "osVersion": "12L",
+            "androidSdkVersion": 32,
+            "hl": "ru",
+            "gl": "RU"
+        }),
+        json!({
+            "clientName": "IOS",
+            "clientVersion": "20.10.4",
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.0.22D60",
+            "hl": "ru",
+            "gl": "RU"
+        }),
+    ];
+    let mut resolved = None;
+    for client_info in clients {
+        if let Ok(v) = player_direct(c, id, client_info).await
+            && let Some(url) = audio_url(&v, kind, quality)
+        {
+            resolved = Some(url);
+            break;
+        }
+    }
+    let url = if let Some(url) = resolved {
+        url
+    } else if let Ok(v) = request(c, "player", json!({"videoId":id})).await
         && let Some(url) = audio_url(&v, kind, quality)
     {
-        return Ok(url);
+        url
+    } else {
+        public::stream(kind, id, quality).await?
+    };
+
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 128 {
+            map.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
+            if map.len() >= 128 {
+                map.clear();
+            }
+        }
+        map.insert((id.to_owned(), q_key), (url.clone(), Instant::now()));
     }
-    public::stream(kind, id, quality).await
+    Ok(url)
 }
 #[cfg(test)]
 mod tests {

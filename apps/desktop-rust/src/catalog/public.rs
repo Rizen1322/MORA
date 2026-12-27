@@ -66,28 +66,83 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
 }
 
 pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+        time::Instant,
+    };
     ensure!(kind.valid_id(id), "Некорректный трек");
+    static CACHE: OnceLock<Mutex<HashMap<(u8, String, u8), (Url, Instant)>>> = OnceLock::new();
+    let kind_key = match kind {
+        Catalog::Music => 1,
+        Catalog::YouTube => 2,
+        Catalog::SoundCloud => 3,
+        _ => 0,
+    };
+    let q_key = match quality {
+        Quality::Economy => 0,
+        Quality::High => 1,
+        Quality::Lossless => 2,
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut map) = cache.lock()
+        && let Some((url, at)) = map.get(&(kind_key, id.to_owned(), q_key))
+    {
+        if at.elapsed() < Duration::from_secs(600) {
+            return Ok(url.clone());
+        }
+        map.remove(&(kind_key, id.to_owned(), q_key));
+    }
+
     let page = match kind {
         Catalog::Music | Catalog::YouTube => format!("https://www.youtube.com/watch?v={id}"),
         Catalog::SoundCloud => format!("https://api.soundcloud.com/tracks/{id}"),
         _ => bail!("Недоступный источник"),
     };
-    let result = resolve(
-        &[
-            "--no-playlist",
-            "-f",
-            if quality == Quality::Economy {
-                "bestaudio[protocol=https][abr<=96]/worstaudio[protocol=https]/best[protocol=https]"
+    let result = match kind {
+        Catalog::Music | Catalog::YouTube => {
+            let fmt = if quality == Quality::Economy {
+                "bestaudio[ext=webm][protocol=https][abr<=96]/bestaudio[protocol=https][abr<=96]/worstaudio[protocol=https]/best[protocol=https]"
             } else {
-                "bestaudio[protocol=https]/best[protocol=https]"
-            },
-            "--get-url",
-        ],
-        &page,
-    )
-    .await?;
-    let url = Url::parse(result.trim())?;
+                "bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
+            };
+            resolve(
+                &[
+                    "--extractor-args",
+                    "youtube:player_client=android_vr,ios,web",
+                    "--no-playlist",
+                    "-f",
+                    fmt,
+                    "--get-url",
+                ],
+                &page,
+            )
+            .await?
+        }
+        Catalog::SoundCloud => {
+            let fmt = if quality == Quality::Economy {
+                "bestaudio[protocol=https][abr<=96]/bestaudio[protocol=m3u8_native][abr<=96]/bestaudio[abr<=96]/bestaudio/best"
+            } else {
+                "bestaudio[protocol=https]/bestaudio[protocol=m3u8_native]/bestaudio/best"
+            };
+            resolve(&["--no-playlist", "-f", fmt, "--get-url"], &page).await?
+        }
+        _ => bail!("Недоступный источник"),
+    };
+    let url = Url::parse(result.lines().next().unwrap_or_default().trim())?;
     ensure!(allowed(&url, kind.hosts()), "Нет открытого аудиопотока");
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 128 {
+            map.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
+            if map.len() >= 128 {
+                map.clear();
+            }
+        }
+        map.insert(
+            (kind_key, id.to_owned(), q_key),
+            (url.clone(), Instant::now()),
+        );
+    }
     Ok(url)
 }
 

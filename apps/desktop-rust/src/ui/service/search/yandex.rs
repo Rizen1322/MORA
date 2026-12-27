@@ -227,6 +227,17 @@ impl Mora {
         matches!(self.shell.search.yandex.view, Some(View::Detail(_)))
     }
 
+    pub(in crate::ui) fn close_yandex_detail(&mut self) -> bool {
+        if !self.yandex_detail_open() {
+            return false;
+        }
+        self.shell.search.yandex.previous.clear();
+        self.shell.search.yandex.view = None;
+        self.shell.search.yandex.pending = None;
+        self.results.clear();
+        true
+    }
+
     pub(super) fn yandex_results(&mut self, ui: &mut Ui) {
         if self.shell.search.scope == Scope::Local {
             let n = self.results.len();

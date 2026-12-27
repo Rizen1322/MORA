@@ -567,8 +567,7 @@ pub(crate) fn solid_button(
     let hover = resp.as_ref().map_or(0., motion::hover);
     let press = resp.as_ref().map_or(0., motion::press);
     let tall = r.height() > 42.;
-    let lift = if primary && !tall { hover } else { 0. };
-    let r = Rect::from_center_size(r.center() - vec2(0., lift), r.size() * (1. - 0.03 * press));
+    let r = Rect::from_center_size(r.center(), r.size() * (1. - 0.03 * press));
     let bg = if !enabled {
         colors.control
     } else if primary {

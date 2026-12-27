@@ -130,7 +130,8 @@ impl Shell {
 
 impl Mora {
     pub(in crate::ui) fn search_music(&mut self) {
-        if !matches!(self.page, Page::Spotify | Page::Online(_))
+        if self.close_yandex_detail()
+            || !matches!(self.page, Page::Spotify | Page::Online(_))
             || self.page == Page::Online(Catalog::Wave)
         {
             self.navigate(Page::Search);

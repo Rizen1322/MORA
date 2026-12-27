@@ -807,6 +807,7 @@ fn main() -> eframe::Result {
     if let Ok(Some(dir)) = library::data_dir() {
         let paths: Vec<_> = std::env::args_os()
             .skip(1)
+            .filter(|p| !p.to_string_lossy().starts_with('-'))
             .filter_map(|p| std::path::absolute(p).ok())
             .collect();
         match runtime.block_on(instance::acquire(&dir, &paths)) {
@@ -818,6 +819,7 @@ fn main() -> eframe::Result {
     let viewport = ViewportBuilder::default()
         .with_inner_size([1240., 780.])
         .with_min_inner_size([900., 600.])
+        .with_active(true)
         .with_decorations(cfg!(target_os = "macos"))
         .with_icon(
             eframe::icon_data::from_png_bytes(include_bytes!("../../desktop/assets/icon.png"))
