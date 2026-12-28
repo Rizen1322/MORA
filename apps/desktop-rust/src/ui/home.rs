@@ -2,6 +2,7 @@ use super::*;
 use crate::radio::{Channel, Session};
 use std::collections::HashSet;
 mod featured;
+mod providers;
 mod rail;
 mod recommendations;
 
@@ -106,6 +107,10 @@ pub(super) struct Home {
     channel: Channel,
     connected: bool,
     pending: Option<mpsc::Receiver<Reply>>,
+    personal: Option<mpsc::Receiver<(spotify::Personal, Vec<Track>)>>,
+    service_error: Option<String>,
+    discovery_task: Option<providers::Task>,
+    recommendation_task: Option<providers::Task>,
     failed: bool,
     loaded: bool,
     newest: Vec<Track>,
@@ -135,6 +140,13 @@ impl Home {
             .iter()
             .filter(|t| t.collected() && !app.shell.hidden.contains(&t.id))
         {
+            // Spotify shelves are filled by the active Web API account below.
+            if home.channel == Channel::Spotify
+                || home.channel == Channel::Yandex
+                    && !matches!(t.source, library::Source::Remote(Catalog::Yandex, _))
+            {
+                continue;
+            }
             home.total += 1;
             if t.reaction > 0 {
                 home.likes += 1;
@@ -253,6 +265,16 @@ impl Mora {
             let mut next = Home::new(self, keep_mix);
             if same_channel {
                 let old = &mut self.shell.home;
+                next.discovery_task = old.discovery_task.take();
+                next.recommendation_task = old.recommendation_task.take();
+                if next.channel == Channel::Spotify {
+                    next.personal = old.personal.take();
+                    next.service_error = old.service_error.take();
+                    next.recent = std::mem::take(&mut old.recent);
+                    next.liked = std::mem::take(&mut old.liked);
+                    next.top = std::mem::take(&mut old.top);
+                    next.loaded = old.loaded;
+                }
                 if keep_mix {
                     next.mix = std::mem::take(&mut old.mix);
                     next.pending = old.pending.take();
@@ -273,6 +295,10 @@ impl Mora {
     pub(super) fn home(&mut self, ui: &mut Ui) {
         self.refresh_home();
         ui.spacing_mut().item_spacing.y = 0.;
+        self.home_sources(ui);
+        if self.page != Page::Home {
+            return;
+        }
         let place = self.shell.appearance.home.clone();
         let keys = blocks(&place);
         let area = appearance::Area::Home;
@@ -338,6 +364,8 @@ impl Mora {
         if self.choice.channel == Channel::Own {
             self.home_rail(ui, Shelf::Newest);
             self.home_rail(ui, Shelf::Top);
+        } else if self.choice.channel == Channel::Spotify && self.shell.home.connected {
+            self.home_rail(ui, Shelf::Top);
         } else if self.choice.channel == Channel::Yandex && self.shell.home.connected {
             self.home_yandex_discovery(ui.ctx());
             self.home_yandex_releases(ui);
@@ -349,6 +377,11 @@ impl Mora {
     fn home_block(&mut self, ui: &mut Ui, key: &str) {
         let w = ui.available_width();
         let c = palette(ui.ctx());
+        if matches!(self.choice.channel, Channel::Spotify | Channel::Yandex)
+            && matches!(key, "import" | "shortcuts" | "playlists")
+        {
+            return;
+        }
         match key {
             "greeting" => {
                 let size = (w * 0.03).clamp(24., 32.);

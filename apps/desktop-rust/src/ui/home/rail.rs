@@ -4,7 +4,15 @@ impl Mora {
     pub(super) fn home_rail(&mut self, ui: &mut Ui, shelf: Shelf) {
         let c = palette(ui.ctx());
         let h = &self.shell.home;
+        let service = matches!(h.channel, Channel::Spotify | Channel::Yandex);
         let (items, name, show_all): (&[Track], &str, bool) = match shelf {
+            Shelf::Recent if h.channel == Channel::Spotify => {
+                (&h.recent, "Недавно слушали в Spotify", false)
+            }
+            Shelf::Liked if h.channel == Channel::Spotify => {
+                (&h.liked, "Сохранено в Spotify", false)
+            }
+            Shelf::Top if h.channel == Channel::Spotify => (&h.top, "Ваш топ Spotify", false),
             Shelf::Recent => (
                 &h.recent,
                 if h.recent.first().is_some_and(|t| t.last_played > 0) {
@@ -34,7 +42,7 @@ impl Mora {
         if section(
             ui,
             name,
-            if show_all {
+            if show_all && !service {
                 "Показать все"
             } else {
                 ""

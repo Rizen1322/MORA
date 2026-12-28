@@ -11,7 +11,8 @@ impl Mora {
 
     fn home_recommendations(&mut self, ctx: &Context) {
         let home = &self.shell.home;
-        if !home.connected
+        if home.channel == Channel::Spotify
+            || !home.connected
             || home.failed
             || home.loaded
             || home.channel == Channel::Own
@@ -21,7 +22,7 @@ impl Mora {
             return;
         }
         if home.pending.is_none() {
-            self.shell.home.pending = Some(self.radio_request(
+            let (rx, task) = self.radio_job(
                 radio::Choice {
                     channel: home.channel,
                     ..Default::default()
@@ -29,7 +30,9 @@ impl Mora {
                 &[],
                 true,
                 vec![],
-            ));
+            );
+            self.shell.home.pending = Some(rx);
+            self.shell.home.recommendation_task = task.map(providers::Task);
         }
         let Some(rx) = self.shell.home.pending.as_ref() else {
             return;
@@ -67,13 +70,14 @@ impl Mora {
         if home.ya_discovery_pending.is_none() {
             let (tx, rx) = mpsc::channel();
             let accounts = self.store.accounts.clone();
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let _ = tx.send(
                     crate::catalog::yandex::catalogue::discovery(&accounts)
                         .await
                         .map_err(|e| e.to_string()),
                 );
             });
+            self.shell.home.discovery_task = Some(providers::Task(task));
             self.shell.home.ya_discovery_pending = Some(rx);
         }
         let Some(rx) = self.shell.home.ya_discovery_pending.as_ref() else {
@@ -108,7 +112,11 @@ impl Mora {
         bold(
             ui,
             heading.left_center(),
-            "Для тебя",
+            if source == Channel::Spotify {
+                "Для тебя · подборка MORA"
+            } else {
+                "Для тебя"
+            },
             16.,
             c.primary,
             heading.width() - source_width,
@@ -157,8 +165,10 @@ impl Mora {
                     },
                     "Подключить",
                 )
-            } else if home.pending.is_some() {
+            } else if home.personal.is_some() || home.pending.is_some() {
                 ("Подбираем музыку…", "")
+            } else if source == Channel::Spotify {
+                ("Пока нет треков в доступных разделах Spotify.", "")
             } else if home.failed {
                 ("Не удалось загрузить рекомендации.", "Повторить")
             } else if source == Channel::Online {

@@ -197,10 +197,19 @@ impl Mora {
         restart: bool,
         continuation: Vec<Track>,
     ) -> mpsc::Receiver<Reply> {
+        self.radio_job(choice, queue, restart, continuation).0
+    }
+    pub(crate) fn radio_job(
+        &self,
+        choice: Choice,
+        queue: &[Track],
+        restart: bool,
+        continuation: Vec<Track>,
+    ) -> (mpsc::Receiver<Reply>, Option<tokio::task::JoinHandle<()>>) {
         let (tx, rx) = mpsc::channel();
         if choice.channel == Channel::Own {
             let _ = tx.send(Reply::Results(Ok(self.local_wave(queue, false))));
-            return rx;
+            return (rx, None);
         }
         let accounts = self.store.accounts.clone();
         let mut settings = self.wave_settings.clone();
@@ -211,7 +220,7 @@ impl Mora {
         let queue = queue.to_vec();
         let library = self.tracks.clone();
         let cursor = self.history.first().map_or(0, |p| p.at as usize);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let load = async {
                 let mut seen: HashSet<_> = queue
                     .iter()
@@ -299,7 +308,7 @@ impl Mora {
             };
             let _ = tx.send(Reply::Results(result));
         });
-        rx
+        (rx, Some(task))
     }
     pub fn change_wave_filter(&mut self) {
         let Some(radio) = self
@@ -319,7 +328,14 @@ impl Mora {
         radio.replace_current = true;
         self.results.clear();
     }
+    pub fn cancel_preview(&mut self) {
+        if let Some(task) = self.preview_task.take() {
+            task.abort();
+        }
+    }
+
     pub fn preview(&mut self) {
+        self.cancel_preview();
         if self.choice.channel == Channel::Yandex {
             self.tuning.fetch(&self.store.accounts);
         }
@@ -335,7 +351,9 @@ impl Mora {
             return;
         }
         self.status = "Подбираем треки…".into();
-        self.pending = Some(self.radio_request(self.choice.clone(), &[], true, vec![]));
+        let (rx, task) = self.radio_job(self.choice.clone(), &[], true, vec![]);
+        self.preview_task = task;
+        self.pending = Some(rx);
     }
     pub fn active_station_label(&self) -> Option<String> {
         self.player

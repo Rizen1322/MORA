@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use tokio::task::JoinHandle;
 
 struct Login {
+    restore: bool,
     task: JoinHandle<()>,
     link: tokio::sync::watch::Receiver<Option<reqwest::Url>>,
     answer: Receiver<Result<Spotify, String>>,
@@ -34,6 +35,8 @@ impl Tail {
 
 #[derive(Default)]
 pub struct Browser {
+    catalog_task: Option<JoinHandle<()>>,
+    check: Option<Receiver<Result<(), String>>>,
     home: Vec<(View, std::time::Instant, Items)>,
     pub playlist: Option<PlaylistPicker>,
     pub kind: Kind,
@@ -79,8 +82,14 @@ impl Browser {
     pub fn sign_in_link(&self) -> Option<reqwest::Url> {
         self.login.as_ref()?.link.borrow().clone()
     }
+    pub fn cancel_catalog(&mut self) {
+        if let Some(task) = self.catalog_task.take() {
+            task.abort();
+        }
+    }
     pub fn busy(&self) -> bool {
         self.logging_in()
+            || self.check.is_some()
             || self.references.is_some()
             || self.device_queue.is_some()
             || self.mutation.is_some()
@@ -206,6 +215,27 @@ impl Mora {
         });
     }
 
+    pub fn check_spotify_access(&mut self) {
+        let Some(sp) = &self.player.spotify else {
+            return;
+        };
+        if self.sp.busy() {
+            return;
+        }
+        let api = sp.api.clone();
+        let (tx, rx) = mpsc::channel();
+        self.sp.check = Some(rx);
+        self.sp.login_status = "Проверяем доступ к Web API…".into();
+        tokio::spawn(async move {
+            let _ = tx.send(
+                api.get("me", &[])
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+    }
+
     pub fn spotify_login(&mut self, restore: bool) {
         if self.sp.busy() {
             return;
@@ -215,6 +245,10 @@ impl Mora {
             .env_client
             .as_deref()
             .unwrap_or(&self.sp.client_input);
+        if !restore && id.trim().is_empty() {
+            self.sp.login_status = "Вставьте Client ID из своего приложения Spotify.".into();
+            return;
+        }
         let client_id = match super::auth::client_id(id) {
             Ok(id) => id,
             Err(error) => {
@@ -241,7 +275,12 @@ impl Mora {
                 .map_err(|e| e.to_string());
             let _ = tx.send(result);
         });
-        self.sp.login = Some(Login { task, answer, link });
+        self.sp.login = Some(Login {
+            task,
+            answer,
+            link,
+            restore,
+        });
     }
     pub fn cancel_spotify_login(&mut self) {
         self.sp.login = None;
@@ -249,7 +288,7 @@ impl Mora {
     }
 
     pub fn spotify_logout(&mut self) {
-        self.shell.home_stamp = None;
+        self.reset_home_source();
         if self.player.streaming() {
             self.player.stop();
         }
@@ -259,6 +298,17 @@ impl Mora {
             self.results.clear();
             self.status.clear();
         }
+        if self.choice.channel == crate::radio::Channel::Spotify {
+            if self.page == Page::Online(crate::Catalog::Wave) {
+                self.cancel_preview();
+                self.pending = None;
+                self.results.clear();
+                self.status.clear();
+            }
+            self.choice.seed = None;
+            self.choice.focus = None;
+        }
+        self.sp.cancel_catalog();
         self.sp = Browser::new(false, &self.sp.saved_client);
         self.save_settings();
         if let Some(sp) = self.player.spotify.take() {
@@ -456,6 +506,19 @@ impl Mora {
     }
 
     pub fn poll_spotify(&mut self) {
+        if let Some(rx) = &self.sp.check {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                reply => {
+                    self.sp.check = None;
+                    self.sp.login_status = match reply {
+                        Ok(Ok(())) => "Профиль доступен через Spotify Web API.".into(),
+                        Ok(Err(e)) => e,
+                        Err(_) => "Проверка прервана".into(),
+                    };
+                }
+            }
+        }
         self.poll_references();
         self.poll_connection();
         self.poll_spotify_queue();
@@ -485,6 +548,12 @@ impl Mora {
                     match result {
                         Ok(Ok(message)) => {
                             self.sp.home.clear();
+                            if let Some(sp) = self.player.spotify.as_mut() {
+                                sp.api.sections = Default::default();
+                            }
+                            if self.choice.channel == crate::radio::Channel::Spotify {
+                                self.reset_home_source();
+                            }
                             self.sp.queue_key = None;
                             if self.page == Page::Spotify {
                                 if (edited.as_ref() == Some(&self.sp.current)
@@ -519,9 +588,12 @@ impl Mora {
             Err(_) => Err("Вход в Spotify прерван".into()),
             Ok(reply) => reply,
         };
+        let restore = login.restore;
         self.sp.login = None;
         match reply {
             Ok(mut sp) => {
+                self.reset_home_source();
+                self.sp.home.clear();
                 self.sp.source_expanded = false;
                 self.sp.login_status.clear();
                 self.sp.restore = sp.remembered;
@@ -534,6 +606,9 @@ impl Mora {
                 }
                 sp.connect_player(self.player.volume, self.player.sound.quality);
                 self.player.spotify = Some(sp);
+                if !restore && self.page == Page::Settings {
+                    self.select_source(crate::radio::Channel::Spotify);
+                }
                 if self.page == Page::Library {
                     self.hydrate_playlist();
                 }
@@ -644,47 +719,47 @@ impl Mora {
             return;
         };
         let api = sp.api.clone();
+        if self.pending.is_some() && self.sp.current == view && self.sp.catalog_task.is_some() {
+            return;
+        }
+        self.sp.cancel_catalog();
         if !more {
             self.sp.importing = None;
-            if push && self.sp.current != view {
+            let changed = self.sp.current != view;
+            if push && changed {
                 self.sp.previous.push(self.sp.current.clone());
             }
             self.sp.current = view.clone();
-            self.sp.collections.clear();
-            self.results.clear();
-            self.sp.cursor = None;
+            if changed {
+                self.sp.collections.clear();
+                self.results.clear();
+                self.sp.cursor = None;
+            }
+            if let Some((_, at, items)) = self.sp.home.iter().find(|(v, _, _)| *v == view) {
+                let fresh = at.elapsed().as_secs() < 120;
+                let mut items = items.clone();
+                self.apply_local_state(&mut items.tracks);
+                self.results = items.tracks;
+                self.sp.collections = items.collections;
+                self.sp.cursor = items.next;
+                if fresh {
+                    self.pending = None;
+                    self.status.clear();
+                    return;
+                }
+            }
         }
-        let cursor = self.sp.cursor.clone();
-        if !more
-            && view.home()
-            && let Some((_, _, items)) = self
-                .sp
-                .home
-                .iter()
-                .find(|(v, at, _)| *v == view && at.elapsed().as_secs() < 120)
-        {
-            self.pending = None;
-            self.status.clear();
-            let mut items = items.clone();
-            self.apply_local_state(&mut items.tracks);
-            self.results = items.tracks;
-            self.sp.collections = items.collections;
-            return;
-        }
+        let cursor = if more { self.sp.cursor.clone() } else { None };
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status = "Загрузка…".into();
-        tokio::spawn(async move {
+        self.sp.catalog_task = Some(tokio::spawn(async move {
             let result = api.browse(&view, cursor).await.map_err(|e| e.to_string());
             let _ = tx.send(Reply::Spotify(result, more));
-        });
+        }));
     }
     pub fn show_spotify(&mut self, mut items: Items, more: bool) {
-        if !more
-            && self.sp.current.home()
-            && (!items.tracks.is_empty() || !items.collections.is_empty())
-            && items.next.is_none()
-        {
+        if !more && self.sp.current.home() && items.next.is_none() {
             self.sp.home.retain(|(v, _, _)| *v != self.sp.current);
             self.sp.home.push((
                 self.sp.current.clone(),
@@ -727,5 +802,112 @@ impl Mora {
                 self.lists.import_spotify(self.results.clone());
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn expired_spotify_catalog_survives_quota_and_does_not_leak_to_next_account() {
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    let (account, server) = Spotify::mock(vec![(429, serde_json::Value::Null)]).await;
+    m.player.spotify = Some(account);
+    m.switch_page(Page::Spotify);
+    let mut data = Items::default();
+    let uri = "spotify:track:0123456789012345678901";
+    data.tracks.push(Track::new(
+        uri.into(),
+        Source::Spotify(uri.into()),
+        "Saved".into(),
+    ));
+    m.show_spotify(data, false);
+    m.sp.home[0].1 -= std::time::Duration::from_secs(121);
+    m.switch_page(Page::Home);
+    m.navigate(Page::Spotify);
+    assert_eq!(m.results[0].title, "Saved");
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while m.pending.is_some() {
+            m.poll();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(m.status.contains("429"));
+    assert_eq!(m.results[0].title, "Saved");
+    assert_eq!(server.await.unwrap().len(), 1);
+    m.spotify_logout();
+    assert!(m.sp.home.is_empty() && m.results.is_empty());
+}
+
+#[tokio::test]
+async fn spotify_catalog_latest_view_wins_after_rapid_navigation() {
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    let rows = serde_json::json!({"items":[]});
+    let (account, server) = Spotify::mock(vec![(200, rows)]).await;
+    m.player.spotify = Some(account);
+    m.navigate(Page::Spotify);
+    m.browse_spotify(View::Music, false, true);
+    m.browse_spotify(View::Saved, false, true);
+    m.browse_spotify(View::Saved, false, true);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while m.pending.is_some() {
+            m.poll();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(m.sp.current, View::Saved);
+    assert_eq!(m.status, "Ничего не найдено");
+    assert!(server.await.unwrap()[0].starts_with("GET /v1/me/tracks?limit=50 "));
+}
+
+#[tokio::test]
+async fn interactive_spotify_login_selects_source_restore_preserves_preference() {
+    for restore in [true, false] {
+        let mut m =
+            crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+        m.switch_page(Page::Settings);
+        m.choice.channel = crate::radio::Channel::Yandex;
+        m.sp.env_client = None;
+        m.sp.client_input = "a".repeat(32);
+        let (mut account, server) = Spotify::mock(vec![(429, serde_json::Value::Null)]).await;
+        // Supply a pending player connection so no audio service is contacted.
+        let (_hold, connecting) = tokio::sync::oneshot::channel();
+        account.connecting = Some(connecting);
+        let (tx, answer) = mpsc::channel();
+        let (_, link) = tokio::sync::watch::channel(None);
+        m.sp.login = Some(Login {
+            task: tokio::spawn(async {}),
+            restore,
+            answer,
+            link,
+        });
+        assert!(tx.send(Ok(account)).is_ok());
+        m.poll_spotify();
+        assert_eq!(
+            m.choice.channel,
+            if restore {
+                crate::radio::Channel::Yandex
+            } else {
+                crate::radio::Channel::Spotify
+            }
+        );
+        assert_eq!(m.sp.saved_client, "a".repeat(32));
+        assert!(m.pending.is_none());
+        m.navigate(Page::Spotify);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while m.pending.is_some() {
+                m.poll();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let log = server.await.unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].starts_with("GET /v1/me/playlists?limit=4 "));
+        assert!(m.status.contains("429"));
     }
 }

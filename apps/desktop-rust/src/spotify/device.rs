@@ -244,8 +244,8 @@ async fn monitor(
                             if missed>=3{bail!("Воспроизведение на выбранном устройстве завершено");}
                         }
                         Err(e)=>match e.downcast_ref::<Access>() {
-                            Some(Access::Limited(delay))=>timer.reset_after(Duration::from_secs((*delay).into())),
-                            Some(Access::Unavailable) if missed<2=>{missed+=1;}
+                            Some(Access::Limited(delay) | Access::Quota(delay))=>timer.reset_after(Duration::from_secs((*delay).into())),
+                            Some(Access::Unavailable | Access::TimedOut) if missed<2=>{missed+=1;}
                             _=>return Err(e),
                         }
                     }

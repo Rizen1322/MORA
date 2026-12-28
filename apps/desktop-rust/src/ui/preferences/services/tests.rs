@@ -79,10 +79,13 @@ fn spotify_authorization_management_and_logout_stay_in_sources() {
     assert!(m.sp.source_expanded && !m.sp.logging_in() && m.pending.is_none());
     m.sp.client_input = "invalid".into();
     click(&ctx, &mut m, "Войти в Spotify");
-    assert!(m.sp.login_status.contains("Client ID"));
+    assert!(!m.sp.logging_in());
     assert_eq!(m.status, "Статус коллекции");
     click(&ctx, &mut m, "Сбросить");
     assert!(m.sp.client_input.is_empty() && m.sp.login_status.is_empty());
+    click(&ctx, &mut m, "Войти в Spotify");
+    assert!(!m.sp.logging_in());
+    m.sp.client_input = "a".repeat(32);
     let sign_in = click(&ctx, &mut m, "Войти в Spotify");
     assert!(m.sp.logging_in());
     assert!(sign_in.platform_output.commands.is_empty());
@@ -359,4 +362,43 @@ fn uncensored_toggle_renders_in_yandex_sources_and_persists() {
     }
     assert!(m.player.uncensored);
     assert_eq!(m.store.settings().unwrap()["yandex"]["uncensored"], true);
+}
+
+#[tokio::test]
+async fn spotify_settings_check_then_open_catalog_uses_one_request_during_cooldown() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut m = app();
+    let (account, server) = spotify::Spotify::mock(vec![(
+        429,
+        serde_json::json!({"error":{"reason":"QUOTA_EXCEEDED"}}),
+    )])
+    .await;
+    m.player.spotify = Some(account);
+    m.sp.saved_client = "a".repeat(32);
+    click(&ctx, &mut m, "Управление аккаунтом");
+    click(&ctx, &mut m, "Проверить доступ");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while m.sp.busy() {
+            m.poll_spotify();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(m.sp.login_status.contains("квот"));
+    click(&ctx, &mut m, "Открыть каталог Spotify");
+    assert_eq!(m.page, Page::Spotify);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while m.pending.is_some() {
+            m.poll();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(m.status.contains("квот"));
+    let log = server.await.unwrap();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].starts_with("GET /v1/me "));
 }

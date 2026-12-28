@@ -405,7 +405,15 @@ impl Mora {
         if !self.results.is_empty() {
             self.provider_tracks(ui);
         }
-        if !self.status.is_empty() || empty {
+        let wait = self
+            .player
+            .spotify
+            .as_ref()
+            .and_then(|sp| sp.api.wait_message());
+        if wait.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+        if !self.status.is_empty() || empty || wait.is_some() {
             ui.add_space(8.);
             let c = palette(ui.ctx());
             let mut retry = false;
@@ -429,8 +437,10 @@ impl Mora {
                         if self.pending.is_some() {
                             ui.spinner();
                         }
-                        ui.label(RichText::new(message).color(c.text));
-                        if empty && self.pending.is_none() && ui.button("Повторить").clicked()
+                        ui.label(RichText::new(wait.as_deref().unwrap_or(message)).color(c.text));
+                        if wait.is_none()
+                            && self.pending.is_none()
+                            && ui.button("Повторить").clicked()
                         {
                             retry = true;
                         }

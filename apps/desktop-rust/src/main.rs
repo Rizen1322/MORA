@@ -96,6 +96,7 @@ struct Mora {
     sound_dirty: bool,
     preset_name: Option<String>,
     pending: Option<mpsc::Receiver<Reply>>,
+    preview_task: Option<tokio::task::JoinHandle<()>>,
     sp: spotify::Browser,
     status: String,
 }
@@ -213,6 +214,7 @@ impl Mora {
             query: String::new(),
             filter: String::new(),
             pending: None,
+            preview_task: None,
             sp: spotify::Browser::new(
                 settings["spotifyAutoLogin"] == true,
                 settings["spotifyClientId"].as_str().unwrap_or_default(),
@@ -348,7 +350,30 @@ impl Mora {
             self.request();
         }
     }
+    fn select_source(&mut self, channel: radio::Channel) {
+        if self.choice.channel != channel {
+            self.choice = radio::Choice {
+                channel,
+                ..Default::default()
+            };
+            self.reset_home_source();
+            self.save_settings();
+        }
+    }
+
     fn switch_page(&mut self, page: Page) {
+        self.sp.cancel_catalog();
+        self.cancel_preview();
+        match page {
+            Page::Home => self.refresh_spotify_home(),
+            Page::Spotify if self.player.spotify.is_some() => {
+                self.select_source(radio::Channel::Spotify)
+            }
+            Page::Online(Catalog::Yandex) if self.store.accounts.yandex.is_some() => {
+                self.select_source(radio::Channel::Yandex)
+            }
+            _ => {}
+        }
         self.begin_navigation(page);
         self.page = page;
         self.sp.importing = None;
@@ -410,7 +435,7 @@ impl Mora {
     }
 
     fn request(&mut self) {
-        if self.pending.is_some() {
+        if self.pending.is_some() && self.page != Page::Spotify {
             return;
         }
         let page = self.page;

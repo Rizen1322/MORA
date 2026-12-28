@@ -333,7 +333,81 @@ fn page(data: &Value, kind: Kind, parent: Option<Collection>) -> Result<Page> {
     });
     Ok(page)
 }
+// One cache per signed-in account. Only the fixed first pages below are
+// eligible. Playback, search, cursors and writes never wait for the feed.
+#[derive(Default)]
+pub(super) struct Sections {
+    pages: tokio::sync::Mutex<
+        std::collections::HashMap<(&'static str, &'static str), (std::time::Instant, Page)>,
+    >,
+}
+
+impl Sections {
+    pub(super) async fn clear(&self) {
+        self.pages.lock().await.clear();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Personal {
+    pub recent: Vec<Track>,
+    pub saved: Vec<Track>,
+    pub top: Vec<Track>,
+    pub error: Option<String>,
+}
+
 impl Api {
+    #[cfg(test)]
+    pub(super) async fn expire_sections(&self) {
+        for (at, _) in self.sections.pages.lock().await.values_mut() {
+            *at -= std::time::Duration::from_secs(121);
+        }
+    }
+
+    pub(crate) async fn personal(&self) -> Personal {
+        let mut feed = Personal::default();
+        for (path, limit, shelf) in [
+            ("me/player/recently-played", "15", &mut feed.recent),
+            ("me/tracks", "10", &mut feed.saved),
+            ("me/top/tracks", "30", &mut feed.top),
+        ] {
+            match self.section(path, Kind::Track, limit).await {
+                Ok(page) => *shelf = page.tracks,
+                Err(error) => {
+                    if error.downcast_ref::<Access>().is_some_and(|e| {
+                        matches!(
+                            e,
+                            Access::Limited(_)
+                                | Access::Quota(_)
+                                | Access::TimedOut
+                                | Access::Unavailable
+                        )
+                    }) {
+                        let pages = self.sections.pages.lock().await;
+                        if let Some((_, cached)) = pages.get(&(path, limit)) {
+                            shelf.clone_from(&cached.tracks);
+                        }
+                    }
+                    if self.cooldown().is_some() || feed.error.is_none() {
+                        feed.error = Some(error.to_string());
+                    }
+                    if !matches!(
+                        error.downcast_ref::<Access>(),
+                        Some(
+                            Access::Forbidden
+                                | Access::Missing
+                                | Access::Limited(_)
+                                | Access::Quota(_)
+                        )
+                    ) {
+                        break;
+                    }
+                }
+            }
+        }
+        feed
+    }
+
     pub(super) async fn reference_page(
         &self,
         ids: &[String],
@@ -396,46 +470,44 @@ impl Api {
             cursor = page.next.unwrap();
         }
     }
-    async fn section(&self, path: &str, kind: Kind, limit: &str) -> Result<Page> {
+    async fn section(&self, path: &'static str, kind: Kind, limit: &'static str) -> Result<Page> {
+        // Serialize shelf reads and recheck the cache and cooldown *after*
+        // admission. Concurrent catalog, Home and wave requests share the result.
+        let mut pages = self.sections.pages.lock().await;
+        let key = (path, limit);
+        if let Some((at, items)) = pages.get(&key)
+            && at.elapsed().as_secs() < 120
+        {
+            return Ok(items.clone());
+        }
         let body = self.get(path, &[("limit", limit)]).await?;
-        page(&body, kind, None)
+        let items = page(&body, kind, None)?;
+        pages.insert(key, (std::time::Instant::now(), items.clone()));
+        Ok(items)
     }
 
     // Keep the home feed separate from album and playlist pagination.
-    // Recently played can contain the same recording many times.
     async fn home(&self, view: &View) -> Result<Page> {
         use Kind::*;
-        let parts = match view {
-            View::Music => {
-                let (albums, artists, songs) = tokio::join!(
-                    self.section("me/albums", Album, "6"),
-                    self.section("me/top/artists", Artist, "5"),
-                    self.section("me/top/tracks", Track, "30")
-                );
-                vec![albums, artists, songs]
-            }
-            View::Podcasts => {
-                let (shows, episodes) = tokio::join!(
-                    self.section("me/shows", Show, "8"),
-                    self.section("me/episodes", Episode, "20")
-                );
-                vec![shows, episodes]
-            }
-            _ => {
-                let (playlists, shows, recent, saved) = tokio::join!(
-                    self.section("me/playlists", Playlist, "4"),
-                    self.section("me/shows", Show, "2"),
-                    self.section("me/player/recently-played", Track, "15"),
-                    self.section("me/tracks", Track, "10")
-                );
-                vec![playlists, shows, recent, saved]
-            }
+        let parts: &[_] = match view {
+            View::Music => &[
+                ("me/albums", Album, "6"),
+                ("me/top/artists", Artist, "5"),
+                ("me/top/tracks", Track, "30"),
+            ],
+            View::Podcasts => &[("me/shows", Show, "8"), ("me/episodes", Episode, "20")],
+            _ => &[
+                ("me/playlists", Playlist, "4"),
+                ("me/shows", Show, "2"),
+                ("me/player/recently-played", Track, "15"),
+                ("me/tracks", Track, "10"),
+            ],
         };
         let mut feed = Page::default();
         let mut seen = std::collections::HashSet::new();
         let mut error = None;
-        for result in parts {
-            match result {
+        for &(path, kind, limit) in parts {
+            match self.section(path, kind, limit).await {
                 Ok(items) => {
                     feed.collections.extend(
                         items
@@ -451,6 +523,13 @@ impl Api {
                     );
                 }
                 Err(e) => {
+                    if !matches!(
+                        e.downcast_ref::<Access>(),
+                        Some(Access::Forbidden | Access::Missing)
+                    ) {
+                        // A partial refresh must not overwrite a complete cached feed.
+                        return Err(e);
+                    }
                     if error.is_none() {
                         error = Some(e)
                     }
@@ -550,6 +629,9 @@ impl Api {
                 return page(&data[format!("{}s", sub.path())], sub, collection(&data));
             }
         };
+        if matches!(view, View::Saved | View::Top | View::Recent) {
+            return self.section(path, kind, "50").await;
+        }
         page(&self.get(path, limited).await?, kind, None)
     }
 
@@ -681,7 +763,14 @@ impl Api {
             };
             match response {
                 Ok(items) => pool.extend(items.tracks),
-                Err(e) if e.is::<Access>() => last_error = Some(e),
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<Access>(),
+                        Some(Access::Forbidden | Access::Missing)
+                    ) =>
+                {
+                    last_error = Some(e)
+                }
                 Err(e) if pool.is_empty() => return Err(e),
                 Err(_) => break,
             }

@@ -449,11 +449,7 @@ impl Mora {
                 r.width() - 48.,
             );
             if response.clicked() && !active {
-                self.choice = radio::Choice {
-                    channel: ch,
-                    ..Default::default()
-                };
-                self.save_settings();
+                self.select_source(ch);
                 self.shell.wave_autostart = false;
                 self.preview();
             }

@@ -92,9 +92,10 @@ fn help(ui: &mut Ui) {
     }
     ui.add_space(10.);
     let instructions = [
-        "Откройте Dashboard под своим аккаунтом Premium и выберите Create app.",
-        "Включите Web API. Добавьте адрес в Redirect URIs и нажмите Save.",
-        "Скопируйте Client ID из Settings вашего приложения и вставьте его сюда. Затем нажмите «Войти в Spotify».",
+        "Откройте Developer Dashboard под своим аккаунтом Premium. Выберите Create app и заполните название и описание.",
+        "В Redirect URIs добавьте точный адрес ниже и сохраните его. Для Personal отдельная галочка Web API не нужна.",
+        "Вставьте Client ID со страницы приложения в MORA. Client Secret не нужен. Для другого аккаунта добавьте его почту в User Management.",
+        "Нажмите «Войти в Spotify» и подтвердите права в браузере. Доступ к библиотеке, истории, топу, плейлистам и плееру запрашивается через PKCE.",
     ];
     for (i, text) in instructions.iter().enumerate() {
         let p = ui.cursor().min;
@@ -135,6 +136,16 @@ fn help(ui: &mut Ui) {
     ui.add_space(8.);
     let link = row(ui, w.min(237.), 34.);
     dashboard(ui, link);
+    ui.horizontal_wrapped(|ui| {
+        ui.hyperlink_to("Создание приложения", "https://developer.spotify.com/personal/documentation/web-api/concepts/apps");
+        ui.hyperlink_to("Доступ", "https://developer.spotify.com/personal/documentation/web-api/concepts/user-management");
+        ui.hyperlink_to("Квоты", "https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal");
+    });
+    ui.collapsing("Запрашиваемые права Spotify", |ui| {
+        for scope in spotify::SCOPES {
+            ui.monospace(*scope);
+        }
+    });
 }
 
 fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
@@ -142,14 +153,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
     let w = ui.available_width();
     let waiting = sp.logging_in();
     let mut enter = false;
-    paragraph(
-        ui,
-        "Войдите в Spotify Premium, чтобы слушать треки и свои плейлисты в MORA.",
-        0.,
-        14.,
-        c.text,
-        23.,
-    );
+    paragraph(ui, "Для входа нужен Spotify Premium.", 0., 14., c.text, 23.);
     ui.add_space(12.);
     if sp.env_client.is_some() {
         paragraph(
@@ -197,7 +201,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         let resp = entry(
             ui,
             "Client ID",
-            "Пусто для стандартного входа",
+            "32 символа из Dashboard",
             &mut sp.client_input,
             !waiting,
             false,
@@ -207,6 +211,33 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         }
         enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.add_space(10.);
+    }
+    let id = sp.env_client.as_deref().unwrap_or(&sp.client_input);
+    let valid = spotify::valid_id(id);
+    if !waiting {
+        if !valid {
+            paragraph(
+                ui,
+                if id.trim().is_empty() {
+                    "Укажите Client ID своего приложения. Одного адреса переадресации недостаточно."
+                } else {
+                    "Проверьте Client ID. Нужны 32 символа из 0–9 и A–F."
+                },
+                0.,
+                13.,
+                c.text,
+                20.,
+            );
+        } else {
+            paragraph(
+                ui,
+                "Формат Client ID верный. После входа проверьте доступ в управлении аккаунтом.",
+                0.,
+                13.,
+                c.text,
+                20.,
+            );
+        }
         help(ui);
     }
     if !sp.login_status.is_empty() {
@@ -245,7 +276,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         "",
         "Войти в Spotify",
         true,
-        !sp.busy(),
+        valid && !sp.busy(),
     );
     let opt = if w >= 330. {
         rect(r.min + vec2(167., 0.), 163., 42.)
@@ -261,7 +292,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         opt.width() - 44.,
     );
     switch(ui, opt, "remember-spotify", &mut sp.remember);
-    login || enter && !sp.busy()
+    (login || enter) && valid && !sp.busy()
 }
 
 impl Mora {
@@ -346,9 +377,25 @@ impl Mora {
                         c.text,
                         22.,
                     );
+                    let client = if self.sp.env_client.is_some() {
+                        "Client ID задан через MORA_SPOTIFY_CLIENT_ID."
+                    } else if self.sp.saved_client.is_empty() {
+                        "Старый вход с общим Client ID. Для своего приложения выйдите и войдите с его Client ID."
+                    } else { "Подключено ваше приложение Spotify." };
+                    paragraph(ui, client, 0., 13., c.text, 20.);
+                    if let Some(message) = self.player.spotify.as_ref().and_then(|s| s.api.wait_message()) {
+                        paragraph(ui, &message,0.,13.,c.text,20.);
+                        ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    } else if !self.sp.login_status.is_empty() {
+                        paragraph(ui,&self.sp.login_status,0.,13.,c.text,20.);
+                    }
+                    help(ui);
                     ui.add_space(12.);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                        if button(ui, "Проверить доступ", false, !self.sp.busy()) {
+                            self.check_spotify_access();
+                        }
                         if button(ui, "Аккаунт Spotify", false, true) {
                             ui.ctx()
                                 .open_url(OpenUrl::new_tab("https://www.spotify.com/account/"));

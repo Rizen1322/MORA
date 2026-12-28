@@ -105,6 +105,12 @@ async fn playlist_references_survive_partial_metadata_and_single_item_only_acces
 }
 
 impl Spotify {
+    pub(crate) async fn mock(
+        pages: Vec<(u16, Value)>,
+    ) -> (Self, tokio::task::JoinHandle<Vec<String>>) {
+        let (api, server) = fixture(pages).await;
+        (account(api), server)
+    }
     pub(crate) fn fixture() -> Self {
         account(Api::fixture("http://127.0.0.1:1/v1/".into()))
     }
@@ -502,4 +508,101 @@ async fn album_tracks_inherit_metadata_and_library_writes_use_validated_uris() {
     let calls = server.await.unwrap();
     assert!(calls[1].starts_with("PUT /v1/me/library?uris=spotify%3Atrack%3A"));
     assert!(calls[2].starts_with("DELETE /v1/me/library?uris=spotify%3Atrack%3A"));
+}
+
+#[tokio::test]
+async fn catalog_entry_stops_on_quota_and_reopening_is_local() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = Api::fixture(format!("http://{}/v1/", listener.local_addr().unwrap()));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"GET /v1/me/"));
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let body = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#;
+            socket.write_all(format!("HTTP/1.1 429 Test\r\nConnection: close\r\nRetry-After: 7200\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    m.player.spotify = Some(account(api));
+    for _ in 0..3 {
+        m.navigate(crate::Page::Home);
+        m.navigate(crate::Page::Spotify);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while m.pending.is_some() {
+                m.poll();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        eprintln!(
+            "calls={} status={}",
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            m.status
+        );
+    }
+    server.abort();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(m.status.contains("429") && m.status.contains("квот") && m.status.contains("7200"));
+}
+
+#[tokio::test]
+async fn unauthorized_refreshes_once_for_the_whole_feed_and_forbidden_is_not_quota() {
+    let (api, task) = fixture(vec![
+        (401, Value::Null),
+        (
+            200,
+            json!({"access_token":"next","token_type":"Bearer","expires_in":3600}),
+        ),
+        (401, Value::Null),
+        (403, json!({"error":{"reason":"QUOTA_EXCEEDED"}})),
+    ])
+    .await;
+    let error = api.browse(&View::Home, None).await.err().unwrap();
+    assert!(error.to_string().contains("401"));
+    let error = api.get("me", &[]).await.unwrap_err();
+    assert!(error.to_string().contains("403"));
+    assert!(api.wait_message().is_none());
+    let log = task.await.unwrap();
+    assert_eq!(
+        log.iter().filter(|line| line.starts_with("POST")).count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn concurrent_personal_views_share_reads_and_a_new_account_has_no_old_cache() {
+    let data = json!({"items":[{"track":item(FIRST)}]});
+    let (api, task) = fixture(vec![(200, data); 3]).await;
+    let (a, b) = tokio::join!(api.personal(), api.personal());
+    assert!(a.error.is_none() && b.error.is_none());
+    assert_eq!(a.recent[0].id, b.recent[0].id);
+    assert_eq!(task.await.unwrap().len(), 3);
+    let (other, task) = fixture(vec![(429, Value::Null)]).await;
+    let empty = other.personal().await;
+    assert!(empty.saved.is_empty() && empty.recent.is_empty());
+    assert!(empty.error.unwrap().contains("Лимит"));
+    assert_eq!(task.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn personal_quota_refresh_preserves_last_good_shelves() {
+    let data = json!({"items":[{"track":item(FIRST)}]});
+    let mut rows = vec![(200, data); 3];
+    rows.push((429, json!({"error":{"reason":"QUOTA_EXCEEDED"}})));
+    let (api, task) = fixture(rows).await;
+    assert!(api.personal().await.error.is_none());
+    api.expire_sections().await;
+    let stale = api.personal().await;
+    assert!(stale.error.unwrap().contains("квот"));
+    assert_eq!(stale.recent[0].id, FIRST);
+    assert_eq!(stale.top[0].id, FIRST);
+    assert_eq!(stale.saved[0].id, FIRST);
+    assert_eq!(task.await.unwrap().len(), 4);
 }

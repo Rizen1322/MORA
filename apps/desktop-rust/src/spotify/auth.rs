@@ -17,7 +17,7 @@ use tokio::{
 };
 
 pub const CALLBACK: &str = "http://127.0.0.1:5588/login";
-const SCOPES: &[&str] = &[
+pub(crate) const SCOPES: &[&str] = &[
     "streaming",
     "user-library-read",
     "user-library-modify",
@@ -36,12 +36,17 @@ const SCOPES: &[&str] = &[
 ];
 
 type OAuth = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
+pub(crate) fn valid_id(input: &str) -> bool {
+    input.trim().len() == 32 && input.trim().bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub(super) fn client_id(input: &str) -> Result<String> {
     let id = input.trim();
     if id.is_empty() {
+        // Only for restoring legacy sessions. New grants require a Developer ID.
         return Ok(SessionConfig::default().client_id);
     }
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !valid_id(id) {
         bail!("Нужен Client ID из 32 шестнадцатеричных символов");
     }
     Ok(id.into())
@@ -268,7 +273,7 @@ impl Token {
 mod tests {
     use super::*;
     #[test]
-    fn client_id_is_optional_and_validated_before_opening_a_browser() {
+    fn legacy_restore_and_custom_client_validation() {
         assert_eq!(client_id(" ").unwrap(), SessionConfig::default().client_id);
         let custom = "0123456789abcdef0123456789abcdef";
         assert_eq!(client_id(&format!(" {custom} ")).unwrap(), custom);
@@ -294,6 +299,8 @@ mod tests {
             assert_eq!(params["show_dialog"], "true");
             assert_eq!(params["client_id"], "00000000000000000000000000000001");
             assert_eq!(params["redirect_uri"], callback);
+            assert_eq!(params["scope"], SCOPES.join(" "));
+            assert!(!params.contains_key("client_secret"));
             assert!(!params.contains_key("code_verifier"));
             assert_eq!(
                 http.get(&callback)
