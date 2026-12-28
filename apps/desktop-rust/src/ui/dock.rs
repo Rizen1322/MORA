@@ -443,7 +443,7 @@ impl Mora {
             self.show_queue(!self.shell.queue);
         }
         if volume {
-            self.volume_keys(ui, end - vec2(181., 0.));
+            self.volume_keys(ui, end - vec2(181., 0.), 80.);
         }
         if icon_button(
             ui,
@@ -599,7 +599,7 @@ impl Mora {
         }
     }
 
-    fn volume_keys(&mut self, ui: &Ui, p: Pos2) {
+    pub(in crate::ui) fn volume_keys(&mut self, ui: &Ui, p: Pos2, width: f32) {
         let volume = self.player.volume;
         let muted = volume < 0.005;
         let icon = if muted {
@@ -617,7 +617,7 @@ impl Mora {
         if icon_button(ui, p, tip, icon, 20., muted).clicked() {
             self.toggle_mute();
         }
-        self.volume_bar(ui, p + vec2(30., 0.), 80.);
+        self.volume_bar(ui, p + vec2(30., 0.), width);
     }
 
     fn volume_bar(&mut self, ui: &Ui, start: Pos2, width: f32) {

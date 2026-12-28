@@ -198,7 +198,7 @@ impl Mora {
                         + if active {
                             side.max(135.) + 74. + if has_plan { 26. } else { 0. }
                         } else {
-                            155.
+                            100.
                         }
                 }
                 "upNext" => {

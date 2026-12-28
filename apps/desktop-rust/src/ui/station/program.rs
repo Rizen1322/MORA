@@ -9,31 +9,33 @@ impl Mora {
         let source = self.active_channel();
         let current = source.and(self.player.current());
         let playing = current.is_some() && !self.player.paused;
+        let busy = self.pending.is_some() || (playing && self.player.loading());
         let status = if self.pending.is_some() {
-            crate::i18n::tr("Подбираю музыку…", "Picking music…")
-        } else if playing && self.player.loading() {
-            crate::i18n::tr("Загружаю трек…", "Loading track…")
+            crate::i18n::tr("Подбор треков", "Picking tracks")
+        } else if busy {
+            crate::i18n::tr("Загрузка", "Loading")
         } else if playing {
             crate::i18n::tr("Играет", "Playing")
         } else if current.is_some() {
             crate::i18n::tr("На паузе", "Paused")
         } else {
-            crate::i18n::tr("В ожидании запуска", "Waiting to start")
+            crate::i18n::tr("Ожидание", "Standby")
         };
-        let label_rect = ui.painter().text(
-            p + vec2(w, 0.),
-            Align2::RIGHT_CENTER,
-            status,
-            FontId::proportional(12.),
-            if playing { c.soft } else { c.text },
-        );
-        ui.painter().circle_filled(
-            label_rect.left_center() - vec2(9., 0.),
-            3.,
-            if playing { c.accent } else { c.muted },
+        let live = playing || busy;
+        let ink = if live { c.soft } else { c.text };
+        let text = ui.painter().layout_no_wrap(status.into(), font("medium", 12.), ink);
+        let width = text.size().x + 32.;
+        let badge = rect(pos2(r.right() - width, p.y - 12.), width, 24.);
+        let dot = if live { c.accent } else { c.muted };
+        ui.painter().rect_filled(badge, 12, dot.gamma_multiply(0.12));
+        ui.painter().circle_filled(badge.left_center() + vec2(12., 0.), 3., dot);
+        ui.painter().galley(
+            badge.left_center() + vec2(21., -text.size().y * 0.5),
+            text,
+            ink,
         );
         let (Some(t), Some(source)) = (current, source) else {
-            self.idle_station(ui, rect(r.min + vec2(0., 35.), w, 120.), container);
+            self.idle_station(ui, rect(r.min + vec2(0., 40.), w, 60.), container);
             return;
         };
         let side = (container * 0.18).clamp(72., 156.).min(w * 0.43);
@@ -154,22 +156,15 @@ impl Mora {
 
     fn idle_station(&self, ui: &Ui, r: Rect, container: f32) {
         let c = palette(ui.ctx());
-        ui.painter().rect(
-            r,
-            12,
-            blend(c.panel, c.accent, 0.045),
-            Stroke::new(1_f32, c.line),
-            StrokeKind::Inside,
-        );
         let own = self.choice.channel == Channel::Own;
         let tracks = self
             .tracks
             .iter()
             .filter(|t| t.collected() && !self.shell.hidden.contains(&t.id));
         let n = if own { tracks.clone().count() } else { 0 };
-        let side = (container * 0.06).clamp(42., 66.);
-        let p = r.left_center() + vec2(18., 0.);
-        let mut width = 58.;
+        let side = (container * 0.06).clamp(42., 60.);
+        let p = r.left_center();
+        let mut width = if r.width() < 285. { 44. } else { 60. };
         if n > 0 {
             let count = (((r.width() - 205.) / (side + 6.)).floor().clamp(1., 3.) as usize).min(n);
             width = (side + 6.) * count as f32 - 6.;
@@ -177,23 +172,20 @@ impl Mora {
                 self.cover(ui, t, p + vec2(i as f32 * (side + 6.), -side * 0.5), side);
             }
         } else {
-            let tile = rect(p - vec2(0., 29.), 58., 58.);
-            ui.painter()
-                .rect_filled(tile, 11, c.accent.gamma_multiply(0.12));
-            glyph(
-                ui,
-                tile.center(),
-                if own {
-                    icon::MUSIC_NOTES
-                } else {
-                    icon::WAVEFORM
-                },
-                26.,
-                c.soft,
-            );
+            let center = p + vec2(width * 0.5, 0.);
+            let radius = width * 0.5;
+            let icon = match self.choice.channel {
+                Channel::Own => icon::MUSIC_NOTES,
+                Channel::Online => icon::WAVEFORM,
+                Channel::Spotify => icon::SPOTIFY_LOGO,
+                Channel::Yandex => icon::RADIO,
+            };
+            ui.painter().circle_filled(center, radius, c.accent.gamma_multiply(0.08));
+            ui.painter().circle_stroke(center, radius - 4., (1., c.accent.gamma_multiply(0.24)));
+            glyph(ui, center, icon, width * 0.48, c.soft);
         }
-        let text = p + vec2(width + 17., 0.);
-        let w = r.right() - text.x - 12.;
+        let text = p + vec2(width + 16., 0.);
+        let w = r.right() - text.x;
         let detail = match self.choice.channel {
             Channel::Own if n > 0 => home::count_text(n),
             Channel::Own => crate::i18n::tr("Добавьте музыку в медиатеку", "Add music to your library").into(),
@@ -204,7 +196,7 @@ impl Mora {
             ui,
             text - vec2(0., 12.),
             source_title(self.choice.channel),
-            19.,
+            if w < 185. { 16. } else { 19. },
             c.primary,
             w,
         );
@@ -223,12 +215,12 @@ impl Mora {
                 .radio
                 .as_ref()
                 .is_some_and(radio::Session::pending);
-        if count > 0 || filling {
+        if count > 0 {
             ui.painter().text(
                 p + vec2(w, 0.),
                 Align2::RIGHT_CENTER,
                 if filling {
-                    crate::i18n::tr("Готовим продолжение…", "Finding more tracks…").into()
+                    crate::i18n::tr("Подбор треков", "Picking tracks").into()
                 } else {
                     home::count_text(count)
                 },
@@ -288,9 +280,11 @@ impl Mora {
                 choose = Some(i);
             }
         }
-        if upcoming.is_empty() && !filling {
+        if upcoming.is_empty() {
             let text = ui.painter().layout(
-                if active {
+                if filling || self.pending.is_some() {
+                    crate::i18n::tr("Подбираем следующие треки…", "Finding more tracks…")
+                } else if active {
                     crate::i18n::tr("Пока нет следующих треков.", "Nothing up next yet.")
                 } else {
                     crate::i18n::tr("Запустите волну, чтобы увидеть следующие треки.", "Start My Wave to see upcoming tracks.")
@@ -336,5 +330,31 @@ impl Mora {
                 self.start_wave(i);
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn idle_station_fits_narrow_and_regular_cards() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut app = Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    app.choice.channel = Channel::Online;
+    for width in [220., 460.] {
+        let area = rect(pos2(32., 32.), width, 100.);
+        let frame = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.on_air(ui, area, 960.));
+        });
+        let bounds = |label: &str| {
+            frame.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing {label} at {width}"))
+        };
+        let header = bounds(crate::i18n::tr("В эфире", "On air"));
+        let badge = bounds(crate::i18n::tr("Ожидание", "Standby"));
+        let title = bounds(source_title(Channel::Online));
+        assert!(header.right() + 21. < badge.left());
+        assert!(title.top() > header.bottom() && area.contains_rect(title));
+        assert!(badge.right() < area.right());
     }
 }

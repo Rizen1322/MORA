@@ -171,6 +171,20 @@ impl Mora {
                 ctx.request_repaint();
             }
             self.playback_keys(ui, area.center_bottom() - vec2(0., 56.), true, beat);
+            let right = area.right_bottom() - vec2(side, 56.);
+            let percent = area.width() >= 680.;
+            let width = (area.width() * 0.10).clamp(44., 128.);
+            let end = right - vec2(if percent { 48. } else { 6. }, 0.);
+            self.volume_keys(ui, end - vec2(width + 30., 0.), width);
+            if percent {
+                ui.painter().text(
+                    right,
+                    Align2::RIGHT_CENTER,
+                    format!("{:.0}%", self.player.volume * 100.),
+                    font("medium", 12.),
+                    colors.muted,
+                );
+            }
             if slide > 1. {
                 let panel = rect(
                     area.right_top() + vec2(-slide, 68.),
@@ -353,9 +367,23 @@ async fn party_queue_and_transport_share_the_normal_player_and_hotkeys() {
             );
         }
     };
-    click(&mut app, "Очередь");
+    // At 900 px the slider spans x=717..807, clear of the centered transport.
+    let pos = pos2(739.5, 544.);
+    frame(&mut app, vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(&mut app, vec![Event::PointerMoved(pos), Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        }]);
+    }
+    assert_eq!(app.player.volume, 0.25);
+    assert!(position(&mut app, "25%").x > 807.);
+    click(&mut app, icon::SPEAKER_LOW);
+    assert_eq!(app.player.volume, 0.);
+    click(&mut app, icon::SPEAKER_SLASH);
+    assert_eq!(app.player.volume, 0.25);
+    click(&mut app, crate::i18n::tr("Очередь", "Queue"));
     assert!(app.shell.queue && app.lyrics.party);
-    assert!(position(&mut app, "Сейчас играет").x > 560.);
+    assert!(position(&mut app, crate::i18n::tr("Сейчас играет", "Now playing")).x > 560.);
     click(&mut app, icon::SKIP_FORWARD);
     assert_eq!(app.player.index, 1);
     click(&mut app, icon::SKIP_BACK);
