@@ -293,28 +293,54 @@ fn alternate_client() -> Result<Client> {
     Ok(client)
 }
 
+fn alternate_cdn_url(url: &Url, kind: Catalog) -> Option<Url> {
+    let mn = url.query_pairs().find(|(k, _)| k == "mn")?.1;
+    let mut nodes = mn.split(',').filter(|s| !s.is_empty());
+    let primary = nodes.next()?;
+    let secondary = nodes.next()?;
+    let host = url.host_str()?;
+    if primary == secondary || !host.contains(primary) {
+        return None;
+    }
+    let alt_host = host.replacen(primary, secondary, 1);
+    let mut alt = url.clone();
+    alt.set_host(Some(&alt_host)).ok()?;
+    allowed(&alt, kind.hosts()).then_some(alt)
+}
+
 async fn open(
     client: &Client,
     kind: Catalog,
     url: &Url,
     ua: Option<&str>,
     stop: &Arc<AtomicBool>,
-) -> Result<Media> {
-    let attempt = async |c: &Client| {
-        let response = super::media_with_ua(c, kind, url.clone(), ua).await?;
+) -> Result<(Url, Media)> {
+    let attempt = async |c: &Client, target: &Url| {
+        let response = super::media_with_ua(c, kind, target.clone(), ua).await?;
         Media::new(response, stop.clone())?.prime().await
     };
-    let result = match tokio::time::timeout(Duration::from_secs(3), attempt(client)).await {
-        Ok(Ok(stream)) => return Ok(stream),
+    let result = match tokio::time::timeout(Duration::from_secs(3), attempt(client, url)).await {
+        Ok(Ok(stream)) => return Ok((url.clone(), stream)),
         Ok(Err(err)) if !retry_transport(&err) => Err(err),
-        _ => tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?))
+        _ => tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?, url))
             .await
             .context(crate::i18n::tr(
                 "YouTube · сервер аудио не ответил вовремя (googlevideo.com)",
                 "YouTube · audio server timed out (googlevideo.com)",
             ))?,
     };
-    result.map_err(|err| {
+    let err = match result {
+        Ok(stream) => return Ok((url.clone(), stream)),
+        Err(err) => err,
+    };
+    if retry_transport(&err)
+        && let Some(alt) = alternate_cdn_url(url, kind)
+        && let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?, &alt)).await
+    {
+        return Ok((alt, stream));
+    }
+    Err(err).map_err(|err| {
         let Some(e) = err.downcast_ref::<reqwest::Error>() else { return err };
         let reason = if let Some(status) = e.status() {
             format!("HTTP {}", status.as_u16())
@@ -344,14 +370,27 @@ pub async fn audio(
 ) -> Result<Media> {
     use std::time::Instant;
     if let Some(entry) = public::cached(kind, id, quality)
-        && let Ok(Ok(stream)) =
+        && let Ok(Ok((working, stream))) =
             tokio::time::timeout(Duration::from_secs(4), open(&c, kind, &entry.0, entry.1.as_deref(), &stop)).await
     {
-        public::remember(kind, id, quality, entry);
+        public::remember(kind, id, quality, (working, entry.1, Instant::now()));
         return Ok(stream);
     }
 
-    let [android, ios] = [
+    let [ios, android] = [
+        (
+            json!({
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.0.22D60",
+                "hl": crate::i18n::tr("ru", "en"),
+                "gl": "RU"
+            }),
+            IOS_UA,
+        ),
         (
             json!({
                 "clientName": "ANDROID_VR",
@@ -366,19 +405,6 @@ pub async fn audio(
             }),
             ANDROID_VR_UA,
         ),
-        (
-            json!({
-                "clientName": "IOS",
-                "clientVersion": "20.10.4",
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.0.22D60",
-                "hl": crate::i18n::tr("ru", "en"),
-                "gl": "RU"
-            }),
-            IOS_UA,
-        ),
     ];
     // Bound the entire attempt (metadata, redirects and first bytes) so a
     // stalled CDN cannot exhaust the time available to the other clients.
@@ -392,8 +418,8 @@ pub async fn audio(
                 ),
             };
             let url = audio_url(&v, kind, quality)?;
-            let stream = open(&c, kind, &url, ua, &stop).await.ok()?;
-            public::remember(kind, id, quality, (url, ua.map(str::to_owned), Instant::now()));
+            let (working, stream) = open(&c, kind, &url, ua, &stop).await.ok()?;
+            public::remember(kind, id, quality, (working, ua.map(str::to_owned), Instant::now()));
             Some(stream)
         };
         tokio::time::timeout(Duration::from_secs(6), attempt)
@@ -402,14 +428,14 @@ pub async fn audio(
             .flatten()
             .ok_or(())
     };
-    let other = fallback(try_client(Some(ios)), try_client(None));
-    if let Ok(stream) = fallback(try_client(Some(android)), other).await {
+    let other = fallback(try_client(Some(android)), try_client(None));
+    if let Ok(stream) = fallback(try_client(Some(ios)), other).await {
         return Ok(stream);
     }
 
     let (url, ua) = public::youtube_stream(kind, id, quality).await?;
-    let stream = open(&c, kind, &url, ua.as_deref(), &stop).await?;
-    public::remember(kind, id, quality, (url, ua, Instant::now()));
+    let (working, stream) = open(&c, kind, &url, ua.as_deref(), &stop).await?;
+    public::remember(kind, id, quality, (working, ua, Instant::now()));
     Ok(stream)
 }
 #[cfg(test)]
@@ -488,5 +514,15 @@ mod tests {
             tracks[0].cover.as_deref(),
             Some("https://i.ytimg.com/vi/IWnFDMZwe4c/hq720.jpg")
         );
+    }
+
+    #[test]
+    fn rewrites_secondary_googlevideo_cdn_node_from_mn() {
+        let u = Url::parse("https://rr1---sn-a.googlevideo.com/videoplayback?mn=sn-a%2Csn-b&itag=251")
+            .unwrap();
+        let alt = alternate_cdn_url(&u, Catalog::Music).unwrap();
+        assert_eq!(alt.host_str(), Some("rr1---sn-b.googlevideo.com"));
+        let single = Url::parse("https://rr1---sn-a.googlevideo.com/videoplayback?mn=sn-a").unwrap();
+        assert!(alternate_cdn_url(&single, Catalog::Music).is_none());
     }
 }

@@ -39,6 +39,11 @@ fn classify_error(kind: Catalog, stderr: &str) -> &'static str {
                 "Cannot connect to YouTube. Check your connection, VPN or proxy.",
             )
         }
+    } else if lower.contains("unable to extract client id") {
+        crate::i18n::tr(
+            "SoundCloud ограничил анонимный доступ. Войдите в SoundCloud в настройках источников",
+            "SoundCloud restricted anonymous access. Sign in to SoundCloud in Sources settings",
+        )
     } else if lower.contains("429")
         || lower.contains("too many requests")
         || lower.contains("sign in to confirm")
@@ -407,6 +412,13 @@ mod tests {
                 "ERROR: Unable to download webpage: Connection reset by peer"
             ),
             "Нет соединения с YouTube. Проверьте сеть, VPN или прокси"
+        );
+        assert_eq!(
+            classify_error(
+                Catalog::SoundCloud,
+                "ERROR: [soundcloud:search] Unable to extract client id"
+            ),
+            "SoundCloud ограничил анонимный доступ. Войдите в SoundCloud в настройках источников"
         );
         assert_eq!(
             classify_error(Catalog::YouTube, "ERROR: HTTP Error 429: Too Many Requests"),
