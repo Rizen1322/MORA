@@ -290,6 +290,19 @@ enum NativePlayerTime {
     }
 }
 
+/// One coherent mini-player update even if position, duration and blend all change.
+struct NativeMiniProgressSample: Equatable {
+    var position = 0.0
+    var duration = 0.0
+    var blending = false
+
+    func updating(_ state: NativePlayerState) -> Self? {
+        guard state.blending != blending || abs(state.position - position) >= 0.25 ||
+                state.duration != duration || (state.position == 0) != (position == 0) else { return nil }
+        return Self(position: state.position, duration: state.duration, blending: state.blending)
+    }
+}
+
 /// Foundation-only sleep decisions; gain is separate from the user's saved volume.
 struct NativeSleepStep {
     let remaining: Int

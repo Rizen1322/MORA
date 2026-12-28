@@ -100,6 +100,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
             let selected = UIImage(systemName: symbol + ".fill", withConfiguration: config) ?? icon
             let item = UITabBarItem(title: nil, image: icon, selectedImage: selected)
             item.accessibilityLabel = tab.item.0
+            if tab == .home { item.accessibilityIdentifier = "mora.tab.home" }
             item.tag = index
             item.imageInsets = UIEdgeInsets(top: 5, left: 0, bottom: -5, right: 0)
             page.tabBarItem = item
@@ -135,7 +136,10 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         tabsOverlay.isHidden = true
         #if DEBUG
         #if targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--native-touch-check") { Task { await prepareTouchCheck() } }
+        if ProcessInfo.processInfo.arguments.contains("--native-touch-check") {
+            shell.setNetworkFixture(true)
+            Task { await prepareTouchCheck() }
+        }
         if ProcessInfo.processInfo.arguments.contains("--wave-network-check") { Task { await checkWaveNetwork() } }
         #endif
         // Start before bridge installation so a broken web bootstrap still produces a failing report.
@@ -318,7 +322,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
     }
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
         guard NativeTab.allCases.indices.contains(tabs.selectedIndex) else { return }
-        shell.select(NativeTab.allCases[tabs.selectedIndex])
+        shell.tapTab(NativeTab.allCases[tabs.selectedIndex])
     }
     override var childForStatusBarStyle: UIViewController? { bridge }
     override var childForStatusBarHidden: UIViewController? { bridge }
@@ -366,6 +370,10 @@ extension MoraRootViewController {
                 try await Task.sleep(for: .milliseconds(100))
             }
             guard shell.sharedLibrary, shell.ui.loaded else { throw NativeShellError.page }
+            if ProcessInfo.processInfo.arguments.contains("--home-without-track") {
+                (view.window as? MoraTouchWindow)?.startSampling()
+                return
+            }
             let folder = FileManager.default.temporaryDirectory
             let ids = ["tap-alpha", "tap-beta"]
             let downloads = NativeDownloadManager.shared
@@ -376,14 +384,25 @@ extension MoraRootViewController {
             }
             for (index, id) in ids.enumerated() {
                 let url = folder.appendingPathComponent(id + ".wav")
-                try await Task.detached { try NativeProbeWave.make(track: index).write(to: url) }.value
+                // Loop a short original PCM probe in the file, so slow
+                // simulator queries cannot advance the queue before a swipe.
+                try await Task.detached {
+                    let clip = NativeProbeWave.make(track: index, seconds: 6)
+                    var wave = Data(clip.prefix(44))
+                    for _ in 0..<60 { wave.append(clip.dropFirst(44)) }
+                    var riff = UInt32(wave.count - 8).littleEndian
+                    var pcm = UInt32(wave.count - 44).littleEndian
+                    withUnsafeBytes(of: &riff) { wave.replaceSubrange(4..<8, with: $0) }
+                    withUnsafeBytes(of: &pcm) { wave.replaceSubrange(40..<44, with: $0) }
+                    try wave.write(to: url)
+                }.value
                 downloads.removePlaybackFile(id)
-                downloads.installPlaybackFile(url, id: id, duration: 90)
+                downloads.installPlaybackFile(url, id: id, duration: 360)
                 let lines = (0..<90).map { number -> NativeLyricLine in
-                    let start = Double(number)
+                    let start = Double(number) * 4
                     return NativeLyricLine(time: start, text: "\(id) \(number)", words: [
                         NativeLyricWord(time: start, end: start + 0.5, text: id),
-                        NativeLyricWord(time: start + 0.5, end: start + 1, text: " \(number)")
+                        NativeLyricWord(time: start + 0.5, end: start + 4, text: " \(number)")
                     ])
                 }
                 NativeLyricsService.shared.installFixture(id, NativeLyricsResult(status: "synced", lines: lines, plain: "", source: "file"))
@@ -1111,9 +1130,17 @@ enum NativeShellError: LocalizedError {
 }
 
 final class NativePlaybackProgress: ObservableObject {
-    @Published var position: Double = 0
-    @Published var duration: Double = 0
-    @Published var blending: Bool = false
+    @Published private(set) var sample = NativeMiniProgressSample()
+    var position: Double { sample.position }
+    var duration: Double { sample.duration }
+    var blending: Bool { sample.blending }
+
+    func update(_ next: NativePlayerState) {
+        if let nextSample = sample.updating(next) { sample = nextSample }
+    }
+
+    func reset() { sample = NativeMiniProgressSample() }
+
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
 }
 
@@ -2510,6 +2537,23 @@ final class NativeShellStore: ObservableObject {
         pending = (self.path, Date())
         run("go", ["path": path])
     }
+    // A destination presented via a Boolean binding need not be in tabPaths.
+    var homeRootPresented = false
+    let homeScrollToTop = PassthroughSubject<Void, Never>()
+
+    @MainActor func tapTab(_ tab: NativeTab) {
+        guard homeRootPresented, NativeRoute.repeatsHome(tab, active: activeTab, path: path, homeStack: tabPaths[.home] ?? []) else {
+            select(tab)
+            return
+        }
+        // Deliver each tap directly to the current feed. Going through select(_:)
+        // would republish navigation and send another go("/") to the web bridge.
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("homeRetap")
+        #endif
+        homeScrollToTop.send()
+    }
+
     func select(_ tab: NativeTab) {
         UIAccessibility.post(notification: .screenChanged, argument: nil)
         catalogPreview = nil
@@ -2699,22 +2743,11 @@ final class NativeShellStore: ObservableObject {
     }
     func stopPolling() { timer?.invalidate(); timer = nil }
 
-    private func updatePlaybackProgress(_ next: NativePlayerState) {
-        let changed = next.blending != playbackProgress.blending
-            || abs(next.position - playbackProgress.position) >= 0.25
-            || next.duration != playbackProgress.duration
-            || (next.position == 0) != (playbackProgress.position == 0)
-        guard changed else { return }
-        playbackProgress.position = next.position
-        playbackProgress.duration = next.duration
-        playbackProgress.blending = next.blending
-    }
-
     private func refreshPlayer() {
         guard let host, host.active else {
             if player.active {
                 player = NativePlayerState(); artwork = nil; artworkKey = ""
-                playbackProgress.position = 0; playbackProgress.duration = 0; playbackProgress.blending = false
+                playbackProgress.reset()
                 updateNowPlayingBadge()
                 updateAmbientColor()
             }
@@ -2726,7 +2759,7 @@ final class NativeShellStore: ObservableObject {
             Task { @MainActor in NativeQueueController.shared.syncFromHost(value) }
             let next = NativePlayerState(value)
             let metaChanged = next.trackId != self.player.trackId || next.entryId != self.player.entryId || next.title != self.player.title || next.artist != self.player.artist || next.playing != self.player.playing || next.active != self.player.active
-            self.updatePlaybackProgress(next)
+            self.playbackProgress.update(next)
             if metaChanged {
                 self.player = next
                 self.updateNowPlayingBadge()
@@ -2776,7 +2809,7 @@ final class NativeShellStore: ObservableObject {
         }
         let metaChanged = next.trackId != player.trackId || next.playing != player.playing || next.title != player.title
             || next.artist != player.artist || next.active != player.active || next.entryId != player.entryId
-        updatePlaybackProgress(next)
+        playbackProgress.update(next)
         guard metaChanged else { return }
         player = next
         updateNowPlayingBadge()
@@ -2891,12 +2924,10 @@ enum NativeCovers {
         c.totalCostLimit = 32 * 1024 * 1024
         return c
     }()
-    private static let embeddedCache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.countLimit = 80
-        c.totalCostLimit = 24 * 1024 * 1024
-        return c
-    }()
+    @MainActor private static let embeddedCache = NativeEmbeddedArtworkCache<UIImage>(cost: bitmapCost) { b64 in
+        guard let cg = NativeArtworkImage.decode(b64) else { return nil }
+        return UIImage(cgImage: cg)
+    }
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -2924,9 +2955,9 @@ enum NativeCovers {
         return blurCache.object(forKey: url as NSString)
     }
 
-    static func cachedEmbedded(_ key: String?) -> UIImage? {
-        guard let key else { return nil }
-        return embeddedCache.object(forKey: key as NSString)
+    @MainActor static func cachedEmbedded(_ b64: String?) -> UIImage? {
+        guard let b64 else { return nil }
+        return embeddedCache.cached(b64)
     }
 
     private static func downsample(_ data: Data, maxPixelSize: CGFloat = 480) -> UIImage? {
@@ -2986,16 +3017,8 @@ enum NativeCovers {
         return Color(hue: Double(hue), saturation: Double(boostedSat), brightness: Double(boostedBright))
     }
 
-    @MainActor static func embeddedImage(id: String, b64: String) async -> UIImage? {
-        if let hit = embeddedCache.object(forKey: id as NSString) { return hit }
-        let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
-            guard let cg = NativeArtworkImage.decode(b64) else { return nil }
-            return UIImage(cgImage: cg)
-        }.value
-        if let decoded {
-            embeddedCache.setObject(decoded, forKey: id as NSString, cost: bitmapCost(decoded))
-        }
-        return decoded
+    @MainActor static func embeddedImage(_ b64: String) async -> UIImage? {
+        await embeddedCache.image(b64)
     }
 
     /// The page loads /api covers; the player sheet uses this without the shell's environment.
@@ -3075,18 +3098,18 @@ struct NativeCover: View {
     var monogram: String? = nil
     var aspectSquare: Bool = false
     var topAligned: Bool = false
-    @State private var loaded: (key: String, image: UIImage)?
+    // Keep the source and retry separate. Interpolating a base64 payload into
+    // a task identifier would copy the whole string on every body evaluation.
+    private enum Source: Equatable { case embedded(String), url(String) }
+    private struct Request: Equatable { let source: Source?; let retry: Int }
+    @State private var loaded: (key: Source, image: UIImage)?
     @State private var retryTick = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static func embeddedKey(_ b64: String) -> String {
-        "emb:\(b64.count):\(b64.hashValue)"
-    }
-
     var body: some View {
-        let embKey = embedded.map(Self.embeddedKey)
-        let cachedHit = image ?? embKey.flatMap { NativeCovers.cachedEmbedded($0) } ?? NativeCovers.cached(url)
-        let shown = cachedHit ?? (loaded?.key == (embKey ?? url) ? loaded?.image : nil)
+        let source = embedded.map(Source.embedded) ?? url.map(Source.url)
+        let cachedHit = image ?? NativeCovers.cachedEmbedded(embedded) ?? NativeCovers.cached(url)
+        let shown = cachedHit ?? (loaded?.key == source ? loaded?.image : nil)
         let artwork = ZStack {
             if let shown {
                 Image(uiImage: shown).resizable().scaledToFill()
@@ -3120,14 +3143,13 @@ struct NativeCover: View {
                 retryTick &+= 1
             }
         }
-        .task(id: "\(embKey ?? url ?? "")|\(retryTick)") {
+        .task(id: Request(source: source, retry: retryTick)) {
             guard image == nil else { return }
-            guard let key = embKey ?? url else { loaded = nil; return }
+            guard let key = source else { loaded = nil; return }
             let result: UIImage?
-            if let embedded, let embKey {
-                result = await NativeCovers.embeddedImage(id: embKey, b64: embedded)
-            } else {
-                result = await NativeCovers.image(key)
+            switch key {
+            case .embedded(let payload): result = await NativeCovers.embeddedImage(payload)
+            case .url(let path): result = await NativeCovers.image(path)
             }
             guard !Task.isCancelled else { return }
             loaded = result.map { (key, $0) }
@@ -3261,6 +3283,7 @@ struct NativeShellContent: View {
                                 }
                             }
                     }
+                    .environment(\.moraTrackIndicatorActive, active && !store.sheetOpen)
                     .opacity(active ? 1 : 0)
                     .offset(y: active || reduceMotion ? 0 : 6)
                     .animation(reduceMotion ? nil : (active ? .smooth(duration: 0.26).delay(0.085) : .easeOut(duration: 0.095)), value: active)
@@ -3350,14 +3373,15 @@ struct NativeShellBar: View {
 
     private func dockButton(_ tab: NativeTab, _ icon: String, _ label: String) -> some View {
         Button {
-            store.homeScrolled = false
-            store.select(tab)
+            if tab != .home { store.homeScrolled = false }
+            store.tapTab(tab)
         } label: {
             Image(systemName: icon).font(.title3).frame(width: 50, height: 50)
                 .background(Color.moraSurface, in: Circle()).moraGlass(Circle())
         }
         .buttonStyle(MoraPressStyle())
         .accessibilityLabel(label)
+        .accessibilityIdentifier("mora.dock." + tab.rawValue)
     }
 
     private func mini(_ title: String) -> some View {

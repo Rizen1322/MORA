@@ -1119,7 +1119,9 @@ final class NativeSleepTimer: ObservableObject {
     }
 
     private func checkTracks(_ host: NativeMixHost, count: Int, entry: String, expected: Mode) {
-        host.playerState { [weak self] result in
+        // The sleep decision uses the host's transitionStart and blend,
+        // never the display queue. This timer also runs with the screen off.
+        host.playerState(includeQueue: false) { [weak self] result in
             guard let self, self.mode == expected, case .success(let value) = result else { return }
             let step = NativeSleepStep.evaluate(remaining: count, entryId: entry, state: NativePlayerState(value))
             if step.finished { self.finish(host); return }

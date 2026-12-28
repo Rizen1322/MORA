@@ -4,15 +4,32 @@ final class PlayerTouches: XCTestCase {
     @MainActor func testPlayerTouches() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--native-touch-check"]
+        app.launchArguments = ["--native-touch-check", "--home-without-track"]
         app.launch()
         func item(_ id: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: "mora." + id).firstMatch
         }
-        func waitFor(_ element: XCUIElement, _ query: String, timeout: TimeInterval = 8) {
-            let condition = XCTNSPredicateExpectation(predicate: NSPredicate(format: query), object: element)
-            XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: timeout), .completed,
-                           "\(query) failed for \(element.debugDescription)")
+        // An AX snapshot on a cold Intel simulator can take longer than an
+        // entire predicate waiter timeout. Evaluate each completed read before
+        // testing the deadline, including the first and the last sample.
+        func requireState(_ reason: String, file: StaticString = #filePath, line: UInt = #line,
+                          _ ready: () -> Bool) {
+            let end = ProcessInfo.processInfo.systemUptime + 20
+            repeat {
+                if ready() { return }
+                Thread.sleep(forTimeInterval: 0.12)
+            } while ProcessInfo.processInfo.systemUptime < end
+            XCTAssertTrue(ready(), reason, file: file, line: line)
+        }
+        func checkLabel(_ element: XCUIElement, _ expected: String, file: StaticString = #filePath, line: UInt = #line) {
+            requireState("Expected label " + expected, file: file, line: line) {
+                element.exists && element.label == expected
+            }
+        }
+        func hittable(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            requireState("Expected a hittable element", file: file, line: line) {
+                element.exists && element.isHittable
+            }
         }
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
@@ -23,16 +40,35 @@ final class PlayerTouches: XCTestCase {
         let mini = item("mini.open"), toggle = item("mini.toggle")
         let play = item("full.play"), lyrics = item("full.lyrics")
         let scrub = item("full.scrub")
-        XCTAssertTrue(mini.waitForExistence(timeout: 65))
-        waitFor(toggle, "label == 'Пауза'")
-        waitFor(mini, "label CONTAINS 'tap-alpha'")
+        let home = app.tabBars.buttons.matching(NSPredicate(format: "identifier == 'mora.tab.home' OR label == 'Главная'")).firstMatch
+        let hero = item("home.hero"), dock = item("dock.home")
+        let card = app.buttons["Слушать Fixture 1"].firstMatch
+        XCTAssertTrue(hero.waitForExistence(timeout: 120))
+        hittable(home)
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        let idleTop = hero.frame.minY
+        for quick in [false, true] {
+            drag(point(0.48, 0.65), point(0.48, 0.23))
+            XCTAssertFalse(mini.exists)
+            XCTAssertFalse(dock.exists)
+            XCTAssertLessThan(hero.frame.minY, idleTop - 10)
+            if quick { home.doubleTap() } else { home.tap() }
+            requireState("Idle feed at top") { hero.exists && abs(hero.frame.minY - idleTop) <= 2 }
+            XCTAssertTrue(card.exists)
+        }
+        app.terminate()
+        app.launchArguments = ["--native-touch-check"]
+        app.launch()
+        XCTAssertTrue(mini.waitForExistence(timeout: 120))
+        checkLabel(toggle, "Пауза")
+        requireState("tap-alpha") { mini.exists && mini.label.contains("tap-alpha") }
         // The former 10 pt gutter is now split between the controls.
         // A tap 24 pt left of the play icon was outside its 44 pt frame.
         let pauseCenter = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         pauseCenter.withOffset(CGVector(dx: -24, dy: 0)).tap()
-        waitFor(toggle, "label == 'Играть'")
+        checkLabel(toggle, "Играть")
         toggle.tap()
-        waitFor(toggle, "label == 'Пауза'")
+        checkLabel(toggle, "Пауза")
 
         // No element query or deliberate delay between open and reverse.
         // The event log reports whether XCTest waited for quiescence.
@@ -40,69 +76,98 @@ final class PlayerTouches: XCTestCase {
         // The opposite side of the former gap must open, not pause.
         pauseCenter.withOffset(CGVector(dx: -30, dy: 0)).tap()
         drag(top, bottom)
-        waitFor(mini, "exists == true AND hittable == true")
+        hittable(mini)
         XCTAssertFalse(play.exists)
         // Repeat via the middle of the title like a quick close / re-open.
         mini.tap()
-        XCTAssertTrue(play.waitForExistence(timeout: 8))
+        XCTAssertTrue(play.waitForExistence(timeout: 20))
         drag(top, bottom)
-        waitFor(mini, "exists == true AND hittable == true")
+        hittable(mini)
         XCTAssertFalse(play.exists)
-        waitFor(toggle, "label == 'Пауза'")
+        checkLabel(toggle, "Пауза")
         mini.tap()
-        XCTAssertTrue(play.waitForExistence(timeout: 8))
-        waitFor(play, "label == 'Пауза'")
+        XCTAssertTrue(play.waitForExistence(timeout: 20))
+        checkLabel(play, "Пауза")
 
         // The control stays pressed briefly, then the finger leaves its bounds.
         // Neither playback nor the full-screen controller may change.
         let center = play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         drag(center, center.withOffset(CGVector(dx: -120, dy: 90)))
-        waitFor(play, "label == 'Пауза'")
+        checkLabel(play, "Пауза")
         play.tap()
-        waitFor(play, "label == 'Играть'")
+        checkLabel(play, "Играть")
         play.tap()
-        waitFor(play, "label == 'Пауза'")
+        checkLabel(play, "Пауза")
 
         // Require both panel transitions in the event log, even if their final states agree.
         lyrics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
-        waitFor(lyrics, "label == 'Текст песни'")
+        checkLabel(lyrics, "Текст песни")
         lyrics.tap()
-        waitFor(lyrics, "label == 'Скрыть текст'")
+        checkLabel(lyrics, "Скрыть текст")
         let selected = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'mora.lyrics.line.' AND selected == true")
         ).firstMatch
-        XCTAssertTrue(selected.waitForExistence(timeout: 8))
+        XCTAssertTrue(selected.waitForExistence(timeout: 20))
         XCTAssertTrue(selected.label.contains("tap-alpha"))
         let firstCue = selected.identifier
-        waitFor(selected, "identifier != '\(firstCue)'")
+        requireState("Advancing line") { selected.exists && selected.identifier != firstCue }
         drag(point(0.51, 0.46), point(0.51, 0.23))
-        XCTAssertTrue(app.buttons["К текущей строке"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["К текущей строке"].waitForExistence(timeout: 20))
         app.buttons["К текущей строке"].tap()
 
         drag(scrub.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.25)),
              scrub.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.25)))
-        waitFor(selected, "identifier MATCHES 'mora[.]lyrics[.]line[.][5-6][0-9]'")
-        waitFor(play, "label == 'Пауза'")
+        requireState("Selected line near 60%") {
+            guard selected.exists, let line = Int(selected.identifier.split(separator: ".").last ?? "") else { return false }
+            return (50...69).contains(line)
+        }
+        checkLabel(play, "Пауза")
         lyrics.tap()
-        XCTAssertTrue(item("full.close").waitForExistence(timeout: 5))
+        XCTAssertTrue(item("full.close").waitForExistence(timeout: 20))
         drag(point(0.76, 0.32), point(0.18, 0.32))
-        waitFor(play, "label == 'Пауза'")
+        checkLabel(play, "Пауза")
         lyrics.tap()
-        waitFor(selected, "label CONTAINS 'tap-beta'")
+        requireState("tap-beta") { selected.exists && selected.label.contains("tap-beta") }
         lyrics.tap()
         item("full.close").tap()
-        waitFor(mini, "label CONTAINS 'tap-beta'")
-        waitFor(toggle, "label == 'Пауза'")
+        requireState("tap-beta") { mini.exists && mini.label.contains("tap-beta") }
+        checkLabel(toggle, "Пауза")
 
         // Use a pushed NavigationStack destination as well as the modal zoom.
         app.tabBars.buttons["Медиатека"].firstMatch.tap()
         let liked = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Любимое'")).firstMatch
-        XCTAssertTrue(liked.waitForExistence(timeout: 8))
+        XCTAssertTrue(liked.waitForExistence(timeout: 20))
         liked.tap()
-        waitFor(liked, "exists == false")
+        requireState("Liked destination") { !liked.exists }
         drag(point(0.004, 0.44), point(0.92, 0.44))
-        waitFor(liked, "exists == true AND hittable == true")
-        waitFor(mini, "label CONTAINS 'tap-beta'")
-        waitFor(toggle, "label == 'Пауза'")
+        hittable(liked)
+        requireState("tap-beta") { mini.exists && mini.label.contains("tap-beta") }
+        checkLabel(toggle, "Пауза")
+
+        // Return from another tab normally, then reselect Home in both bar layouts.
+        home.tap()
+        XCTAssertTrue(hero.waitForExistence(timeout: 20))
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        let topY = hero.frame.minY
+        let cardX = card.frame.minX
+        for compact in [true, false, true, false] {
+            drag(point(0.48, 0.65), point(0.48, 0.23))
+            XCTAssertTrue(dock.waitForExistence(timeout: 20))
+            if compact {
+                dock.tap()
+            } else {
+                // Reverse just enough to restore the tab bar without reaching the top.
+                point(0.52, 0.41).press(forDuration: 0.07, thenDragTo: point(0.52, 0.48),
+                                        withVelocity: .slow, thenHoldForDuration: 0.32)
+                hittable(home)
+                XCTAssertLessThan(hero.frame.minY, topY - 10)
+                home.doubleTap()
+            }
+            hittable(home)
+            requireState("Playing feed at top") { hero.exists && abs(hero.frame.minY - topY) <= 2 }
+            XCTAssertEqual(card.frame.minX, cardX, accuracy: 2)
+            requireState("tap-beta") { mini.exists && mini.label.contains("tap-beta") }
+            checkLabel(toggle, "Пауза")
+        }
     }
 }

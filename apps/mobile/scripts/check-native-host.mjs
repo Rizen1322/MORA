@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ const run = (command, args, timeout = 180000) => {
   assert.equal(result.status, 0, `${command}: ${result.error?.message || result.stderr || result.stdout}`); return result.stdout.trim();
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let device;
+let device, touchBuild;
 const covers = new Set();
 const listeners = new Set();
 function reportPending() {
@@ -100,6 +100,16 @@ try {
     .flatMap(([, list]) => list).filter(d => d.name.includes('iPhone'));
   device = candidates.find(d => d.state === 'Booted') ?? candidates[0];
   assert.ok(device, 'An available iPhone simulator is required');
+  // Compile the standalone UI driver at low priority during simulator
+  // warm-up. No UI test runs or app installs until background playback ends.
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const build = spawn('nice', ['-n', '10', 'bash', 'apps/mobile/scripts/check-native-touches.sh', device.udid, '--compile'],
+      { cwd: root, stdio: 'inherit' });
+    touchBuild = new Promise(resolve => {
+      build.once('error', error => resolve(error.message));
+      build.once('close', code => resolve(code));
+    });
+  }
   if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
   run('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], 600000);
   run('xcrun', ['simctl', 'install', device.udid, app], 300000);
@@ -134,7 +144,8 @@ try {
 // native host through real gestures on its disposable simulator. Local host-only
 // checks must never install a second app on a developer's booted phone.
 if (process.env.GITHUB_ACTIONS === 'true') {
-  const touches = spawnSync('bash', ['apps/mobile/scripts/check-native-touches.sh', device.udid],
+  assert.equal(await touchBuild, 0, 'Native player UI build failed');
+  const touches = spawnSync('bash', ['apps/mobile/scripts/check-native-touches.sh', device.udid, '--run'],
     { cwd: root, stdio: 'inherit' });
   assert.equal(touches.status, 0, touches.error?.message ?? 'Native player XCUITest failed');
 }

@@ -59,6 +59,19 @@ precondition(NativeTab.allCases == [.home, .search, .library, .settings])
 precondition(NativeTab.allCases.allSatisfy { NativeRoute.tab(NativeRoute.root($0)) == $0 && NativeRoute.screen(NativeRoute.root($0)) != .web })
 print("Native shell: routes")
 
+for path in ["", "/"] {
+    precondition(NativeRoute.repeatsHome(.home, active: .home, path: path, homeStack: []))
+}
+for other in NativeTab.allCases where other != .home {
+    precondition(!NativeRoute.repeatsHome(.home, active: other, path: "/", homeStack: []))
+    precondition(!NativeRoute.repeatsHome(other, active: .home, path: "/", homeStack: []))
+}
+// During a pop either the stack or its route may update first.
+precondition(!NativeRoute.repeatsHome(.home, active: .home, path: "/liked", homeStack: []))
+precondition(!NativeRoute.repeatsHome(.home, active: .home, path: "/", homeStack: ["/liked"]))
+precondition(!NativeRoute.repeatsHome(.home, active: .home, path: "/liked", homeStack: ["/liked"]))
+print("Native shell: Home reselection, tab changes and nested routes")
+
 let described: [String: Any] = ["title": "Плейлист", "refresh": 0.4, "sections": [
     ["play": ["type": "playlist", "id": "p1", "label": "Плейлист"], "reorder": ["name": "reorderPlaylist", "args": ["id": "p1"]], "rows": [
         ["kind": "track", "id": "a", "remove": ["title": "Убрать", "symbol": "minus", "act": ["name": "removeFromPlaylist", "args": ["entry": 3]]]],

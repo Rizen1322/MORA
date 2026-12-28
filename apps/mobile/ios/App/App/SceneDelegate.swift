@@ -106,7 +106,7 @@ final class MoraTouchWindow: UIWindow {
         link = CADisplayLink(target: self, selector: #selector(sample))
         link?.add(to: .main, forMode: .common)
         Self.mark("ready")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak self] in
             self?.link?.invalidate()
             self?.link = nil
         }
@@ -143,7 +143,8 @@ final class MoraTouchWindow: UIWindow {
         window.rows.append("\(name) \(stamp) \(index) \(playing) \(position) \(count) \(p95) \(sorted.last ?? 0)")
         window.flush?.cancel()
         let rows = window.rows
-        let file = URL.documentsDirectory.appendingPathComponent("mora-touches.txt")
+        let idle = ProcessInfo.processInfo.arguments.contains("--home-without-track")
+        let file = URL.documentsDirectory.appendingPathComponent(idle ? "mora-touches-idle.txt" : "mora-touches.txt")
         let write = DispatchWorkItem { try? (rows.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8) }
         window.flush = write
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: write)

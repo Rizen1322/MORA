@@ -145,6 +145,57 @@ precondition(NativeSleepStep.evaluate(remaining: 1, entryId: "b", state: sleepSt
 precondition(NativeSleepStep.fade(seconds: .infinity) == 1 && NativeSleepStep.fade(seconds: -1) == 0)
 print("Native sleep: fade, pause, transition and track count")
 
+// playerState(includeQueue: false) still supplies all sleep-timer inputs.
+do {
+    var samples: [String: Any] = ["active": true, "playing": true, "entryId": "a", "duration": 100.0,
+                                  "position": 93.0, "transitionStart": 96.0]
+    for step in 0...4 {
+        if step == 1 { samples["playing"] = false }
+        if step == 2 { samples["playing"] = true; samples["blend"] = ["index": 1, "progress": 0.2] }
+        if step == 3 { samples["blend"] = NSNull(); samples["entryId"] = "b" }
+        if step == 4 { samples["active"] = false }
+        var withQueue = samples
+        withQueue["upcoming"] = prepared
+        withQueue["manifestItems"] = manifest
+        let full = NativePlayerState(withQueue), light = NativePlayerState(samples)
+        precondition(!full.upcoming.isEmpty && light.upcoming.isEmpty)
+        for count in [1, 2, 3] {
+            let a = NativeSleepStep.evaluate(remaining: count, entryId: "a", state: full)
+            let b = NativeSleepStep.evaluate(remaining: count, entryId: "a", state: light)
+            precondition(a.finished == b.finished && a.remaining == b.remaining &&
+                         a.entryId == b.entryId && a.gain == b.gain)
+        }
+    }
+}
+print("Native sleep: identical decisions without queue projection")
+
+do {
+    var progress = NativeMiniProgressSample()
+    var next = NativePlayerState()
+    next.duration = 100
+    progress = progress.updating(next)!
+    precondition(progress.duration == 100 && progress.position == 0)
+    precondition(progress.updating(next) == nil)
+    next.position = 0.125
+    progress = progress.updating(next)! // Leaving zero must publish immediately.
+    next.position = 0.25
+    precondition(progress.updating(next) == nil)
+    next.position = 0.375
+    progress = progress.updating(next)!
+    next.blending = true
+    progress = progress.updating(next)!
+    precondition(progress.blending && progress.position == 0.375)
+    next.blending = false
+    next.duration = 40
+    next.position = 0.05
+    progress = progress.updating(next)!
+    precondition(!progress.blending && progress.duration == 40 && progress.position == 0.05)
+    next.position = 0
+    precondition(progress.updating(next)?.position == 0)
+}
+print("Mini progress: one coherent sample, threshold, seek to zero, blend and duration")
+
+
 precondition(NativePlayerState.plannedStyle(["transition": ["method": "gapless"]]) == nil)
 precondition(NativePlayerState.plannedStyle(["transition": ["method": "fallback_crossfade"]]) == nil)
 precondition(NativePlayerState.plannedStyle([:]) == nil)

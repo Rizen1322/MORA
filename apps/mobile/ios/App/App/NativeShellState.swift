@@ -227,6 +227,11 @@ enum NativeTab: String, CaseIterable { case home, search, library, settings }
 
 /// The page's hash route decides what is on screen: ported routes are native, the rest stay web.
 enum NativeRoute {
+    /// A pushed page can still belong to Home. Only a repeat tap on its root scrolls.
+    static func repeatsHome(_ tab: NativeTab, active: NativeTab, path: String, homeStack: [String]) -> Bool {
+        tab == .home && active == .home && screen(path) == .home && homeStack.isEmpty
+    }
+
     static func screen(_ path: String) -> NativeScreen {
         switch path {
         case "", "/": return .home

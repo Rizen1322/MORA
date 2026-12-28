@@ -911,6 +911,13 @@ private struct MoraDiscovery: View {
 
     @MainActor private func reload(_ target: MoraFeedRequest) async {
         guard !Task.isCancelled, target == request else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--native-touch-check") {
+            MoraTouchWindow.mark("discoveryLoad")
+            apply((1...6).map { ["title": "Fixture \($0)", "artist": "Studio", "externalId": "local-\($0)"] }, for: target)
+            return
+        }
+        #endif
         let key = target.feed
         let filters = store.homeFilters
         var query = target.seed.isEmpty ? "new music" : target.seed
@@ -1177,6 +1184,7 @@ private struct MoraCatalogRail: View {
 }
 
 struct NativeHomeView: View {
+    private enum ScrollTarget: Hashable { case top }
     @State private var dockScroll = MoraDockScroll()
     @State private var topFade: CGFloat = 0
     @AppStorage("mora.discovery.source") private var savedCatalog = "duo"
@@ -1202,6 +1210,12 @@ struct NativeHomeView: View {
     }
 
     var body: some View {
+        ScrollViewReader { reader in
+            homeContent(reader)
+        }
+    }
+
+    private func homeContent(_ reader: ScrollViewProxy) -> some View {
         VStack(spacing: 0) {
             MoraMasthead()
                 .padding(.horizontal, 22)
@@ -1232,7 +1246,7 @@ struct NativeHomeView: View {
                 .background {
                     GeometryReader { proxy in
                         let y = proxy.frame(in: .scrollView(axis: .vertical)).minY
-                        Color.clear.preference(key: MoraHomeGlowKey.self, value: .init(scroll: max(0, -y)))
+                        Color.clear.preference(key: MoraHomeGlowKey.self, value: .init(scroll: min(420, max(0, -y))))
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -1240,10 +1254,21 @@ struct NativeHomeView: View {
                     let height = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
                     return max(0, min(-frame.minY, frame.height - height))
                 } action: { offset in
+                    #if DEBUG && targetEnvironment(simulator)
+                    if topFade > 0.5 && offset <= 0.5 { MoraTouchWindow.mark("homeTop") }
+                    #endif
                     topFade = min(offset, 32)
                     let wasCompact = dockScroll.compact
                     dockScroll.update(offset)
                     if wasCompact != dockScroll.compact { store.homeScrolled = dockScroll.compact }
+                }
+                // Align the padded feed below the fixed masthead, independent of
+                // the first enabled block, horizontal rails and device safe areas.
+                .id(ScrollTarget.top)
+            }
+            .onReceive(store.homeScrollToTop) { _ in
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.34)) {
+                    reader.scrollTo(ScrollTarget.top, anchor: .top)
                 }
             }
             .scrollClipDisabled()
@@ -1260,6 +1285,7 @@ struct NativeHomeView: View {
             }
         }
         .onDisappear {
+            store.homeRootPresented = false
             store.homeScrolled = false
             dockScroll = MoraDockScroll()
         }
@@ -1291,7 +1317,10 @@ struct NativeHomeView: View {
                 }.buttonStyle(MoraPressStyle()).padding(.horizontal, 18).padding(.bottom, 8)
             }
         }
-        .onAppear { refreshHeaderClock() }
+        .onAppear {
+            store.homeRootPresented = true
+            refreshHeaderClock()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refreshHeaderClock() }
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -1730,27 +1759,40 @@ private struct MoraTide: View {
         (-skyRows..<sceneRows).map { row in noise(column + row * 109) }
     }
 
+    // Fixed silhouettes and distances are identical for every frame. The
+    // three scenes share the same radial lookup, mirrored about their sun.
+    private static let terrain: [(Double, Double, Double)] = (0..<99).map { column in
+        let i = Double(column)
+        let edge = abs(i - 49) / 49
+        let ridge = 30 - 12 * edge * edge + 2 * sin(i * 0.14) + 1.2 * cos(i * 0.28) + Self.noise(column) * 1.6
+        let cliff = 34 - 11 * edge * edge * edge + 2 * sin(i * 0.19 + 2) + Self.noise(column)
+        let city = 31 - floor(Self.noise(column / 4) * 12) * (edge + 0.54)
+        return (ridge, cliff, city)
+    }
+    private static let distances: [Double] = (0..<99).flatMap { dx in
+        (-skyRows..<31).map { row in hypot(Double(dx), (Double(row) - 18) * 1.5) }
+    }
+
     private func render(_ context: CGContext, size: CGSize, time: Double) {
         let colors = palette
+        let rowShine = (31..<Self.sceneRows).map { 0.47 * sin(Double($0) * 4 + time * 1.8) }
         var letters = [[CGGlyph]](repeating: [], count: colors.count)
         var points = [[CGPoint]](repeating: [], count: colors.count)
         let center = feed == .yandex ? 50 : feed == .duo ? 59 : 39
         let radius: Double = feed == .yandex ? 18 : 14
         for column in 0..<99 {
             let i = Double(column), x = Double(column - center)
-            let edge = abs(i - 49) / 49
-            let ridge = 30 - 12 * edge * edge + 2 * sin(i * 0.14) + 1.2 * cos(i * 0.28) + Self.noise(column) * 1.6
-            let cliff = 34 - 11 * edge * edge * edge + 2 * sin(i * 0.19 + 2) + Self.noise(column)
-            let city = 31 - floor(Self.noise(column / 4) * 12) * (edge + 0.54)
+            let (ridge, cliff, city) = Self.terrain[column]
+            let columnOffset = abs(column - center) * (Self.skyRows + 31)
             for row in -Self.skyRows..<Self.sceneRows {
                 let j = Double(row), n = Self.cellNoise[column * (Self.skyRows + Self.sceneRows) + row + Self.skyRows]
                 var glyph = 0, color = 0
                 var drift = CGPoint.zero
                 if row < 31 {
-                    let y = j - 18, distance = hypot(x, (j - 18) * 1.5)
+                    let y = j - 18, distance = Self.distances[columnOffset + row + Self.skyRows]
                     // Let the sky rise beside the greeting, with a different falloff in each column.
-                    let height = j + 7 - 3 * cos(i * 0.05) + 1.6 * sin(i * 0.13)
-                    if height > 0 && n > 0.956 && distance > radius + 4 {
+                    let height = n > 0.956 ? j + 7 - 3 * cos(i * 0.05) + 1.6 * sin(i * 0.13) : 0
+                    if height > 0 && distance > radius + 4 {
                         let phase = n * 8241
                         let pulse = sin(time * 2.4 + phase)
                         glyph = n > 0.992 && pulse > 0.2 ? 4 : 1
@@ -1787,7 +1829,7 @@ private struct MoraTide: View {
                     let z = j - 31
                     let wave = sin(i * 0.23 + j * 7 + time * 0.85) + sin(i * 0.067 - j * 2 + time * 1.1)
                     let light = abs(x + 5 * wave) / (17 - z * 0.54)
-                    let shine = 1 - light + 0.32 * wave + 0.47 * sin(j * 4 + time * 1.8) + n * 0.36 - z * 0.028
+                    let shine = 1 - light + 0.32 * wave + rowShine[row - 31] + n * 0.36 - z * 0.028
                     color = min(6, max(0, Int(1.7 + shine * 3.65)))
                     glyph = shine > 0.9 ? 9 : shine > 0.4 ? 7 : shine > 0 ? 5 : wave + n > 1 ? 3 : n > 0.52 ? 1 : 0
                     if feed == .soundcloud && x > 4 { color = max(0, color - 2) }
@@ -1938,6 +1980,7 @@ private struct NativeWaveHero: View {
                         .font(.system(size: min(headingSize, heroWidth * 0.102), weight: .heavy))
                         .tracking(-1.4).lineLimit(1).minimumScaleFactor(0.7)
                         .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("mora.home.hero")
                     sourceMenu
                 }
                 Spacer(minLength: 0)
@@ -2161,14 +2204,27 @@ struct NativeTrackListView: View {
     }
 }
 
+// Shell tab stacks stay mounted behind other tabs and the full player.
+private struct MoraTrackIndicatorActive: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var moraTrackIndicatorActive: Bool {
+        get { self[MoraTrackIndicatorActive.self] }
+        set { self[MoraTrackIndicatorActive.self] = newValue }
+    }
+}
+
 struct NativePlayingIndicator: View {
     let playing: Bool
+    @Environment(\.moraTrackIndicatorActive) private var active
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if playing && !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: scenePhase != .active)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !active || scenePhase != .active)) { context in
                 bars(at: context.date.timeIntervalSinceReferenceDate)
             }
         } else {
