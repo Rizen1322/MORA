@@ -9,8 +9,9 @@ if xcrun simctl get_app_container "$device" ru.mora.player data >/dev/null 2>&1;
 fi
 work=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
-# Match the simulator app's standard Debug configuration so the cold-start
-# check can reuse Swift objects. Never override the device Release build.
+# Retain DEBUG probes but optimize the real audio path as on device.
+# At -Onone the simulator rendered only ~0.25 media seconds per second.
+# The independent startup check still builds the standard Debug app.
 echo "[touch] Starting Xcode simulator build $(date -u)"
 report() {
   local data
@@ -26,7 +27,7 @@ report() {
 trap report EXIT
 xcodebuild test -project apps/mobile/ios/App/App.xcodeproj -scheme TouchTests \
   -configuration Debug -destination "id=$device" -derivedDataPath "$work/mora-ui" \
-  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 \
+  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
   2>&1 | tee "$work/mora-touch-build.log" | awk '
     /^(SwiftEmitModule|SwiftDriver |Ld |CodeSign |Test session results)/ {
@@ -87,6 +88,11 @@ assert events.count("dismissed") == events.count("sheetCleared"), events
 assert "tideMoved" in events[events.index("sheetCleared"):], "No animated frame pair after closing"
 assert events.count("action") == 2, events  # the drag out must cancel
 assert events.count("lyrics") == 3 and events.count("cover") == 3, events
+assert events.count("coverNext") == 1, "Missing or duplicate cover swipe"
+swipe = events.index("coverNext")
+changed = events.index("transportEntryChanged", swipe)
+assert rows[swipe][2:4] == ["0", "1"] and rows[changed][3] == "1", "Unexpected playback during skip"
+print("Cover swipe action to player entry change ms", round(float(rows[changed][1])-float(rows[swipe][1]),1))
 assert any(r[0] == "dismissed" and r[2:4] == ["1", "1"] for r in rows)
 home = events.index("homeRetap")
 assert events[home:].count("homeTop") >= 5, events

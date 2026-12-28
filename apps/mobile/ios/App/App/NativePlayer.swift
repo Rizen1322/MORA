@@ -2232,6 +2232,9 @@ struct NativePlayerView: View {
         }
         .onChange(of: model.state.entryId) { _, _ in
             if swipeDirection != 0 {
+                #if DEBUG && targetEnvironment(simulator)
+                MoraTouchWindow.mark("transportEntryChanged")
+                #endif
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(450))
                     swipeDirection = 0
@@ -2852,6 +2855,9 @@ struct NativePlayerView: View {
                         },
                         onEnd: { action in
                             if action == .next {
+                                #if DEBUG && targetEnvironment(simulator)
+                                MoraTouchWindow.mark("coverNext")
+                                #endif
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 swipeDirection = 1
                                 nextTapCount &+= 1
