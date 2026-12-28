@@ -32,6 +32,29 @@ for direction: CGFloat in [-1, 1] {
 }
 print("Native player: early and settled dismissal, cancellation, directions, cover transport")
 
+// A 44pt hit region must remain protected even at the transparent edges of the symbol.
+do {
+    let seek = CGRect(x: 24, y: 480, width: 342, height: 40)
+    let buttons = [CGRect(x: 14, y: 72, width: 44, height: 44),
+                   CGRect(x: 173, y: 540, width: 44, height: 44)]
+    for point in [CGPoint(x: 15, y: 73), CGPoint(x: 175, y: 582), CGPoint(x: 340, y: 516)] {
+        precondition(NativePlayerDismissal.ownsControl(point, scrubber: seek, buttons: buttons))
+    }
+    let header = CGPoint(x: 180, y: 90)
+    precondition(!NativePlayerDismissal.ownsControl(header, scrubber: seek, buttons: buttons))
+    precondition(!NativePlayerDismissal.ownsControl(CGPoint(x: 15, y: 73), scrubber: .zero, buttons: []))
+    let cover = CGRect(x: 24, y: 126, width: 342, height: 342)
+    let middle = CGPoint(x: 195, y: 300)
+    let edge = CGPoint(x: 3, y: 300)
+    let horizontal = CGPoint(x: 600, y: 20)
+    precondition(!NativePlayerDismissal.coverOwnsPan(edge, velocity: horizontal, cover: cover))
+    precondition(!NativePlayerDismissal.coverOwnsPan(middle, velocity: horizontal, cover: .zero))
+    precondition(NativePlayerDismissal.coverOwnsPan(middle, velocity: horizontal, cover: cover))
+    precondition(NativePlayerDismissal.coverOwnsPan(middle, velocity: CGPoint(x: -600, y: 0), cover: cover))
+    precondition(!NativePlayerDismissal.coverOwnsPan(middle, velocity: CGPoint(x: 20, y: 600), cover: cover))
+}
+print("Native player: dismissal hit regions, leading edge, horizontal cover and vertical pan")
+
 precondition(NativePlayerTime.text(0) == "0:00")
 precondition(NativePlayerTime.text(65.9) == "1:05")
 precondition(NativePlayerTime.text(3725) == "1:02:05")

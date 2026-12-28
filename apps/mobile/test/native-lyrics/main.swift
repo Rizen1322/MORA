@@ -92,6 +92,52 @@ check(NativeLyricsParser.parseWhisperLyrics([
     "lines": [["start": 1.0, "end": 12.0, "text": "Bad"]],
 ], duration: 10) == nil, "out-of-duration word rejected")
 
+// Active and dim rows must keep the same whitespace and line wrapping.
+let spaced = NativeLyricLine(time: 0, text: "  AA   BB\nCC  ")
+check(spaced.displayWords(next: nil, duration: 6).map(\.text).joined() == spaced.text, "estimated words keep original whitespace")
+let recognized = NativeLyricLine(time: 0, text: "AA  BB!", words: [
+    NativeLyricWord(time: 0, end: 0.1, text: " AA"),
+    NativeLyricWord(time: 0.1, end: 0.4, text: "BB")])
+let aligned = recognized.displayWords(next: 1, duration: 10)
+check(aligned.map(\.text).joined() == recognized.text && aligned.map(\.time) == [0, 0.1], "stable text without retiming")
+
+// Synthetic media clock. Compare ideal deadlines, not measured screen frames.
+let eventLines = [NativeLyricLine(time: 0, text: "a b c d e f g h"), NativeLyricLine(time: 4, text: "")]
+let eventDisplay = await NativeLyricsDisplay.prepare(NativeLyricsResult(status: "synced", lines: eventLines, plain: "", source: nil),
+                                                     recording: "b", duration: 5)
+let base = NativePlaybackAnchor(position: 0, rate: 1, uptime: 0)
+var wake = 0.0
+var phases: [Double] = []
+while wake < 4 {
+    let sample = eventDisplay.frame(anchor: base, at: wake)
+    phases.append(sample.phase)
+    guard let next = sample.deadline, next > wake else { fail("clock must advance") }
+    wake = next
+}
+check(phases == (0..<8).map { Double($0) / 2 }, "all eight phases, shared end/start counted once")
+check(eventDisplay.frame(anchor: base, at: wake).deadline == nil, "no wake after final line")
+print("Synthetic 4s lyric schedule: 120 nominal 30Hz samples, \(phases.count) distinct scheduled states")
+
+let slow = NativePlaybackAnchor(position: 9.75, rate: 0.5, uptime: 100)
+let intro = display.frame(anchor: slow, at: 100)
+check(intro.index == -1 && intro.deadline == 100.5, "intro until the first line")
+let shifted = display.frame(anchor: slow, at: 100, offset: 0.25)
+check(shifted.index == 0 && abs((shifted.deadline ?? 0) - 101.8) < 0.0001, "offset and slow playback")
+let late = display.frame(anchor: slow, at: 105)
+check(late.index == 1 && late.phase == 12 && (late.deadline ?? 0) > 105, "late wake jumps to current word")
+let pending = display.frame(anchor: slow, at: 105, seek: 10.5)
+check(pending.index == 0 && pending.phase == 10 && pending.deadline == nil, "backward seek freezes at target")
+check(display.frame(anchor: paused, at: 200).deadline == nil && display.frame(anchor: stalled, at: 200).deadline == nil,
+      "pause and starvation don't schedule lyrics")
+check(eventDisplay.frame(anchor: base, at: 0).index == 0 && display.frame(anchor: base, at: 0).index == -1,
+      "a skip replaces the cue even with identical media anchors")
+check(NativeLyricFrame.animateScroll(from: 2, to: 3, seeking: false, reduceMotion: false), "ordinary advance scrolls")
+check(!NativeLyricFrame.animateScroll(from: 2, to: 3, seeking: true, reduceMotion: false) &&
+      !NativeLyricFrame.animateScroll(from: 2, to: 3, seeking: false, reduceMotion: true) &&
+      !NativeLyricFrame.animateScroll(from: 3, to: 1, seeking: false, reduceMotion: false) &&
+      !NativeLyricFrame.animateScroll(from: nil, to: 12, seeking: false, reduceMotion: false),
+      "seeks, reduced motion and follow restoration do not spring through unrelated lines")
+
 // MARK: service retries, search fallback & cache
 
 let row: [String: Any] = [

@@ -24,6 +24,17 @@ enum NativePlayerDismissal {
         velocity.y > abs(velocity.x) * (custom ? 1.25 : 1.2)
     }
 
+    /// SwiftUI buttons need not have a UIControl ancestor. Keep their entire tap targets
+    /// and the seek bar out of both the fallback pan and the system zoom interaction.
+    static func ownsControl(_ point: CGPoint, scrubber: CGRect, buttons: [CGRect]) -> Bool {
+        scrubber.contains(point) || buttons.contains { $0.contains(point) }
+    }
+
+    /// Only the artwork claims horizontal drags. Leave edge swipes outside it to UIKit.
+    static func coverOwnsPan(_ point: CGPoint, velocity: CGPoint, cover: CGRect) -> Bool {
+        cover.contains(point) && NativeCoverSwipe.isHorizontal(velocity)
+    }
+
     static func confirms(ended: Bool, distance: CGFloat, velocity: CGFloat, customHeight: CGFloat?) -> Bool {
         guard ended else { return false }
         if let height = customHeight { return distance > max(320, height) * 0.45 * 0.28 || velocity > 700 }
@@ -33,6 +44,10 @@ enum NativePlayerDismissal {
 
 enum NativeCoverSwipe {
     case next, previous
+
+    static func isHorizontal(_ velocity: CGPoint) -> Bool {
+        abs(velocity.x) > abs(velocity.y) * 1.15
+    }
 
     static func action(ended: Bool, distance: CGFloat, velocity: CGFloat) -> Self? {
         guard ended else { return nil }

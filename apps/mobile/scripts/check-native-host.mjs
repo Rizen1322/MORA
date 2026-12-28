@@ -129,3 +129,12 @@ try {
   assert.ok(resolve(dir).startsWith(resolve(tmpdir(), 'mora-native-host-')));
   await rm(dir, { recursive: true, force: true });
 }
+
+// In the iOS build job the full app has already been synced. Exercise the same
+// native host through real gestures on its disposable simulator. Local host-only
+// checks must never install a second app on a developer's booted phone.
+if (process.env.GITHUB_ACTIONS === 'true') {
+  const touches = spawnSync('bash', ['apps/mobile/scripts/check-native-touches.sh', device.udid],
+    { cwd: root, stdio: 'inherit' });
+  assert.equal(touches.status, 0, touches.error?.message ?? 'Native player XCUITest failed');
+}

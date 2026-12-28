@@ -50,6 +50,17 @@ profile[.player].setVisible(.artwork, true)
 profile[.player].setVisible(.seek, false)
 require(profile[.player].visible == [.transport, .track, .seek, .artwork], "Player reorder and optional visibility apply together")
 require(profile[.player].font == .serif && NativeAppearance(profile.wire) == profile, "Appearance survives the wire round trip")
+for layout in [originalAppearance[.player], profile[.player], legacyLayout] {
+    let cover = layout.portraitPlayerBlocks(lyrics: false, queue: false)
+    require(cover == layout.visible, "Cover respects the user's block order")
+    for controls in [layout.portraitPlayerBlocks(lyrics: true, queue: false),
+                     layout.portraitPlayerBlocks(lyrics: false, queue: true)] {
+        require(controls == [.seek, .transport], "Text and queue pin scrubber above transport")
+        for key in controls.map(\.rawValue) {
+            require(cover.filter { $0.rawValue == key }.count == 1, "A control has exactly one matching cover key")
+        }
+    }
+}
 profile[.player] = NativeScreenAppearance(.player)
 require(profile[.player] == originalAppearance[.player] && profile[.home].accent == .blue, "A screen reset preserves the other screen")
 

@@ -57,7 +57,22 @@ struct NativeLyricLine: Equatable {
     }
 
     func displayWords(next: Double?, duration: Double) -> [NativeLyricWord] {
-        if !words.isEmpty { return words }
+        // The active and inactive labels must wrap identically. Whisper may
+        // include an extra leading space, or LRC runs omit the separators.
+        if !words.isEmpty {
+            if words.map(\.text).joined() == text { return words }
+            var aligned: [NativeLyricWord] = []
+            var start = text.startIndex
+            for (index, word) in words.enumerated() {
+                let token = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !token.isEmpty, let match = text.range(of: token, range: start..<text.endIndex)
+                else { return [] } // Never replace a full line with partial recognition.
+                let end = index == words.count - 1 ? text.endIndex : match.upperBound
+                aligned.append(NativeLyricWord(time: word.time, end: word.end, text: String(text[start..<end])))
+                start = end
+            }
+            return aligned
+        }
         let tokens = text.split(whereSeparator: \.isWhitespace)
         let weights = tokens.map(\.count)
         let total = weights.reduce(0, +)
@@ -65,10 +80,13 @@ struct NativeLyricLine: Equatable {
         let span = min(boundary - time, max(0.65, Double(tokens.count) * 0.62))
         guard total > 0, span > 0 else { return [] }
         var cursor = time
+        var startIndex = text.startIndex
         return tokens.enumerated().map { index, token in
             let start = cursor
             cursor += span * Double(weights[index]) / Double(total)
-            return NativeLyricWord(time: start, end: cursor, text: (index > 0 ? " " : "") + String(token))
+            let endIndex = index == tokens.count - 1 ? text.endIndex : token.endIndex
+            defer { startIndex = endIndex }
+            return NativeLyricWord(time: start, end: cursor, text: String(text[startIndex..<endIndex]))
         }
     }
 }
@@ -83,13 +101,27 @@ struct NativeLyricTiming {
         boundaries = words.flatMap { [$0.time, $0.end] }.sorted()
     }
 
-    func phase(at time: Double) -> Double {
+    func phase(at time: Double) -> Double { sample(at: time).phase }
+
+    func sample(at time: Double) -> (phase: Double, next: Double?) {
         var lower = 0, upper = boundaries.count
         while lower < upper {
             let mid = lower + (upper - lower) / 2
             if boundaries[mid] <= time { lower = mid + 1 } else { upper = mid }
         }
-        return lower == 0 ? -.infinity : boundaries[lower - 1]
+        return (lower == 0 ? -.infinity : boundaries[lower - 1],
+                lower == boundaries.count ? nil : boundaries[lower])
+    }
+}
+
+struct NativeLyricFrame {
+    let index: Int
+    let phase: Double
+    let deadline: TimeInterval?
+
+    static func animateScroll(from previous: Int?, to next: Int, seeking: Bool, reduceMotion: Bool) -> Bool {
+        guard !reduceMotion, !seeking, let previous else { return false }
+        return next == previous + 1
     }
 }
 
@@ -105,6 +137,22 @@ struct NativeLyricsDisplay {
             NativeLyricTiming(lines[i], next: i + 1 < lines.count ? lines[i + 1].time : nil, duration: duration)
         }
         return Self(recording: recording, result: result, timings: timings)
+    }
+
+    /// Only a new line or a colour boundary changes the labels. Read the
+    /// host projection afresh after every wake, including late wakes and
+    /// corrections, rather than adding elapsed ticks or replaying old cues.
+    func frame(anchor: NativePlaybackAnchor, at uptime: TimeInterval,
+               offset: Double = 0, seek: Double? = nil) -> NativeLyricFrame {
+        let time = (seek ?? anchor.projected(at: uptime)) + offset
+        let index = result.activeIndex(at: time)
+        let word = index >= 0 ? timings[index].sample(at: time) : nil
+        let nextLine = index + 1 < result.lines.count ? result.lines[index + 1].time : Double.infinity
+        let boundary = min(nextLine, word?.next ?? .infinity)
+        let deadline = anchor.rate > 0 && seek == nil
+            ? max(uptime, anchor.uptime) + (boundary - time) / anchor.rate : Double.infinity
+        return NativeLyricFrame(index: index, phase: word?.phase ?? -.infinity,
+                                deadline: deadline.isFinite ? deadline : nil)
     }
 
     func canSeek(currentRecording: String, stationChangedTrack: Bool) -> Bool {

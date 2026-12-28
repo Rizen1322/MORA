@@ -6,6 +6,52 @@
 	objectVersion = 60;
 	objects = {
 
+		DEA100000000000000000001 /* TouchTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DEA100000000000000000002;
+			buildPhases = (DEA100000000000000000003, DEA100000000000000000004,);
+			buildRules = ();
+			dependencies = (DEA100000000000000000005,);
+			name = TouchTests;
+			productName = TouchTests;
+			productReference = DEA100000000000000000006;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		DEA100000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (DEA10000000000000000000A, DEA10000000000000000000B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		DEA100000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (DEA100000000000000000007,); runOnlyForDeploymentPostprocessing = 0; };
+		DEA100000000000000000004 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		DEA100000000000000000005 = {isa = PBXTargetDependency; target = 504EC3031FED79650016851F; targetProxy = DEA100000000000000000008; };
+		DEA100000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TouchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DEA100000000000000000007 = {isa = PBXBuildFile; fileRef = DEA100000000000000000009; };
+		DEA100000000000000000008 = {isa = PBXContainerItemProxy; containerPortal = 504EC2FC1FED79650016851F; proxyType = 1; remoteGlobalIDString = 504EC3031FED79650016851F; remoteInfo = App; };
+		DEA100000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchTests/PlayerTouches.swift; sourceTree = "<group>"; };
+		DEA10000000000000000000A = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				PRODUCT_BUNDLE_IDENTIFIER = ru.mora.player.touches;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = App;
+			};
+			name = Debug;
+		};
+		DEA10000000000000000000B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				PRODUCT_BUNDLE_IDENTIFIER = ru.mora.player.touches;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = App;
+			};
+			name = Release;
+		};
+
 /* Begin PBXBuildFile section */
 		FBF0C0DE2FF0000100000056 /* NativeImportFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF0C0DE2FF0000100000057 /* NativeImportFiles.swift */; };
 		FBF0C0DE2FF0000100000058 /* NativeImportState.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF0C0DE2FF0000100000059 /* NativeImportState.swift */; };
@@ -324,6 +370,7 @@
 		504EC2FB1FED79650016851F = {
 			isa = PBXGroup;
 			children = (
+				DEA100000000000000000009 /* PlayerTouches.swift */,
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
 				F8F0C0DE2FF0000100000018 /* MORAWidgets */,
@@ -334,6 +381,7 @@
 		504EC3051FED79650016851F /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				DEA100000000000000000006 /* TouchTests.xctest */,
 				504EC3041FED79650016851F /* App.app */,
 				F8F0C0DE2FF000010000000C /* MORAWidgets.appex */,
 			);
@@ -456,6 +504,7 @@
 				LastSwiftUpdateCheck = 0920;
 				LastUpgradeCheck = 0920;
 				TargetAttributes = {
+					DEA100000000000000000001 = { CreatedOnToolsVersion = 26.0; TestTargetID = 504EC3031FED79650016851F; };
 					504EC3031FED79650016851F = {
 						CreatedOnToolsVersion = 9.2;
 						LastSwiftMigration = 1100;
@@ -485,6 +534,7 @@
 			targets = (
 				504EC3031FED79650016851F /* App */,
 				F8F0C0DE2FF0000100000012 /* MORAWidgets */,
+				DEA100000000000000000001 /* TouchTests */,
 			);
 		};
 /* End PBXProject section */

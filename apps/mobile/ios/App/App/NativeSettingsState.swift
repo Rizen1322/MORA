@@ -89,6 +89,11 @@ struct NativeScreenAppearance: Equatable {
     }
 
     var visible: [NativeLayoutBlock] { order.filter { !hidden.contains($0) } }
+
+    /// Lyrics and queue pin the same two controls below their scrollable content.
+    func portraitPlayerBlocks(lyrics: Bool, queue: Bool) -> [NativeLayoutBlock] {
+        lyrics || queue ? [.seek, .transport] : visible
+    }
     var wire: [String: Any] {
         ["order": order.map(\.rawValue), "hidden": order.filter { hidden.contains($0) }.map(\.rawValue),
          "accent": accent.rawValue, "font": font.rawValue]

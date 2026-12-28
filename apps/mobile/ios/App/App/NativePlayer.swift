@@ -11,9 +11,14 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
     fileprivate var dismissGesture: NativePlayerDismissGesture?
     private(set) weak var rotationWindow: UIWindow?
     fileprivate var scrubberFrame = CGRect.zero
+    fileprivate var controlFrames: [CGRect] = []
+    fileprivate var coverFrame = CGRect.zero
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("opening")
+        #endif
         dismissGesture?.attach()
     }
 
@@ -35,6 +40,10 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("visible")
+        #endif
+        dismissGesture?.didAppear()
         rotationWindow = view.window
         rotationWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -62,6 +71,8 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
 private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDelegate {
     private weak var controller: NativePlayerHostingController?
     private let pan = UIPanGestureRecognizer()
+    private weak var currentTouch: UITouch?
+    private var touchOrigin = CGPoint.zero
     private(set) var phase = NativePlayerDismissal.opening
 
     init(controller: NativePlayerHostingController) {
@@ -70,6 +81,7 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         pan.addTarget(self, action: #selector(handlePan(_:)))
         pan.delegate = self
         pan.maximumNumberOfTouches = 1
+        pan.delaysTouchesEnded = false
     }
 
     func attach() {
@@ -81,7 +93,15 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         }
     }
 
-    func detach() { pan.view?.removeGestureRecognizer(pan) }
+    func detach() {
+        pan.view?.removeGestureRecognizer(pan)
+        currentTouch = nil
+    }
+
+    func didAppear() {
+        // A cancelled or reversed zoom can bring back this same controller.
+        if phase == .closing, canDismiss { phase = .visible }
+    }
 
     private var canDismiss: Bool {
         guard let controller, let parent = controller.presentingViewController else { return false }
@@ -93,15 +113,42 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         guard canDismiss, let controller, let hit = touch.view,
               phase == .opening || phase == .visible else { return false }
         // Only transition surfaces can be outside the hosting view during presentation.
-        guard hit.isDescendant(of: controller.view) || (phase == .opening && controller.isBeingPresented) else { return false }
-        guard !controller.scrubberFrame.contains(touch.location(in: controller.view)) else { return false }
+        guard hit.isDescendant(of: controller.view) else {
+            return phase == .opening && controller.isBeingPresented
+        }
+        currentTouch = touch
+        touchOrigin = touch.location(in: controller.view)
+        return allowsDismiss(at: touchOrigin, hit: hit, controller: controller)
+    }
+
+    private func allowsDismiss(at point: CGPoint, hit: UIView?, controller: NativePlayerHostingController) -> Bool {
+        guard !NativePlayerDismissal.ownsControl(point, scrubber: controller.scrubberFrame, buttons: controller.controlFrames) else { return false }
         var cursor: UIView? = hit
         while let current = cursor, current !== controller.view {
-            if current is UISlider { return false }
+            if current is UIControl { return false }
             if let scroll = current as? UIScrollView, scroll.contentOffset.y > -scroll.adjustedContentInset.top + 2 { return false }
             cursor = current.superview
         }
         return true
+    }
+
+    func allowsZoom(at location: CGPoint, velocity: CGVector) -> Bool {
+        guard let controller, controller.presentedViewController == nil else { return false }
+        // By recognition time a finger may already have left the button, or moved
+        // from the leading screen edge onto the artwork. Arbitrate at touch-down.
+        let active = currentTouch.map { $0.phase == .began || $0.phase == .moved || $0.phase == .stationary } ?? false
+        let origin = active ? touchOrigin : location
+        let hit = active ? currentTouch?.view : controller.view.hitTest(origin, with: nil)
+        guard allowsDismiss(at: origin, hit: hit, controller: controller) else { return false }
+        return !NativePlayerDismissal.coverOwnsPan(origin, velocity: CGPoint(x: velocity.dx, y: velocity.dy), cover: controller.coverFrame)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+        // Let UIKit drive its interactive zoom/edge-back when available. Our pan
+        // covers transition surfaces and OS versions without that interaction.
+        guard let controller, controller.transitionController == nil, other is UIPanGestureRecognizer,
+              let surface = other.view else { return false }
+        return controller.view.isDescendant(of: surface)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -238,6 +285,7 @@ private final class NativePlayerTransitionController: NSObject, UIViewController
             container.addSubview(toView)
             let snapshot = sourceView?.snapshotView(afterScreenUpdates: false)
             if !reduce, let snapshot {
+                snapshot.isUserInteractionEnabled = false
                 snapshot.frame = toView.bounds
                 snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 toView.addSubview(snapshot)
@@ -252,6 +300,7 @@ private final class NativePlayerTransitionController: NSObject, UIViewController
                 snapshot?.alpha = 0
                 if !reduce { fromVC.view.transform = CGAffineTransform(scaleX: 0.95, y: 0.95) }
             }
+            animator.isUserInteractionEnabled = true
             animator.addCompletion { _ in
                 dim.removeFromSuperview()
                 snapshot?.removeFromSuperview()
@@ -308,11 +357,14 @@ enum NativePlayerSheet {
         model.onFinish = finished
         controller.overrideUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
         controller.view.backgroundColor = UIColor(Color.moraBackground)
-        if #available(iOS 18.0, *), let resolvedSource {
+        if #available(iOS 18.0, *), resolvedSource != nil {
             let options = UIViewController.Transition.ZoomOptions()
             options.dimmingColor = UIColor.black.withAlphaComponent(0.45)
-            controller.preferredTransition = .zoom(options: options) { [weak parent, weak resolvedSource] _ in
-                resolvedSource ?? (parent as? MoraRootViewController)?.miniPlayerSourceView
+            options.interactiveDismissShouldBegin = { [weak controller] context in
+                controller?.dismissGesture?.allowsZoom(at: context.location, velocity: context.velocity) ?? true
+            }
+            controller.preferredTransition = .zoom(options: options) { [weak parent, weak sourceView] _ in
+                sourceView ?? (parent as? MoraRootViewController)?.miniPlayerSourceView
             }
         } else if let resolvedSource {
             let delegate = NativePlayerTransitionController(sourceView: resolvedSource)
@@ -1402,6 +1454,52 @@ private enum NativeCoverPalette {
     }
 }
 
+// SwiftUI buttons generally have no UIControl ancestor. Give the dismiss pan the
+// actual control bounds, rebuilding the list with the layout (including rotation).
+private struct PlayerHitRegions: PreferenceKey {
+    struct Value: Equatable {
+        var controls: [CGRect] = []
+        var cover: CGRect = .zero
+    }
+    static let defaultValue = Value()
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.controls += next.controls
+        if !next.cover.isEmpty { value.cover = next.cover }
+    }
+}
+
+private extension View {
+    func playerControlFrame(cover: Bool = false) -> some View {
+        background {
+            GeometryReader { geometry in
+                let frame = geometry.frame(in: .global)
+                Color.clear.preference(key: PlayerHitRegions.self,
+                                       value: cover ? .init(cover: frame) : .init(controls: [frame]))
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct PlayerPressStyle: ButtonStyle {
+    var scale: CGFloat = 0.96
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        // Scale the visual feedback, never the hit region. Button still owns
+        // cancellation on drag-out and dispatches the action on release.
+        MoraPressStyle.feedback(configuration, scale: scale, reduceMotion: reduceMotion)
+            .contentShape(Rectangle())
+            .playerControlFrame()
+            #if DEBUG && targetEnvironment(simulator)
+            .onChange(of: configuration.isPressed) { _, value in
+                MoraTouchWindow.mark(value ? "down" : "up")
+            }
+            #endif
+    }
+}
+
 private struct IconButton: View {
     let symbol: String
     let label: String
@@ -1720,7 +1818,7 @@ private struct HorizontalCoverSwipe: UIViewRepresentable {
             guard parent.enabled else { return false }
             if let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 let v = pan.velocity(in: pan.view)
-                return abs(v.x) > abs(v.y) * 1.15
+                return NativeCoverSwipe.isHorizontal(v)
             }
             return true
         }
@@ -1807,6 +1905,14 @@ struct NativePlayerView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape) { model.close("close") }
+        .overlayPreferenceValue(PlayerHitRegions.self) { regions in
+            Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                .onChange(of: regions, initial: true) { _, current in
+                    guard let player = model.controller as? NativePlayerHostingController else { return }
+                    player.controlFrames = current.controls
+                    player.coverFrame = current.cover
+                }
+        }
         .padding(.horizontal, isLandscape ? 18 : 24)
         .padding(.top, 8)
         .padding(.bottom, 8)
@@ -1876,6 +1982,9 @@ struct NativePlayerView: View {
             #endif
         }
         #if DEBUG
+        #if targetEnvironment(simulator)
+        .onChange(of: panel) { _, value in MoraTouchWindow.mark(value == .lyrics ? "lyrics" : "cover") }
+        #endif
         .onChange(of: model.visualShowLyrics) { _, value in
             panel = value ? .lyrics : .cover
         }
@@ -1903,7 +2012,8 @@ struct NativePlayerView: View {
             if !showLyrics {
                 HStack(spacing: 8) {
                     IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
-                        .buttonStyle(MoraPressStyle(scale: 0.88))
+                        .buttonStyle(PlayerPressStyle(scale: 0.88))
+                        .accessibilityIdentifier("mora.full.close")
                         .frame(width: 44 * 2 + 8, alignment: .leading) // Match both trailing controls and their gap.
                     queueHeading
                         #if DEBUG && targetEnvironment(simulator)
@@ -1914,13 +2024,14 @@ struct NativePlayerView: View {
                         showDevices = true
                     }
                     .foregroundStyle(station.device == nil ? primaryInk : accent)
+                    .playerControlFrame()
                     .accessibilityIdentifier("player.devices")
                     Menu {
                         trackMenuItems(s)
                     } label: {
                         Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
                     }
-                    .buttonStyle(MoraPressStyle(scale: 0.88))
+                    .buttonStyle(PlayerPressStyle(scale: 0.88))
                     .accessibilityLabel("Действия с треком")
                 }
                 .padding(.horizontal, -10)
@@ -1945,18 +2056,15 @@ struct NativePlayerView: View {
                 }
                 NativeQueueContent(model: model).frame(maxHeight: .infinity)
                     .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 16)))
-            } else {
-                if appearance.hidden.contains(.artwork) { Spacer(minLength: 12) }
-                ForEach(appearance.visible, id: \.rawValue) { block in
-                    portraitBlock(block, state: s)
-                }
-                Spacer(minLength: 6)
+            } else if appearance.hidden.contains(.artwork) {
+                Spacer(minLength: 12)
             }
-            if showLyrics || queueOpen {
-                scrubber(s).padding(.top, showLyrics ? 8 : 16)
-                transport(playing: s.playing, compact: false).padding(.vertical, showLyrics ? 6 : 10)
-                if !showLyrics { Spacer(minLength: 6) }
+            // One identity per control across cover, queue and lyrics. Replacing
+            // a pressed button or an active scrubber cancels its current touch.
+            ForEach(appearance.portraitPlayerBlocks(lyrics: showLyrics, queue: queueOpen), id: \.rawValue) { block in
+                portraitBlock(block, state: s)
             }
+            if !showLyrics { Spacer(minLength: 6) }
             bottomActionsBar
                 .padding(.top, 8)
         }
@@ -1971,9 +2079,9 @@ struct NativePlayerView: View {
         case .track:
             metadata.matchedGeometryEffect(id: "metadata", in: playerLayout)
         case .seek:
-            scrubber(state).padding(.top, 16)
+            scrubber(state).padding(.top, showLyrics ? 8 : 16)
         case .transport:
-            transport(playing: state.playing).padding(.vertical, 10)
+            transport(playing: state.playing).padding(.vertical, showLyrics ? 6 : 10)
         default:
             EmptyView()
         }
@@ -1982,6 +2090,7 @@ struct NativePlayerView: View {
     private func scrubber(_ state: NativePlayerState) -> some View {
         NativeScrubber(state: state, clock: model.clock, pending: model.scrub, peaks: model.peaks,
                        primaryInk: primaryInk, accent: accent) { model.seek(to: $0) }
+            .accessibilityIdentifier("mora.full.scrub")
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                 (model.controller as? NativePlayerHostingController)?.scrubberFrame = frame
             }
@@ -1993,7 +2102,7 @@ struct NativePlayerView: View {
                 .foregroundStyle(primaryInk.opacity(0.75))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            NativeLyricsView(model: model, clockState: model.clock, externalRefresh: lyricsRefreshToken,
+            NativeLyricsView(model: model, externalRefresh: lyricsRefreshToken,
                              party: party, partyFont: party == nil ? .system : partyLyricsFont)
         }
     }
@@ -2039,7 +2148,7 @@ struct NativePlayerView: View {
                         .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
                         .disabled(s.trackId.isEmpty || station.changedTrack)
                 }
-                .buttonStyle(MoraPressStyle(scale: 0.92))
+                .buttonStyle(PlayerPressStyle(scale: 0.92))
             }
             Spacer(minLength: 4)
             VStack(spacing: 2) {
@@ -2105,7 +2214,7 @@ struct NativePlayerView: View {
             .accessibilityLabel("Действия с треком")
         }
         .frame(height: 44)
-        .buttonStyle(MoraPressStyle(scale: 0.92))
+        .buttonStyle(PlayerPressStyle(scale: 0.92))
     }
 
     private var queueHeading: some View {
@@ -2122,7 +2231,7 @@ struct NativePlayerView: View {
             .font(.subheadline.weight(.semibold)).foregroundStyle(primaryInk.opacity(0.87))
             .frame(minHeight: 44)
         }
-        .buttonStyle(MoraPressStyle())
+        .buttonStyle(PlayerPressStyle())
         .accessibilityHint(queueOpen ? "Вернуться к обложке" : "Открыть очередь")
     }
 
@@ -2139,14 +2248,15 @@ struct NativePlayerView: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .foregroundStyle(showLyrics ? primaryInk : primaryInk.opacity(0.72))
             }
-            .buttonStyle(MoraPressStyle(scale: 0.9))
+            .buttonStyle(PlayerPressStyle(scale: 0.9))
+            .accessibilityIdentifier("mora.full.lyrics")
             .accessibilityLabel(showLyrics ? "Скрыть текст" : "Текст песни")
             .accessibilityAddTraits(showLyrics ? .isSelected : [])
             Spacer()
             if queueOpen {
                 sleepMenu
                 Spacer()
-                RoutePicker().frame(width: 44, height: 44)
+                RoutePicker().frame(width: 44, height: 44).playerControlFrame()
             } else {
                 Button { model.trackWave() } label: {
                     HStack(spacing: 8) {
@@ -2156,7 +2266,7 @@ struct NativePlayerView: View {
                     .padding(.horizontal, 16).frame(minHeight: 44)
                     .background(primaryInk.opacity(0.11), in: Capsule())
                 }
-                .buttonStyle(MoraPressStyle(scale: 0.94))
+                .buttonStyle(PlayerPressStyle(scale: 0.94))
                 .disabled(model.state.trackId.isEmpty)
                 .accessibilityIdentifier("player.trackWave")
             }
@@ -2164,7 +2274,7 @@ struct NativePlayerView: View {
             IconButton(symbol: "music.note.list", label: queueOpen ? "Показать обложку" : "Очередь") {
                 panel = (panel == .queue) ? .cover : .queue
             }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .buttonStyle(PlayerPressStyle(scale: 0.88))
             .foregroundStyle(queueOpen ? accent : primaryInk.opacity(0.7))
             .background(Circle().fill(accent.opacity(queueOpen ? 0.2 : 0)).frame(width: 42, height: 42))
         }
@@ -2191,7 +2301,7 @@ struct NativePlayerView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(primaryInk.opacity(0.16), lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
             }
-            .buttonStyle(MoraPressStyle(scale: 0.94))
+            .buttonStyle(PlayerPressStyle(scale: 0.94))
             .matchedGeometryEffect(id: "cover", in: playerLayout)
             .accessibilityLabel("Показать обложку")
             VStack(alignment: .leading, spacing: 2) {
@@ -2215,7 +2325,7 @@ struct NativePlayerView: View {
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .buttonStyle(PlayerPressStyle(scale: 0.88))
             .accessibilityLabel(model.reaction > 0 ? "Убрать лайк" : "Нравится")
             Menu {
                 trackMenuItems(s)
@@ -2251,6 +2361,7 @@ struct NativePlayerView: View {
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .foregroundStyle(sleep.mode == nil ? primaryInk.opacity(0.7) : accent)
+        .playerControlFrame()
         .accessibilityLabel("Таймер сна")
         .accessibilityValue(sleep.label ?? "Выключен")
     }
@@ -2266,13 +2377,14 @@ struct NativePlayerView: View {
                     .accessibilityHint("Открыть альбом").accessibilityIdentifier("player.album")
                 artistLine
             }.frame(maxWidth: .infinity, alignment: .leading)
+                .playerControlFrame()
             IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: model.reaction < 0 ? "Убрать дизлайк" : "Не нравится") { model.react(-1) }
-                .buttonStyle(MoraPressStyle(scale: 0.88))
+                .buttonStyle(PlayerPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: !reduceMotion && model.reaction < 0)
                 .foregroundStyle(model.reaction < 0 ? Color.moraGold : primaryInk.opacity(0.7))
                 .accessibilityValue(model.reaction < 0 ? "Включено" : "Выключено")
             IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
-                .buttonStyle(MoraPressStyle(scale: 0.88))
+                .buttonStyle(PlayerPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
                 .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
                 .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
@@ -2482,6 +2594,7 @@ struct NativePlayerView: View {
                     }
                 }
             }
+            .playerControlFrame(cover: true)
             .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.72), value: playing)
             .layoutPriority(-1)
     }
@@ -2492,7 +2605,7 @@ struct NativePlayerView: View {
                 .foregroundStyle(selected ? accent : primaryInk.opacity(0.58))
                 .frame(width: 44, height: 44)
         }
-        .buttonStyle(MoraPressStyle(scale: 0.88))
+        .buttonStyle(PlayerPressStyle(scale: 0.88))
         .disabled(model.changingMode)
         .accessibilityLabel(label)
         .accessibilityValue(selected ? "Включено" : "Выключено")
@@ -2519,16 +2632,22 @@ struct NativePlayerView: View {
                     .font(.system(size: sideSize))
                     .frame(width: sideFrame, height: sideFrame)
             }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .buttonStyle(PlayerPressStyle(scale: 0.88))
             .accessibilityLabel("Предыдущий")
             Spacer(minLength: 0)
-            Button { model.transport(playing ? "pause" : "play") } label: {
+            Button {
+                #if DEBUG && targetEnvironment(simulator)
+                MoraTouchWindow.mark("action")
+                #endif
+                model.transport(model.state.playing ? "pause" : "play")
+            } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.system(size: playSize, weight: .semibold))
                     .frame(width: playFrame, height: playFrame)
             }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .buttonStyle(PlayerPressStyle(scale: 0.88))
             .foregroundStyle(Color.black)
             .background(.white, in: RoundedRectangle(cornerRadius: playFrame * 0.34, style: .continuous))
+            .accessibilityIdentifier("mora.full.play")
             .accessibilityLabel(playing ? "Пауза" : "Играть")
             Spacer(minLength: 0)
             Button {
@@ -2541,7 +2660,7 @@ struct NativePlayerView: View {
                     .font(.system(size: sideSize))
                     .frame(width: sideFrame, height: sideFrame)
             }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .buttonStyle(PlayerPressStyle(scale: 0.88))
             .accessibilityLabel("Следующий")
             Spacer(minLength: 0)
             modeButton("repeat", icon: model.modes.repeatMode == "one" ? "repeat.1" : "repeat",
@@ -2574,12 +2693,45 @@ private struct NativeBlendDarkLayer<Content: View>: View {
     }
 }
 
+/// Keep the host observation and wake-ups inside the synced region. The
+/// attribution, toolbar and unsynced lyrics do not depend on the clock.
+private struct NativeLyricTimeline<Content: View>: View {
+    let display: NativeLyricsDisplay
+    @ObservedObject var clock: NativePlayerClock
+    let offset: Double
+    let seek: Double?
+    @ViewBuilder let content: (NativeLyricFrame) -> Content
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var lastWake: TimeInterval = 0
+
+    var body: some View {
+        let now = max(lastWake, ProcessInfo.processInfo.systemUptime)
+        let frame = display.frame(anchor: clock.anchor, at: now, offset: offset, seek: seek)
+        // Bound pathological timestamps and sub-millisecond rounding. A
+        // replaced deadline cancels the old task; it never stores a cue.
+        let wake = scenePhase == .active ? frame.deadline.map { min(now + 86400, max(now + 0.001, $0)) } : nil
+        content(frame)
+            .task(id: wake) { @MainActor in
+                guard let wake else { return }
+                let delay = max(0, wake - ProcessInfo.processInfo.systemUptime)
+                do { try await Task.sleep(for: .seconds(delay), tolerance: .milliseconds(1)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                lastWake = ProcessInfo.processInfo.systemUptime
+            }
+    }
+}
+
 /// Between word boundaries the text and all its colour runs are unchanged.
 private struct NativeKaraokeText: View, Equatable {
+    let text: String
     let words: [NativeLyricWord]
-    let phase: Double
+    let phase: Double?
     var body: some View {
         let ink = Color.moraTextPrimary
+        guard let phase, !words.isEmpty else {
+            return Text(text).foregroundColor(self.phase == nil ? ink.opacity(0.95) : ink)
+        }
         return words.reduce(Text("")) { line, word in
             let color: Color = phase >= word.end ? ink : (phase >= word.time ? .moraMint : ink.opacity(0.38))
             return line + Text(word.text).foregroundColor(color)
@@ -2589,11 +2741,9 @@ private struct NativeKaraokeText: View, Equatable {
 
 private struct NativeLyricsView: View {
     @ObservedObject var model: NativePlayerModel
-    @ObservedObject var clockState: NativePlayerClock
     var externalRefresh: Int = 0
     var party: NativePartyLayout? = nil
     var partyFont: NativeLayoutFont = .system
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .title) private var lyricFontSize: CGFloat = 29
@@ -2611,9 +2761,6 @@ private struct NativeLyricsView: View {
     private var anchor: UnitPoint { UnitPoint(x: 0.5, y: party == nil ? 0.30 : 0.38) }
 
     private var activeOffset: Double { offsetMs / 1000.0 }
-    private func clock() -> Double {
-        (model.scrub ?? clockState.anchor.projected()) + activeOffset
-    }
 
     var body: some View {
         let id = model.state.trackId
@@ -2639,18 +2786,18 @@ private struct NativeLyricsView: View {
                         .padding(.top, 56)
                     } else if let lyrics, let display {
                         if !lines.isEmpty {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: clockState.anchor.rate == 0 || scenePhase != .active || model.scrub != nil)) { _ in
-                                let now = clock()
-                                let active = lyrics.activeIndex(at: now)
+                            NativeLyricTimeline(display: display, clock: model.clock, offset: activeOffset, seek: model.scrub) { frame in
+                                let active = frame.index
                                 LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
-                                        lyricRow(display, index: index, active: active, now: now)
+                                        lyricRow(display, index: index, active: active, phase: frame.phase)
                                     }
                                 }
-                                .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: active)
-                                .onChange(of: follow ? active : nil, initial: true) { _, index in
+                                .onChange(of: follow ? active : nil, initial: true) { previous, index in
                                     guard let index else { return }
-                                    withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.9)) {
+                                    let animate = NativeLyricFrame.animateScroll(from: previous, to: index,
+                                        seeking: model.scrub != nil, reduceMotion: reduceMotion)
+                                    withAnimation(animate ? .spring(response: 0.55, dampingFraction: 0.9) : nil) {
                                         proxy.scrollTo(max(0, index), anchor: index < 0 ? .top : anchor)
                                     }
                                 }
@@ -2828,7 +2975,7 @@ private struct NativeLyricsView: View {
 
     private var ink: Color { Color.moraTextPrimary }
 
-    private func lyricRow(_ display: NativeLyricsDisplay, index: Int, active: Int, now: Double) -> some View {
+    private func lyricRow(_ display: NativeLyricsDisplay, index: Int, active: Int, phase: Double) -> some View {
         let line = display.result.lines[index]
         let timing = display.timings[index]
         let isActive = index == active
@@ -2858,14 +3005,11 @@ private struct NativeLyricsView: View {
             follow = true
             model.seek(to: max(0, line.time - activeOffset))
         } label: {
-            Group {
-                if isActive && !timing.words.isEmpty {
-                    NativeKaraokeText(words: timing.words, phase: timing.phase(at: now)).equatable()
-                } else {
-                    Text(line.text.isEmpty ? "♪" : line.text)
-                        .foregroundStyle(isActive ? ink : ink.opacity(0.95))
-                }
-            }
+            NativeKaraokeText(text: line.text.isEmpty ? "♪" : line.text,
+                              words: timing.words, phase: isActive ? phase : nil)
+            .equatable()
+            .contentTransition(.interpolate)
+            .animation(reduceMotion || model.scrub != nil ? nil : .easeOut(duration: 0.08), value: isActive ? phase : nil)
             .font(.system(size: fontSize, weight: .bold, design: partyFont.design))
             .lineSpacing(3)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2873,8 +3017,10 @@ private struct NativeLyricsView: View {
             .shadow(color: isActive ? Color.moraMint.opacity(0.32) : .clear, radius: isActive ? 14 : 0, y: 2)
             .opacity(opacityValue)
             .scaleEffect(scaleValue, anchor: .leading)
+            .animation(reduceMotion || model.scrub != nil ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: distance)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("mora.lyrics.line.\(index)")
         .accessibilityLabel(line.text.isEmpty ? "Музыка" : line.text)
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityHint("Перейти к этой строке")

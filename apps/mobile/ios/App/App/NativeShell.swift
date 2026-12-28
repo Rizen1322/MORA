@@ -62,6 +62,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
     private var observer: AnyCancellable?
     private var themeObserver: NSObjectProtocol?
     private var barTargetHidden = true
+    private var layoutPending = false
     private var expandedBottom: NSLayoutConstraint!
     private var compactBottom: NSLayoutConstraint!
     private var lastShellLayout: (contentHidden: Bool, tabsHidden: Bool, barHidden: Bool, webOnly: Bool, tabIndex: Int, compact: Bool)?
@@ -134,6 +135,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         tabsOverlay.isHidden = true
         #if DEBUG
         #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--native-touch-check") { Task { await prepareTouchCheck() } }
         if ProcessInfo.processInfo.arguments.contains("--wave-network-check") { Task { await checkWaveNetwork() } }
         #endif
         // Start before bridge installation so a broken web bootstrap still produces a failing report.
@@ -198,8 +200,14 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         barTargetHidden = true
         shell.presenter = self
         observer = shell.objectWillChange.sink { [weak self] in
-            guard let self else { return }
-            DispatchQueue.main.async { self.layoutShell() }
+            // objectWillChange fires once per property, before the new values are stored.
+            // Read the final layout once for the whole synchronous batch.
+            guard let self, !self.layoutPending else { return }
+            self.layoutPending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.layoutPending = false
+                self?.layoutShell()
+            }
         }
         layoutShell()
     }
@@ -346,6 +354,49 @@ extension MoraRootViewController {
             }
             guard let data = image.pngData() else { throw NativeShellError.page }
             try data.write(to: folder.appendingPathComponent(name + (landscape ? "-party.png" : "-portrait.png")))
+        }
+    }
+
+    // The test driver supplies all gestures. Only media and the initial queue are fixtures.
+    @MainActor private func prepareTouchCheck() async {
+        do {
+            for _ in 0..<400 {
+                if shell.sharedLibrary && shell.ui.loaded && view.window != nil &&
+                    view.window?.subviews.contains(where: { $0 is NativeSplashView }) == false { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard shell.sharedLibrary, shell.ui.loaded else { throw NativeShellError.page }
+            let folder = FileManager.default.temporaryDirectory
+            let ids = ["tap-alpha", "tap-beta"]
+            let downloads = NativeDownloadManager.shared
+            shell.setNetworkFixture(true)
+            NativeQueueController.shared.waveFixture = { path, _ in
+                guard path == "/api/mobile/native-sources" else { return nil }
+                return ["items": [], "settings": ["enabled": false]]
+            }
+            for (index, id) in ids.enumerated() {
+                let url = folder.appendingPathComponent(id + ".wav")
+                try await Task.detached { try NativeProbeWave.make(track: index).write(to: url) }.value
+                downloads.removePlaybackFile(id)
+                downloads.installPlaybackFile(url, id: id, duration: 90)
+                let lines = (0..<90).map { number -> NativeLyricLine in
+                    let start = Double(number)
+                    return NativeLyricLine(time: start, text: "\(id) \(number)", words: [
+                        NativeLyricWord(time: start, end: start + 0.5, text: id),
+                        NativeLyricWord(time: start + 0.5, end: start + 1, text: " \(number)")
+                    ])
+                }
+                NativeLyricsService.shared.installFixture(id, NativeLyricsResult(status: "synced", lines: lines, plain: "", source: "file"))
+            }
+            var state = NativeDownloadsState()
+            try state.receiveNative(downloads.list())
+            let records = state.downloaded(in: [], byId: [:]) { downloads.localFile($0) != nil }
+            let list = ids.compactMap { id in records.first { $0.id == id } }
+            guard list.count == 2 else { throw NativeShellError.page }
+            try await shell.playDownload(list, at: 0)
+            (view.window as? MoraTouchWindow)?.startSampling()
+        } catch {
+            print("MORA touch fixture failed: \(error)")
         }
     }
 
@@ -3252,8 +3303,7 @@ struct NativeShellBar: View {
     private var artist: String { station.changedTrack ? station.playback?.artist ?? "" : store.miniArtist }
     @ObservedObject var store: NativeShellStore
     @ObservedObject private var themeManager = MoraThemeManager.shared
-    @State private var dragOffset: CGFloat = 0
-    @State private var verticalDrag: CGFloat = 0
+    @GestureState private var miniDrag: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -3298,23 +3348,32 @@ struct NativeShellBar: View {
                     }
                     Spacer(minLength: 0)
                 }
+                .frame(minHeight: 56)
                 .contentShape(Rectangle())
             }
             .buttonStyle(MoraPressStyle())
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(title), \(artist)")
             .accessibilityHint("Открыть плеер")
+            .accessibilityIdentifier("mora.mini.open")
+            // Only the artwork/title owns the swipe. A drag over transport buttons
+            // used to cancel touch-up even when it was too short to skip or expand.
+            .highPriorityGesture(miniSwipe)
             Button { if !station.route(playing ? "pause" : "play") { store.togglePlayback() } } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.title3).frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(MoraPressStyle())
             .accessibilityLabel(playing ? "Пауза" : "Играть")
+            .accessibilityIdentifier("mora.mini.toggle")
             if !store.compactDock {
                 Button { if !station.route("nexttrack") { store.next() } } label: {
                     Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(MoraPressStyle())
                 .accessibilityLabel("Следующий")
+                .accessibilityIdentifier("mora.mini.next")
             }
         }
         .padding(.leading, 8).padding(.trailing, 6)
@@ -3323,48 +3382,40 @@ struct NativeShellBar: View {
             if let remote = station.playback {
                 if remote.duration > 0 {
                     ProgressView(value: min(remote.duration, remote.position), total: remote.duration).tint(.moraMint)
+                        .allowsHitTesting(false)
                 }
             } else if store.nativePlaying {
                 NativeMiniProgressBar(progress: store.playbackProgress)
+                    .allowsHitTesting(false)
             }
         }
         .background(LinearGradient(colors: [store.ambientColor.opacity(0.32), Color.moraSurface.opacity(0.95)], startPoint: .leading, endPoint: .trailing))
         .background(Color.moraBackground)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .moraGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .offset(x: dragOffset, y: verticalDrag)
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 16, coordinateSpace: .global)
-                .onChanged { value in
-                    if abs(value.translation.width) > abs(value.translation.height) {
-                        dragOffset = max(-32, min(32, value.translation.width * 0.35))
-                        verticalDrag = 0
-                    } else if value.translation.height < 0 {
-                        verticalDrag = max(-14, value.translation.height * 0.25)
-                        dragOffset = 0
-                    }
-                }
-                .onEnded { value in
-                    if abs(value.translation.width) > abs(value.translation.height) {
-                        if value.translation.width < -55 { if !station.route("nexttrack") { store.next() } }
-                        else if value.translation.width > 55 { if !station.route("previoustrack") { store.previous() } }
-                    } else if value.translation.height < -24 {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        store.openPlayer()
-                    }
-                    if reduceMotion {
-                        dragOffset = 0
-                        verticalDrag = 0
-                    } else {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
-                            dragOffset = 0
-                            verticalDrag = 0
-                        }
-                    }
-                }
-        )
-        .onDisappear { dragOffset = 0; verticalDrag = 0 }
+        .offset(miniDrag)
+        .animation(reduceMotion || miniDrag != .zero ? nil : .spring(response: 0.28, dampingFraction: 0.72), value: miniDrag == .zero)
         .environmentObject(store)
+    }
+
+    private var miniSwipe: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .updating($miniDrag) { value, offset, _ in
+                if abs(value.translation.width) > abs(value.translation.height) {
+                    offset = CGSize(width: max(-32, min(32, value.translation.width * 0.35)), height: 0)
+                } else {
+                    offset = CGSize(width: 0, height: min(0, max(-14, value.translation.height * 0.25)))
+                }
+            }
+            .onEnded { value in
+                if abs(value.translation.width) > abs(value.translation.height) {
+                    if value.translation.width < -55 { if !station.route("nexttrack") { store.next() } }
+                    else if value.translation.width > 55 { if !station.route("previoustrack") { store.previous() } }
+                } else if value.translation.height < -24 {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.openPlayer()
+                }
+            }
     }
 }
 

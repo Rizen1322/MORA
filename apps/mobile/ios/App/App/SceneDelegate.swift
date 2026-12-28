@@ -44,7 +44,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             return
         }
 
+        #if DEBUG && targetEnvironment(simulator)
+        window = ProcessInfo.processInfo.arguments.contains("--native-touch-check")
+            ? MoraTouchWindow(windowScene: windowScene) : UIWindow(windowScene: windowScene)
+        #else
         window = UIWindow(windowScene: windowScene)
+        #endif
         // During foreground scene connection UIApplication can still report .background.
         let showSplash = !Self.coldLaunchClaimed && !AppDelegate.backgroundLaunch
             && connectionOptions.urlContexts.isEmpty && connectionOptions.userActivities.isEmpty
@@ -85,3 +90,63 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         completionHandler(AppDelegate.handleShortcut(shortcutItem))
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+// Passive observation only. No gesture recognizer or view between XCUITest and the app.
+final class MoraTouchWindow: UIWindow {
+    private static weak var active: MoraTouchWindow?
+    private var link: CADisplayLink?
+    private var lastFrame: CFTimeInterval?
+    private var frames = [Double]()
+    private var rows = [String]()
+    private var flush: DispatchWorkItem?
+
+    func startSampling() {
+        Self.active = self
+        link = CADisplayLink(target: self, selector: #selector(sample))
+        link?.add(to: .main, forMode: .common)
+        Self.mark("ready")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
+            self?.link?.invalidate()
+            self?.link = nil
+        }
+    }
+
+    @objc private func sample(_ link: CADisplayLink) {
+        if let lastFrame { frames.append((link.timestamp - lastFrame) * 1000) }
+        lastFrame = link.timestamp
+    }
+
+    override func sendEvent(_ event: UIEvent) {
+        if event.type == .touches, let touch = event.allTouches?.first {
+            switch touch.phase {
+            case .began: Self.mark("touch")
+            case .ended: Self.mark("release")
+            case .cancelled: Self.mark("cancel")
+            default: break
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    static func mark(_ name: String) {
+        guard let window = active else { return }
+        let stamp = CACurrentMediaTime() * 1000
+        let host = NativeMixHost.shared.snapshot
+        let playing = host["playing"] as? Bool == true ? 1 : 0
+        let position = (host["position"] as? NSNumber)?.doubleValue ?? -1
+        let index = NativeQueueController.shared.index
+        let count = window.frames.count
+        let sorted = window.frames.sorted()
+        let p95 = count > 0 ? sorted[(count - 1) * 95 / 100] : 0
+        window.frames.removeAll(keepingCapacity: true)
+        window.rows.append("\(name) \(stamp) \(index) \(playing) \(position) \(count) \(p95) \(sorted.last ?? 0)")
+        window.flush?.cancel()
+        let rows = window.rows
+        let file = URL.documentsDirectory.appendingPathComponent("mora-touches.txt")
+        let write = DispatchWorkItem { try? (rows.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8) }
+        window.flush = write
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: write)
+    }
+}
+#endif

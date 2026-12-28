@@ -369,6 +369,10 @@ struct MoraPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
+        Self.feedback(configuration, scale: scale, reduceMotion: reduceMotion)
+    }
+
+    static func feedback(_ configuration: Configuration, scale: CGFloat, reduceMotion: Bool) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             .opacity(configuration.isPressed ? 0.86 : 1)
