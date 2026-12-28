@@ -217,6 +217,7 @@ mod tests {
         t.reaction = 1;
         m.tracks.push(t.clone());
         m.player.queue.push(t.clone());
+        m.select_source(Channel::Yandex);
         m.switch_page(Page::Online(Catalog::Yandex));
         assert_eq!(m.choice.channel, Channel::Yandex);
         m.switch_page(Page::Home);

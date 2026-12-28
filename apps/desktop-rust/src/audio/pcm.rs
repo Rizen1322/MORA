@@ -197,6 +197,7 @@ pub(super) fn decode(
 }
 
 pub enum Update {
+    Alternative(Box<Track>),
     Primed(Pcm),
     Decoded(Pcm),
     Analyzed(Value),
@@ -224,7 +225,9 @@ impl Preparation {
         }
         let status = self.rx.try_recv();
         if let Ok(update) = status {
-            self.startup = None;
+            if !matches!(update, Update::Alternative(_)) {
+                self.startup = None;
+            }
             return Some(update);
         }
         let (kind, deadline) = self.startup?;
@@ -255,6 +258,7 @@ impl Preparation {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
+        let track = track.clone();
         let source = track.source.clone();
         let cached = track.cached.clone();
         let duration = track.duration;
@@ -287,7 +291,7 @@ impl Preparation {
                         {
                             (Box::new(file), path)
                         } else {
-                            let data = catalog::audio(
+                            let original = catalog::audio(
                                 kind,
                                 &item,
                                 &accounts,
@@ -296,8 +300,18 @@ impl Preparation {
                                 duration,
                                 data_dir.as_deref(),
                                 flag.clone(),
+                            );
+                            let (data, alternative) = catalog::alternatives::open(
+                                &track,
+                                &accounts,
+                                quality,
+                                flag.clone(),
+                                Box::pin(original),
                             )
                             .await?;
+                            if let Some(replacement) = alternative {
+                                let _ = tx.send(Update::Alternative(Box::new(replacement)));
+                            }
                             (Box::new(data), Default::default())
                         }
                     }
@@ -407,6 +421,7 @@ async fn cached_provider_track_decodes_without_an_account() {
             Update::Primed(_) => {}
             Update::Failed(e) => panic!("{e}"),
             Update::Analyzed(_) => panic!("unexpected analysis"),
+            Update::Alternative(_) => panic!("cached track must play directly"),
         }
     }
 }
@@ -604,13 +619,21 @@ async fn stalled_public_streams_fail_once_and_cancel_the_worker() {
         catalog::Catalog::YouTube,
         catalog::Catalog::SoundCloud,
     ] {
-        let (_tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let mut job = Preparation {
             task: tokio::spawn(std::future::pending()),
             rx,
             cancelled: Arc::new(AtomicBool::new(false)),
             startup: Some((kind, std::time::Instant::now())),
         };
+        // Resolving a replacement URL alone must not cancel the PCM deadline.
+        let replacement = catalog::Catalog::SoundCloud
+            .track("123", "Fixture")
+            .unwrap();
+        tx.send(Update::Alternative(Box::new(replacement)))
+            .ok()
+            .unwrap();
+        assert!(matches!(job.poll(), Some(Update::Alternative(_))));
         let Some(Update::Failed(message)) = job.poll() else {
             panic!("no startup timeout")
         };

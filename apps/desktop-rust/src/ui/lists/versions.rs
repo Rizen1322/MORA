@@ -3,7 +3,7 @@ use super::*;
 use crate::player::versions::Preview;
 use tokio::sync::oneshot;
 
-const SOURCES: [Catalog; 3] = [Catalog::Music, Catalog::YouTube, Catalog::SoundCloud];
+const SOURCES: [Catalog; 4] = [Catalog::Music, Catalog::YouTube, Catalog::SoundCloud, Catalog::Yandex];
 const VARIANTS: [(&str, &str); 9] = [
     ("", "Как есть"),
     ("explicit", "Explicit"),
@@ -21,7 +21,7 @@ pub(in crate::ui) struct Versions {
     bound: bool,
     query: String,
     variant: usize,
-    pub(super) sources: [bool; 3],
+    pub(super) sources: [bool; 4],
     groups: Vec<Group>,
     chosen: Option<Track>,
     preview: Option<Preview>,
@@ -87,7 +87,7 @@ impl Mora {
                 .collect(),
             bound: self.store.has_version(&target).unwrap_or_default(),
             target,
-            sources: [true, true, false],
+            sources: [true, true, true, self.store.accounts.yandex.is_some()],
             groups: vec![],
             chosen: None,
             preview: None,
@@ -176,6 +176,17 @@ impl Versions {
     fn search(&mut self, app: &Mora, ctx: &Context) {
         let q = format!("{} {}", self.query, VARIANTS[self.variant].0);
         self.groups.clear();
+        if self.variant == 0
+            && let Some(track) = app.player.alternatives.get(&self.target.id)
+            && self.query == format!("{} {}", self.target.artist, self.target.title).trim()
+        {
+            self.groups.push(Group {
+                title: crate::i18n::tr("Резервная запись", "Fallback recording"),
+                items: vec![track.as_ref().clone()],
+                pending: None,
+                note: String::new(),
+            });
+        }
         let items = candidates(&self.target, app.tracks.iter().filter(|t| !t.unsaved), 6);
         if !items.is_empty() || q.trim().is_empty() || !self.sources.contains(&true) {
             self.groups.push(Group {
@@ -223,7 +234,7 @@ impl Versions {
         let w = ui.available_width();
         let h = row(ui, w, 52.);
         let heading = h.min + vec2(0., 11.);
-        display(ui, heading, crate::i18n::tr("Другая версия", "Another version"), 19., c.primary, w - 40.);
+        display(ui, heading, crate::i18n::tr("Другой источник", "Other source"), 19., c.primary, w - 40.);
         let mut name = format!("{} — {}", self.target.artist, self.target.title);
         if self.bound {
             name.push_str(crate::i18n::tr(" · выбрана другая версия", " · alternate version selected"));
@@ -473,8 +484,11 @@ impl Versions {
                         crate::i18n::tr("Вернули исходную запись", "Original restored")
                     }
                     .to_owned();
-                    if let Some(session) = app.player.local.as_mut() {
-                        session.version_changed(&self.target.id)
+                    app.source_changed(&self.target, bind);
+                    if app.player.dormant && app.player.current().is_some_and(|t| t.id == self.target.id)
+                        && app.player.unavailable_ids.contains(&self.target.id)
+                    {
+                        app.player.toggle();
                     }
                 }
                 Err(e) => self.note = e.to_string(),

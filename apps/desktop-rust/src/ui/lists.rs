@@ -7,6 +7,7 @@ pub(super) mod dialog;
 pub(super) mod menu;
 mod mix;
 mod phrase;
+mod repair;
 #[cfg(test)]
 mod tests;
 mod versions;
@@ -43,6 +44,7 @@ pub struct Lists {
     pub(super) arranging: Option<String>,
     backup: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
     editor: Option<phrase::Editor>,
+    repair: Option<repair::Repair>,
 }
 
 impl Lists {

@@ -7,7 +7,6 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use tokio::task::JoinHandle;
 
 struct Login {
-    restore: bool,
     task: JoinHandle<()>,
     link: tokio::sync::watch::Receiver<Option<reqwest::Url>>,
     answer: Receiver<Result<Spotify, String>>,
@@ -277,7 +276,6 @@ impl Mora {
             task,
             answer,
             link,
-            restore,
         });
     }
     pub fn cancel_spotify_login(&mut self) {
@@ -660,7 +658,6 @@ impl Mora {
             Err(_) => Err(crate::i18n::tr("Вход в Spotify прерван", "Spotify sign-in interrupted").into()),
             Ok(reply) => reply,
         };
-        let restore = login.restore;
         self.sp.login = None;
         match reply {
             Ok(sp) => {
@@ -678,9 +675,6 @@ impl Mora {
                 }
                 // Discover Connect devices lazily on the first Play.
                 self.player.spotify = Some(sp);
-                if !restore && self.page == Page::Settings {
-                    self.select_source(crate::radio::Channel::Spotify);
-                }
                 if self.page == Page::Library {
                     self.hydrate_playlist();
                 }
@@ -970,7 +964,7 @@ async fn spotify_catalog_latest_view_wins_after_rapid_navigation() {
 }
 
 #[tokio::test]
-async fn interactive_spotify_login_selects_source_restore_preserves_preference() {
+async fn spotify_login_and_restore_preserve_explicit_wave_preference() {
     for restore in [true, false] {
         let mut m =
             crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
@@ -984,22 +978,15 @@ async fn interactive_spotify_login_selects_source_restore_preserves_preference()
         account.connecting = Some(connecting);
         let (tx, answer) = mpsc::channel();
         let (_, link) = tokio::sync::watch::channel(None);
+        m.sp.restore = restore;
         m.sp.login = Some(Login {
             task: tokio::spawn(async {}),
-            restore,
             answer,
             link,
         });
         assert!(tx.send(Ok(account)).is_ok());
         m.poll_spotify();
-        assert_eq!(
-            m.choice.channel,
-            if restore {
-                crate::radio::Channel::Yandex
-            } else {
-                crate::radio::Channel::Spotify
-            }
-        );
+        assert_eq!(m.choice.channel, crate::radio::Channel::Yandex);
         assert_eq!(m.sp.saved_client, "a".repeat(32));
         assert!(m.pending.is_none());
         m.navigate(Page::Spotify);

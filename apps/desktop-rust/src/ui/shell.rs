@@ -169,6 +169,33 @@ impl Shell {
     }
 }
 
+// Copy only known fields. Provider errors can contain signed URLs or local paths.
+fn playback_report(kind: Catalog, pos: f32, message: &str) -> String {
+    let lower = message.to_lowercase();
+    let cause = [
+        ("timeout", &["timeout", "timed out", "вовремя", "не отвечает", "not responding"][..]),
+        ("network", &["соединени", "connection", "connect to", "network"]),
+        ("access", &["ограничил", "restricted", "sign in", "войдите"]),
+        ("no-stream", &["no public audio", "нет открытого аудио"]),
+    ].into_iter().find(|(_, words)| words.iter().any(|w| lower.contains(w)))
+        .map_or("unknown", |(name, _)| name);
+    let status = ["401", "403", "404", "410", "429", "500", "502", "503", "504"]
+        .into_iter().find(|code| lower.contains(&format!("http {code}"))).unwrap_or("-");
+    let stage = if pos > 0. { "playback" } else { "startup" };
+    format!("MORA {} · {} {} · {} · {stage} · {cause} · HTTP {status}",
+        env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, kind.name())
+}
+
+#[test]
+fn diagnostics_never_copy_raw_provider_errors() {
+    let report = playback_report(Catalog::SoundCloud, 0.,
+        "secret-title · HTTP 403 https://host?token=private /home/user/music");
+    assert!(report.contains("SoundCloud · startup") && report.contains("HTTP 403"));
+    for secret in ["secret", "private", "https:", "home"] {
+        assert!(!report.contains(secret));
+    }
+}
+
 impl Mora {
     pub(super) fn playback_error(&mut self, ui: &mut Ui) {
         if self.player.error.is_empty() {
@@ -187,6 +214,24 @@ impl Mora {
                     }
                     ui.label(&self.player.error);
                 });
+                if self.player.dormant
+                    && let Some(track) = self.player.current()
+                    && let library::Source::Remote(kind, _) = track.source
+                    && self.player.unavailable_ids.contains(&track.id)
+                {
+                    let track = track.clone();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(crate::i18n::tr("Повторить", "Retry")).clicked() {
+                            self.player.toggle();
+                        }
+                        if ui.button(crate::i18n::tr("Другой источник", "Other source")).clicked() {
+                            self.open_versions(track);
+                        }
+                        if ui.small_button(crate::i18n::tr("Скопировать диагностику", "Copy diagnostics")).clicked() {
+                            ui.ctx().copy_text(playback_report(kind, self.player.pos, &self.player.error));
+                        }
+                    });
+                }
                 if self.player.streaming() && self.player.dormant && self.player.spotify.is_some() {
                     ui.horizontal_wrapped(|ui| {
                         for d in &self.sp.devices {
@@ -210,6 +255,14 @@ impl Mora {
         ui.add_space(8.);
     }
 
+    pub(in crate::ui) fn music_artist_back(&mut self) {
+        if self.shell.history.can_step(false) {
+            self.history_step(false);
+        } else {
+            self.shell.focus_search = true;
+        }
+    }
+
     pub(in crate::ui) fn spotify_artist_back(&mut self) {
         if let Some(view) = self.sp.previous.pop() {
             self.browse_spotify(view, false, false);
@@ -228,9 +281,11 @@ impl Mora {
             self.sp.kind = None;
             self.sp.previous.clear();
             self.browse_spotify(spotify::View::Find, false, false);
-        } else if self.close_yandex_detail() {
+        } else if self.close_catalog_detail() {
             self.shell.search.scope = Scope::All;
-            self.request_yandex();
+            if self.page == Page::Online(Catalog::Yandex) {
+                self.request_yandex();
+            }
         } else if !matches!(self.page, Page::Spotify | Page::Online(Catalog::Yandex)) {
             let page = match self.choice.channel {
                 Channel::Spotify if self.player.spotify.is_some() => Page::Spotify,
@@ -467,7 +522,7 @@ impl Mora {
                         .show(ui, |ui| {
                             let panel = ui.max_rect();
                             let pad = if panel.width() < 620. { 17. } else { 41. };
-                            let limit = if self.page == Page::Home { 908. } else { 1450. };
+                            let limit = if matches!(self.page, Page::Home | Page::Import) { 908. } else { 1450. };
                             let width = (panel.width() - pad * 2. - 8.).min(limit);
                             let top =
                                 panel.min + vec2(((panel.width() - width - 8.) * 0.5).round(), 26.);

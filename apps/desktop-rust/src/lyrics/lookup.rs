@@ -214,6 +214,66 @@ pub fn automatic(t: &Track) -> bool {
     )
 }
 
+async fn fetch(request: reqwest::RequestBuilder) -> Result<Value> {
+    let r = request
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+        .map_err(|e| e.without_url())
+        .context(crate::i18n::tr("LRCLIB недоступен", "LRCLIB unavailable"))?;
+    if r.status() == 404 {
+        return Ok(Value::Null);
+    }
+    ensure!(
+        r.status().is_success(),
+        "{}", crate::i18n::format_tr!("LRCLIB недоступен (HTTP {})", "LRCLIB unavailable (HTTP {})",
+        r.status().as_u16()
+    ));
+    catalog::read_json(r).await
+}
+
+fn editions(rows: &Value, title: &str, artist: &str) -> Vec<(String, Sheet)> {
+    let mut choices: Vec<(String, Sheet)> = Vec::new();
+    for row in rows.as_array().into_iter().flatten() {
+        let Some(mut sheet) = matched(row, title, artist, 0.) else { continue };
+        if choices.iter().any(|(_, prev)| prev.lrc == sheet.lrc && prev.plain == sheet.plain) {
+            continue;
+        }
+        let album = row["albumName"].as_str().filter(|s| !s.is_empty()).unwrap_or("LRCLIB");
+        let duration = row["duration"].as_f64().unwrap_or_default().round() as u32;
+        let timing = if sheet.lines.is_empty() {
+            crate::i18n::tr("Текст", "Plain")
+        } else {
+            crate::i18n::tr("Синхронный", "Synced")
+        };
+        sheet.source = Some("lrclib-choice".into());
+        choices.push((format!("{timing} · {}:{:02} · {album}", duration / 60, duration % 60), sheet));
+    }
+    choices
+}
+
+pub async fn alternatives(track: &Track) -> Result<Vec<(String, Sheet)>> {
+    let title = clean(&track.title);
+    let artist = lead_artist(&track.artist);
+    ensure!(!title.is_empty() && !artist.is_empty(), "{}", crate::i18n::tr("Для поиска нужны название и исполнитель", "Search requires a title and artist"));
+    let query = [("track_name", title.as_str()), ("artist_name", artist)];
+    let rows = fetch(catalog::client()?.get("https://lrclib.net/api/search").query(&query)).await?;
+    Ok(editions(&rows, &title, artist))
+}
+
+#[test]
+fn explicit_lyric_choices_keep_distinct_timings_and_exclude_other_tracks() {
+    let mut row = serde_json::json!({"artistName":"A","trackName":"B","duration":155,"syncedLyrics":"[00:02]123"});
+    let mut rows = vec![row.clone(), row.clone()];
+    row["syncedLyrics"] = "[00:04]123".into();
+    rows.push(row.clone());
+    row["artistName"] = "C".into();
+    rows.push(row);
+    let choices = editions(&Value::Array(rows),"B","A");
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[1].1.lines[0].t, 4.);
+}
+
 pub async fn search(t: &Track, token: Option<&str>) -> Result<Option<Sheet>> {
     if let (Source::Remote(Catalog::Yandex, id), Some(token)) = (&t.source, token)
         && let Ok(Ok(Some(sheet))) = tokio::time::timeout(
@@ -239,23 +299,6 @@ pub async fn search(t: &Track, token: Option<&str>) -> Result<Option<Sheet>> {
     if t.duration > 0. {
         exact = exact.query(&[("duration", t.duration.round() as u32)]);
     }
-    let fetch = async |request: reqwest::RequestBuilder| -> Result<Value> {
-        let r = request
-            .timeout(Duration::from_secs(6))
-            .send()
-            .await
-            .map_err(|e| e.without_url())
-            .context(crate::i18n::tr("LRCLIB недоступен", "LRCLIB unavailable"))?;
-        if r.status() == 404 {
-            return Ok(Value::Null);
-        }
-        ensure!(
-            r.status().is_success(),
-            "{}", crate::i18n::format_tr!("LRCLIB недоступен (HTTP {})", "LRCLIB unavailable (HTTP {})",
-            r.status().as_u16()
-        ));
-        catalog::read_json(r).await
-    };
     let match_row = |v: &Value| matched(v, &title, artist, t.duration);
     let first = fetch(exact).await.ok().as_ref().and_then(match_row);
     if first.as_ref().is_some_and(|x| !x.lines.is_empty()) {

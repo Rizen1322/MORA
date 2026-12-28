@@ -1,8 +1,13 @@
-//! Match against the current MORA library. Never search remote providers with
-//! a file's contents. Keep references by recording ID across library refreshes.
-use super::{Choice, Item, LIMIT, Row};
+//! Match against the current library first. Only send artist and title when
+//! the listener requests an online search, never the source path or URL.
+use super::{Choice, Item, LIMIT, Report, Row};
+use crate::catalog::{self, Accounts, Catalog};
 use crate::library::Track;
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -162,6 +167,129 @@ pub(super) fn resolve(items: Vec<Item>, library: &[(String, Item)]) -> Vec<Row> 
         .collect()
 }
 
+fn online_choice(item: &Item, mut hits: Vec<Track>) -> Option<Choice> {
+    hits.retain(|t| t.available);
+    let library: Vec<_> = hits.iter().map(snapshot).collect();
+    let Choice::Local(id, mut score) = resolve(vec![item.clone()], &library).pop()?.choice? else {
+        return None;
+    };
+    let t = hits.into_iter().find(|t| t.id == id)?;
+    if item.artist.is_empty()
+        || (item.duration > 0. && (t.duration - item.duration).abs() > 8.)
+        || words(&item.title) != words(&t.title)
+        || words(&item.artist) != words(t.artist.trim_end_matches(" - Topic"))
+    {
+        score = score.min(79);
+    }
+    Some(Choice::Online(Box::new(t), score))
+}
+
+async fn search(item: Item, accounts: Accounts) -> Option<Choice> {
+    let query = format!("{} {}", item.artist, item.title);
+    if query.contains("://")
+        || query.contains('\\')
+        || query.trim().starts_with('/')
+        || query.contains("spotify:")
+    {
+        return None;
+    }
+    let mut best = None;
+    let mut high = 0;
+    for kind in [
+        Catalog::Music,
+        Catalog::Yandex,
+        Catalog::SoundCloud,
+        Catalog::YouTube,
+    ] {
+        if kind == Catalog::Yandex && accounts.yandex.is_none() {
+            continue;
+        }
+        if let Ok(Ok(hits)) = tokio::time::timeout(
+            Duration::from_secs(8),
+            catalog::search(kind, &query, &accounts),
+        )
+        .await
+            && let Some(Choice::Online(track, score)) = online_choice(&item, hits)
+            && score > high
+        {
+            best = Some(Choice::Online(track, score));
+            high = score;
+            if high >= 80 {
+                break;
+            }
+        }
+    }
+    best
+}
+
+impl Report {
+    pub(super) fn resolve_local(&mut self, library: &[(String, Item)]) {
+        let missing: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| r.choice.is_none())
+            .map(|r| r.item.clone())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        for (row, found) in self
+            .rows
+            .iter_mut()
+            .filter(|r| r.choice.is_none())
+            .zip(resolve(missing, library))
+        {
+            row.choice = found.choice;
+        }
+    }
+
+    pub(super) async fn resolve_online(&mut self, accounts: &Accounts) {
+        self.search_missing(accounts, &AtomicUsize::new(0)).await
+    }
+
+    pub(super) async fn search_missing(&mut self, accounts: &Accounts, progress: &AtomicUsize) {
+        self.online = true;
+        let mut groups = HashMap::<_, Vec<usize>>::new();
+        for (i, row) in self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.choice.is_none())
+        {
+            let item = &row.item;
+            groups
+                .entry((
+                    item.artist.clone(),
+                    item.title.clone(),
+                    item.duration.to_bits(),
+                ))
+                .or_default()
+                .push(i);
+        }
+        let mut groups = groups.into_values();
+        let mut jobs = tokio::task::JoinSet::new();
+        loop {
+            while jobs.len() < 3 {
+                let Some(indices) = groups.next() else {
+                    break;
+                };
+                let original = self.rows[indices[0]].item.clone();
+                let accounts = accounts.clone();
+                jobs.spawn(async move { (indices, search(original, accounts).await) });
+            }
+            let Some(result) = jobs.join_next().await else {
+                break;
+            };
+            if let Ok((indices, choice)) = result {
+                progress.fetch_add(indices.len(), Ordering::Relaxed);
+                for i in indices {
+                    self.rows[i].choice = choice.clone();
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +300,22 @@ mod tests {
             duration,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn online_candidates_need_review_when_versions_or_artists_differ() {
+        let mut t = Catalog::Music.track("abcdefghijk", "Song").unwrap();
+        t.artist = "Performer".into();
+        t.duration = 90.;
+        let q = item("Song", "Performer", 91.);
+        let score = |hits| match online_choice(&q, hits) {
+            Some(Choice::Online(_, s)) => s,
+            _ => 0,
+        };
+        assert_eq!(score(vec![t.clone()]), 100);
+        assert_eq!(score(vec![t.clone(), t.clone()]), 79);
+        t.title = "Song (Remix)".into();
+        assert!(score(vec![t]) < 80);
     }
 
     #[test]

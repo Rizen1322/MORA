@@ -2,7 +2,7 @@
 mod lookup;
 mod parse;
 mod timing;
-pub use lookup::{automatic, local, search};
+pub use lookup::{alternatives, automatic, local, search};
 pub use parse::parse;
 
 use crate::Track;

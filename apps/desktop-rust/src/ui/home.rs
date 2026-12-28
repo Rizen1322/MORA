@@ -5,6 +5,7 @@ mod featured;
 mod providers;
 mod rail;
 mod recommendations;
+mod discovery;
 
 fn channel_name(channel: Channel) -> &'static str {
     match channel {
@@ -99,6 +100,7 @@ pub(super) fn section(ui: &mut Ui, name: &str, link: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct Home {
+    youtube: discovery::Music,
     recent: Vec<Track>,
     liked: Vec<Track>,
     forgotten: Vec<Track>,
@@ -141,10 +143,7 @@ impl Home {
             .filter(|t| t.collected() && !app.shell.hidden.contains(&t.id))
         {
             // Spotify shelves are filled by the active Web API account below.
-            if home.channel == Channel::Spotify
-                || home.channel == Channel::Yandex
-                    && !matches!(t.source, library::Source::Remote(Catalog::Yandex, _))
-            {
+            if home.channel == Channel::Spotify || !app.featured_source(t) {
                 continue;
             }
             home.total += 1;
@@ -263,6 +262,9 @@ impl Mora {
             let keep_mix = same_channel
                 && (!self.shell.home.mix.is_empty() || self.shell.home.pending.is_some());
             let mut next = Home::new(self, keep_mix);
+            if next.channel == Channel::Online && self.shell.home.channel == Channel::Online {
+                next.youtube = std::mem::take(&mut self.shell.home.youtube);
+            }
             if same_channel {
                 let old = &mut self.shell.home;
                 next.discovery_task = old.discovery_task.take();
@@ -298,6 +300,8 @@ impl Mora {
         self.spotify_home(ui.ctx());
         let place = self.shell.appearance.home.clone();
         let keys = blocks(&place);
+        let after = if keys.contains(&"waveShortcut") { "waveShortcut" } else if keys.contains(&"featured") { "featured" } else { "greeting" };
+        let mut discover = self.choice.channel == Channel::Online;
         let area = appearance::Area::Home;
         appearance::mark_grid(ui, area, ui.cursor().min.x, ui.available_width(), 12.);
         if self.shell.appearance.frames.contains_key(&area) {
@@ -332,15 +336,22 @@ impl Mora {
                     }
                 }
                 ui.add_space(height);
+                if discover && group.iter().any(|(key, _)| *key == after) {
+                    self.music_shelves(ui);
+                    discover = false;
+                    if self.page != Page::Home {return;}
+                }
             }
         } else {
             let mut keys = keys.into_iter().peekable();
             while let Some(key) = keys.next() {
+                let mut anchor = key == after;
                 if matches!(
                     (key, keys.peek().copied()),
                     ("featured", Some("waveShortcut")) | ("waveShortcut", Some("featured"))
                 ) {
                     keys.next();
+                    anchor = true;
                     self.featured(ui, key == "featured", true);
                 } else {
                     let start = ui.cursor().min;
@@ -353,11 +364,16 @@ impl Mora {
                         Rect::from_min_max(start, ui.cursor().min + vec2(w, 0.)),
                     );
                 }
+                if discover && anchor && self.page == Page::Home {
+                    self.music_shelves(ui);
+                    discover = false;
+                }
                 if self.page != Page::Home {
                     return;
                 }
             }
         }
+        if discover { self.music_shelves(ui); }
         if !place.visible("forYou") { self.home_messages(ui); }
         if self.choice.channel == Channel::Own {
             self.home_rail(ui, Shelf::Newest);
@@ -375,7 +391,7 @@ impl Mora {
     fn home_block(&mut self, ui: &mut Ui, key: &str) {
         let w = ui.available_width();
         let c = palette(ui.ctx());
-        if matches!(self.choice.channel, Channel::Spotify | Channel::Yandex)
+        if self.choice.channel != Channel::Own
             && matches!(key, "import" | "shortcuts" | "playlists")
         {
             return;
@@ -625,4 +641,27 @@ fn home_albums_collapse_featured_artists_and_same_yandex_album_id() {
     ];
     let home = Home::new(&m, false);
     assert_eq!(home.albums.len(), 2);
+}
+
+#[test]
+fn browsing_other_services_keeps_online_wave_and_home_shelves_scoped() {
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    app.store.accounts.yandex = Some("fixture".into());
+    app.select_source(Channel::Online);
+    let mut ya = Catalog::Yandex.track("4:2", "Yandex").unwrap();
+    let mut yt = Catalog::Music.track("abcdefghijk", "YouTube").unwrap();
+    ya.reaction = 1;
+    yt.reaction = 1;
+    app.tracks = vec![ya.clone(), yt.clone()];
+    app.switch_page(Page::Online(Catalog::Yandex));
+    app.switch_page(Page::Home);
+    assert_eq!(app.choice.channel, Channel::Online);
+    app.play_station(ya, false);
+    app.save_settings();
+    assert_eq!(app.store.settings().unwrap()["waveSource"], "online");
+    app.refresh_home();
+    assert_eq!(app.shell.home.total, 1);
+    assert_eq!(app.shell.home.recent[0].id, yt.id);
+    assert_eq!(app.shell.home.liked.len(), 1);
+    assert!(app.selected_wave().is_none());
 }

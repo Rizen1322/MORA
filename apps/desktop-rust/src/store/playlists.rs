@@ -6,6 +6,8 @@ mod backup;
 pub(crate) use backup::Archive;
 mod legacy;
 mod order;
+mod sync;
+pub(crate) use sync::PlaylistLink;
 pub(super) use legacy::legacy_id;
 
 #[derive(Clone, Default)]
@@ -374,6 +376,7 @@ impl Store {
                 tx.execute("DELETE FROM transition_recipes WHERE playlist_id=? AND (from_entry=? OR to_entry=?)",params![list.id,id,id])?;
             }
             Change::Delete => {
+                self.unlink_playlist(&list.id)?;
                 tx.execute(
                     "DELETE FROM transition_recipes WHERE playlist_id=?",
                     [&list.id],

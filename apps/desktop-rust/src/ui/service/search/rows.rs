@@ -221,7 +221,7 @@ impl Mora {
                         return self.open_yandex_selection(list.name.clone(), list.url.clone());
                     }
                     if self.page == Page::Online(Catalog::Yandex) {
-                        return self.open_yandex_card(catalog::yandex::catalogue::Card {
+                        return self.open_catalog_card(catalog::yandex::catalogue::Card {
                             kind: Kind::Playlist,
                             title: list.name.clone(),
                             url: list.url.clone(),

@@ -47,6 +47,7 @@ impl Mora {
                 let mut ids = HashSet::new();
                 tracks.retain(|t| {
                     t.reaction >= 0
+                        && self.featured_source(t)
                         && !self.shell.hidden.contains(&t.id)
                         && ids.insert(t.id.clone())
                 });

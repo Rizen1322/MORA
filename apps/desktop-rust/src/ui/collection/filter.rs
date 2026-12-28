@@ -130,6 +130,7 @@ pub(in crate::ui) struct Browser {
     pub(super) filters: Filters,
     pub(super) expanded: bool,
     pub(super) selection: Option<HashSet<String>>,
+    pub(super) suggestions: Option<suggestions::Suggestions>,
     cache: std::cell::RefCell<Option<TracksCache>>,
 }
 

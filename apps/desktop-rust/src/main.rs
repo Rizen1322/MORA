@@ -367,15 +367,8 @@ impl Mora {
     fn switch_page(&mut self, page: Page) {
         self.sp.cancel_catalog();
         self.cancel_preview();
-        match page {
-            Page::Home => self.refresh_spotify_home(),
-            Page::Spotify if self.player.spotify.is_some() => {
-                self.select_source(radio::Channel::Spotify)
-            }
-            Page::Online(Catalog::Yandex) if self.store.accounts.yandex.is_some() => {
-                self.select_source(radio::Channel::Yandex)
-            }
-            _ => {}
+        if page == Page::Home {
+            self.refresh_spotify_home();
         }
         self.begin_navigation(page);
         self.page = page;
@@ -641,6 +634,7 @@ impl eframe::App for Mora {
         }
         self.poll();
         self.poll_downloads(ctx);
+        self.poll_playlist_sync(ctx);
         self.refill_wave();
         self.maybe_save_queue(false);
         if let Some(index) = self.player.tick(&self.store, &mut self.tracks) {

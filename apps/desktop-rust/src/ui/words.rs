@@ -19,6 +19,8 @@ pub struct Lyrics {
     online: bool,
     retry: bool,
     pending: Option<oneshot::Receiver<anyhow::Result<Option<Sheet>>>>,
+    editions: Vec<(String, Sheet)>,
+    finding: Option<oneshot::Receiver<anyhow::Result<Vec<(String, Sheet)>>>>,
     note: String,
     edit: Option<Draft>,
     follow: bool,
@@ -59,6 +61,8 @@ impl Lyrics {
         self.edit = None;
         self.note.clear();
         self.pending = None;
+        self.finding = None;
+        self.editions.clear();
         self.online = false;
         self.retry = false;
         let (offset, read) = db.lyric_loader(t)?;
@@ -302,8 +306,9 @@ impl Lyrics {
             .as_ref()
             .and_then(|d| d.source.as_deref())
             .unwrap_or_default();
+        let can_choose = source != "edit";
         let source_name = match source {
-            "lrclib" => "LRCLIB",
+            "lrclib" | "lrclib-choice" => "LRCLIB",
             "file" => crate::i18n::tr("Файл", "File"),
             "tag" => crate::i18n::tr("Теги", "Tags"),
             "whisper" => "Whisper",
@@ -327,7 +332,24 @@ impl Lyrics {
                     crate::i18n::tr("При поиске в LRCLIB передаются исполнитель, название, альбом и длительность", "Searching LRCLIB sends the artist, title, album and track duration"),
                 )
                 .clicked();
-            if source == "edit" && ui.small_button(crate::i18n::tr("Вернуть исходный текст", "Restore original lyrics")).clicked()
+            if can_choose && self.finding.is_none()
+                && ui.small_button(crate::i18n::tr("Другие тексты", "Other lyrics"))
+                    .on_hover_text(crate::i18n::tr("Поиск по названию и исполнителю в LRCLIB", "Search LRCLIB by title and artist"))
+                    .clicked()
+            {
+                let (mut tx, rx) = oneshot::channel();
+                self.editions.clear();
+                self.note.clear();
+                self.finding = Some(rx);
+                let track = track.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = tx.closed() => {},
+                        result = lyrics::alternatives(&track) => { let _ = tx.send(result); }
+                    }
+                });
+            }
+            if matches!(source, "edit" | "lrclib-choice") && ui.small_button(crate::i18n::tr("Вернуть исходный текст", "Restore original lyrics")).clicked()
             {
                 match db.save_lyrics(&self.key, None, true) {
                     Ok(()) => self.key.clear(),
@@ -336,8 +358,40 @@ impl Lyrics {
             }
         });
         if online {
+            self.finding = None;
+            self.editions.clear();
             self.search(db, track);
             ui.ctx().request_repaint();
+        }
+        if let Some(rx) = &mut self.finding {
+            match rx.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+                result => {
+                    self.finding = None;
+                    match result {
+                        Ok(Ok(items)) if !items.is_empty() => self.editions = items,
+                        Ok(Err(e)) => self.note = e.to_string(),
+                        _ => self.note = crate::i18n::tr("Текст не найден", "Lyrics not found").into(),
+                    }
+                }
+            }
+        }
+        if !self.editions.is_empty() && can_choose {
+            ComboBox::from_id_salt("lyric-edition").width(ui.available_width())
+                .selected_text(crate::i18n::tr("Выбрать текст LRCLIB", "Choose LRCLIB lyrics"))
+                .show_ui(ui, |ui| {
+                    for (i, (name, sheet)) in self.editions.iter().enumerate() {
+                        if ui.selectable_label(false, format!("{} · {name}", i + 1)).clicked() {
+                            match db.save_lyrics(&self.key, Some(sheet), true) {
+                                Ok(()) => self.key.clear(),
+                                Err(e) => self.note = e.to_string(),
+                            }
+                        }
+                    }
+                });
         }
         if self
             .data

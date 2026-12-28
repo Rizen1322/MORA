@@ -4,6 +4,7 @@ pub(super) enum Action {
     None,
     Close,
     Save,
+    Search,
 }
 
 impl Report {
@@ -17,14 +18,33 @@ impl Report {
         const PAGE: usize = 80;
         let c = palette(ui.ctx());
         let w = ui.available_width();
-        let top = row(ui, w, 44.);
+        let top = row(ui, w, 56.);
+        let cover = self
+            .rows
+            .iter()
+            .find_map(|r| r.track(library)?.cover.as_deref());
+        let art = rect(top.min + vec2(0., 4.), 48., 48.);
+        ui.painter().rect_filled(art, 9, c.control);
+        glyph(ui, art.center(), icon::MUSIC_NOTES, 22., c.soft);
+        if let Some(uri) = cover {
+            artwork(ui, uri, art);
+        }
+        let offset = 60.;
         bold(
             ui,
-            top.left_center(),
-            &crate::i18n::format_tr!("{} · {} треков", "{} · {} tracks", self.source, self.rows.len()),
-            20.,
+            top.left_center() + vec2(offset, -10.),
+            &self.name,
+            18.,
             c.primary,
-            w - 44.,
+            w - 44. - offset,
+        );
+        medium(
+            ui,
+            top.left_center() + vec2(offset, 12.),
+            &crate::i18n::format_tr!("{} · {} треков", "{} · {} tracks", self.source, self.rows.len()),
+            13.,
+            c.text,
+            w - 44. - offset,
         );
         if icon_button(
             ui,
@@ -53,8 +73,27 @@ impl Report {
             ui.colored_label(rgb(0xe4b663), crate::i18n::format_tr!("Проверьте {uncertain}", "Review {uncertain}"));
             ui.weak(crate::i18n::format_tr!("Не найдено {missing}", "Missing {missing}"));
         });
+        if missing > 0 && self.rows.iter().any(|r| r.choice.is_none()) {
+            ui.add_space(6.);
+            ui.weak(crate::i18n::tr(
+                "Для поиска отправим имена исполнителей и названия треков в YouTube Music, YouTube, SoundCloud и подключённый Яндекс. При синхронизации будем так же искать новые треки.",
+                "Search sends artist and track names to YouTube Music, YouTube, SoundCloud and connected Yandex Music. If you enable sync, it will also search for new tracks.",
+            ));
+            if ui
+                .add_enabled(
+                    enabled,
+                    Button::new(crate::i18n::tr(
+                        "Найти недостающие треки онлайн",
+                        "Find missing tracks online",
+                    )),
+                )
+                .clicked()
+            {
+                return Action::Search;
+            }
+        }
         if self.partial {
-            ui.label(crate::i18n::tr("Источник вернул часть списка или в нём больше 5000 позиций.", "The source returned a partial list or the list exceeds 5,000 items."));
+            ui.label(crate::i18n::tr("Не удалось подтвердить полноту списка. Проверьте треки перед сохранением.", "The list may be incomplete. Review the tracks before saving."));
             ui.checkbox(
                 &mut self.confirm_partial,
                 crate::i18n::tr("Создать из доступной части списка", "Use the available part of the list"),
@@ -110,12 +149,25 @@ impl Report {
             );
         }
         ui.add_space(8.);
+        ui.separator();
+        ui.add_space(6.);
+        ui.label(RichText::new(crate::i18n::tr("Куда сохранить", "Save to")).font(font("bold", 16.)).color(c.primary));
         let target = lists.iter().find(|p| self.target.as_ref() == Some(&p.id));
+        let favorite = crate::i18n::tr("Любимое", "Favorites");
         ComboBox::from_id_salt("import-target")
-            .selected_text(target.map_or(crate::i18n::tr("Новый плейлист", "New playlist"), |p| &p.name))
-            .width(w.min(320.))
+            .selected_text(if self.target.as_deref() == Some(FAVORITES) {
+                favorite
+            } else {
+                target.map_or(
+                    crate::i18n::tr("Новый плейлист", "New playlist"),
+                    |p| &p.name,
+                )
+            })
+            .width(w.min(360.))
+            .truncate()
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.target, None, crate::i18n::tr("Новый плейлист", "New playlist"));
+                ui.selectable_value(&mut self.target, Some(FAVORITES.into()), favorite);
                 for p in lists.iter().filter(|p| p.native) {
                     ui.selectable_value(&mut self.target, Some(p.id.clone()), &p.name);
                 }
@@ -123,23 +175,35 @@ impl Report {
         if self.target.is_none() {
             ui.add(
                 TextEdit::singleline(&mut self.name)
+                    .margin(Margin::symmetric(10, 7))
                     .hint_text(crate::i18n::tr("Название плейлиста", "Playlist name"))
                     .char_limit(200)
-                    .desired_width(w.min(360.)),
+                    .desired_width((w - 20.).min(340.)),
             );
+        } else if self.target.as_deref() == Some(FAVORITES) {
+            ui.weak(crate::i18n::tr(
+                "Лайки останутся в MORA. Уже оценённые записи пропускаются.",
+                "Likes stay in MORA. Already rated tracks are skipped.",
+            ));
         } else {
             ui.weak(crate::i18n::tr("Записи, уже добавленные в этот плейлист, будут пропущены.", "Tracks already added to this playlist will be skipped."));
         }
         let count = matched + if self.with_uncertain { uncertain } else { 0 };
+        self.sync.options(
+            ui,
+            self.target.is_none() && !self.partial && missing == 0 && uncertain == 0,
+        );
         let can_save = enabled
             && self.picking.is_none()
             && count > 0
             && (!self.partial || self.confirm_partial)
             && (self.target.is_some() || !self.name.trim().is_empty());
         ui.add_space(12.);
-        let submit = row(ui, 244_f32.min(w), 38.);
+        let submit = row(ui, 252_f32.min(w), 44.);
         let text = if self.target.is_none() {
             crate::i18n::format_tr!("Создать плейлист · {count}", "Create playlist · {count}")
+        } else if self.target.as_deref() == Some(FAVORITES) {
+            crate::i18n::tr("Добавить в любимое", "Add to Favorites").into()
         } else {
             crate::i18n::tr("Добавить в плейлист", "Add to playlist").into()
         };
@@ -276,7 +340,7 @@ impl Row {
             let caption = match self.choice {
                 Some(Choice::Source(_)) => crate::i18n::tr("Из плейлиста", "From playlist").to_owned(),
                 Some(Choice::Manual(_)) => crate::i18n::tr("Выбрано вами", "Your choice").to_owned(),
-                Some(Choice::Local(_, score)) => format!(
+                Some(Choice::Local(_, score) | Choice::Online(_, score)) => format!(
                     "{} · {score}%",
                     if self.uncertain() {
                         crate::i18n::tr("Проверьте", "Review")
@@ -314,12 +378,25 @@ impl Row {
                 true,
             )
             .clicked()
-            && let Some(Choice::Local(id, _)) = self.choice.take()
         {
-            self.choice = Some(Choice::Manual(id));
+            self.choice = match self.choice.take() {
+                Some(Choice::Local(id, _)) => Some(Choice::Manual(id)),
+                Some(Choice::Online(track, _)) => Some(Choice::Online(track, 100)),
+                other => other,
+            };
         }
-        if matches!(self.choice, Some(Choice::Local(..) | Choice::Manual(_)))
-            && icon_button(ui, p, crate::i18n::tr("Не добавлять", "Skip"), icon::X, 17., false).clicked()
+        if matches!(
+            self.choice,
+            Some(Choice::Local(..) | Choice::Manual(_) | Choice::Online(..))
+        ) && icon_button(
+            ui,
+            p,
+            crate::i18n::tr("Не добавлять", "Skip"),
+            icon::X,
+            17.,
+            false,
+        )
+        .clicked()
         {
             self.choice = None;
         }

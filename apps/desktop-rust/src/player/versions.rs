@@ -5,6 +5,7 @@ impl Playback {
     /// transport settings and library entries unchanged.
     pub(crate) fn play_instead(&mut self, mut t: Track) {
         t.clear_queue_context();
+        t.exact_source = true;
         if self.current().is_none() {
             self.start(vec![t], 0);
             return;
@@ -24,7 +25,8 @@ pub(crate) struct Preview {
     resume: Option<(usize, i64, String, f32)>,
 }
 impl Preview {
-    pub fn new(main: &mut Playback, t: Track) -> Self {
+    pub fn new(main: &mut Playback, mut t: Track) -> Self {
+        t.exact_source = true;
         let resume = if !main.paused
             && !main.dormant
             && let Some(id) = main.current().map(|t| t.id.clone())
@@ -68,6 +70,7 @@ fn preview_respects_new_playback_intent_and_once_preserves_the_queue() {
     let mut p = Playback::new(&Value::Null);
     p.start(vec![sample("a"), sample("b"), sample("c")], 1);
     let listen = Preview::new(&mut p, sample("d"));
+    assert!(listen.player.current().unwrap().exact_source);
     assert!(p.paused);
     listen.stop(&mut p);
     assert!(!p.paused);
@@ -77,6 +80,7 @@ fn preview_respects_new_playback_intent_and_once_preserves_the_queue() {
     listen.stop(&mut p);
     assert!(p.paused);
     p.play_instead(sample("d"));
+    assert!(p.current().unwrap().exact_source);
     assert_eq!(p.index, 2);
     assert_eq!(
         p.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),

@@ -3,6 +3,8 @@ use super::*;
 use serde_json::json;
 use std::collections::HashSet;
 mod playlist;
+pub(crate) mod artist;
+pub(crate) mod discovery;
 
 async fn request(c: &Client, endpoint: &str, mut body: Value) -> Result<Value> {
     let origin = "https://music.youtube.com";
@@ -74,10 +76,21 @@ fn row(v: &Value, kind: Catalog) -> Option<Track> {
             continue;
         };
         match run.pointer("/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType").and_then(Value::as_str){
-            Some("MUSIC_PAGE_TYPE_ARTIST"|"MUSIC_PAGE_TYPE_USER_CHANNEL")=>artists.push(name),
+            Some("MUSIC_PAGE_TYPE_ARTIST"|"MUSIC_PAGE_TYPE_USER_CHANNEL")=>{
+                artists.push(name);
+                if kind == Catalog::Music
+                    && let Some(id) = run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()
+                    && artist::channel(id)
+                {
+                    t.artist_links.push((name.into(), id.into()));
+                }
+            },
             Some("MUSIC_PAGE_TYPE_ALBUM")=>t.album=name.into(),
             _=>{}
         }
+    }
+    if t.artist_links.len() != artists.len() {
+        t.artist_links.clear();
     }
     let line = text(meta);
     let mut fields = line.split(" • ");
@@ -319,28 +332,35 @@ async fn open(
         let response = super::media_with_ua(c, kind, target.clone(), ua).await?;
         Media::new(response, stop.clone())?.prime().await
     };
-    let result = match tokio::time::timeout(Duration::from_secs(3), attempt(client, url)).await {
+    // Metadata and media share a six-second startup budget. A sequential
+    // 3s + 5s retry used to cancel before the second CDN could even start.
+    let result = match tokio::time::timeout(Duration::from_secs(2), attempt(client, url)).await {
         Ok(Ok(stream)) => return Ok((url.clone(), stream)),
         Ok(Err(err)) if !retry_transport(&err) => Err(err),
-        _ => tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?, url))
-            .await
-            .context(crate::i18n::tr(
-                "YouTube · сервер аудио не ответил вовремя (googlevideo.com)",
-                "YouTube · audio server timed out (googlevideo.com)",
-            ))?,
+        _ => {
+            let client = alternate_client()?;
+            let retry = async |target: &Url| {
+                attempt(&client, target)
+                    .await
+                    .map(|stream| (target.clone(), stream))
+            };
+            let alternate = alternate_cdn_url(url, kind);
+            let request = async {
+                if let Some(alt) = &alternate {
+                    fallback(retry(url), retry(alt)).await
+                } else {
+                    retry(url).await
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(4), request)
+                .await
+                .context(crate::i18n::tr(
+                    "YouTube · сервер аудио не ответил вовремя (googlevideo.com)",
+                    "YouTube · audio server timed out (googlevideo.com)",
+                ))?
+        }
     };
-    let err = match result {
-        Ok(stream) => return Ok((url.clone(), stream)),
-        Err(err) => err,
-    };
-    if retry_transport(&err)
-        && let Some(alt) = alternate_cdn_url(url, kind)
-        && let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?, &alt)).await
-    {
-        return Ok((alt, stream));
-    }
-    Err(err).map_err(|err| {
+    result.map_err(|err| {
         let Some(e) = err.downcast_ref::<reqwest::Error>() else { return err };
         let reason = if let Some(status) = e.status() {
             format!("HTTP {}", status.as_u16())
@@ -371,9 +391,17 @@ pub async fn audio(
     use std::time::Instant;
     if let Some(entry) = public::cached(kind, id, quality)
         && let Ok(Ok((working, stream))) =
-            tokio::time::timeout(Duration::from_secs(4), open(&c, kind, &entry.0, entry.1.as_deref(), &stop)).await
+            tokio::time::timeout(Duration::from_secs(4), open(&c, kind, &entry.url, entry.ua.as_deref(), &stop)).await
     {
-        public::remember(kind, id, quality, (working, entry.1, Instant::now()));
+        public::remember(
+            kind,
+            id,
+            quality,
+            public::StreamEntry {
+                url: working,
+                ..entry
+            },
+        );
         return Ok(stream);
     }
 
@@ -419,7 +447,17 @@ pub async fn audio(
             };
             let url = audio_url(&v, kind, quality)?;
             let (working, stream) = open(&c, kind, &url, ua, &stop).await.ok()?;
-            public::remember(kind, id, quality, (working, ua.map(str::to_owned), Instant::now()));
+            public::remember(
+                kind,
+                id,
+                quality,
+                public::StreamEntry {
+                    url: working,
+                    ua: ua.map(str::to_owned),
+                    at: Instant::now(),
+                    hls: false,
+                },
+            );
             Some(stream)
         };
         tokio::time::timeout(Duration::from_secs(6), attempt)
@@ -435,7 +473,17 @@ pub async fn audio(
 
     let (url, ua) = public::youtube_stream(kind, id, quality).await?;
     let (working, stream) = open(&c, kind, &url, ua.as_deref(), &stop).await?;
-    public::remember(kind, id, quality, (working, ua, Instant::now()));
+    public::remember(
+        kind,
+        id,
+        quality,
+        public::StreamEntry {
+            url: working,
+            ua,
+            at: Instant::now(),
+            hls: false,
+        },
+    );
     Ok(stream)
 }
 #[cfg(test)]

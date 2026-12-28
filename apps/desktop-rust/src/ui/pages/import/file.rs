@@ -1,5 +1,7 @@
 //! Parse playlist exports as metadata only. In particular, paths and links
 //! inside a playlist are never opened, fetched or handed to a decoder.
+//! Parse playlist exports as metadata only. In particular, paths and links
+//! inside a playlist are never opened, fetched or handed to a decoder.
 use super::{Item, LIMIT};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -71,8 +73,21 @@ fn duration(s: &str, ms: bool) -> f32 {
     if n.is_finite() { n.max(0.) } else { 0. }
 }
 
+pub(super) fn pasted(text: &str) -> Vec<Item> {
+    text.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(split)
+        .filter(|t| !t.title.is_empty())
+        .take(LIMIT + 1)
+        .collect()
+}
+
 fn split(text: &str) -> Item {
-    let (artist, title) = text.split_once(" - ").unwrap_or(("", text));
+    let (artist, title) = [" - ", " — ", " – ", "\t"]
+        .into_iter()
+        .find_map(|sep| text.split_once(sep))
+        .unwrap_or(("", text));
     Item {
         artist: artist.trim().into(),
         title: title.trim().into(),

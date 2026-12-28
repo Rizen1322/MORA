@@ -345,7 +345,7 @@ pub(in crate::ui) fn track(
                 {
                     action = Some(Action::Postcard);
                 }
-                if m.item(icon::SWAP, crate::i18n::tr("Заменить трек", "Replace track")) {
+                if m.item(icon::SWAP, crate::i18n::tr("Другой источник", "Other source")) {
                     action = Some(Action::Replace);
                 }
                 m.separator();

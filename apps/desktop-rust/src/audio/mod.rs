@@ -42,6 +42,7 @@ struct Deck {
     index: usize,
     track_id: String,
     version_hash: Option<String>,
+    alternative: Option<Box<Track>>,
     token: String,
     pcm: Option<Pcm>,
     analysis: Arc<Value>,
@@ -53,12 +54,18 @@ impl Deck {
     fn new(
         index: usize,
         t: &Track,
-        version: Option<Track>,
+        mut version: Option<Track>,
         store: &Store,
         quality: sound::Quality,
         uncensored: bool,
         analyze: bool,
     ) -> Self {
+        if t.exact_source {
+            version = None;
+        }
+        if let Some(selected) = &mut version {
+            selected.exact_source = true;
+        }
         let media = version.as_ref().unwrap_or(t);
         let cached = if media.source.mixable() {
             store.analysis(&media.hash).ok().flatten()
@@ -82,6 +89,7 @@ impl Deck {
                 store.dir.clone(),
             ),
             version_hash: version.map(|v| v.hash),
+            alternative: None,
             analysis: Arc::new(cached.unwrap_or_default()),
         }
     }
@@ -99,6 +107,7 @@ pub enum Event {
     Position(f32),
     Swapped { index: usize, skipped: bool },
     Analyzed(usize),
+    Alternative(usize, Box<Track>),
     Transition(Value, Value),
     Ended,
     Error(String),
@@ -709,9 +718,23 @@ impl Session {
             let t = &mut queue[d.index];
             while let Some(update) = d.job.poll() {
                 match update {
+                    Update::Alternative(replacement) => d.alternative = Some(replacement),
                     Update::Primed(pcm) | Update::Decoded(pcm) => {
                         if pcm.growing() && slot == self.front && position > 0. {
                             continue;
+                        }
+                        // Wait for playable PCM before offering to remember an alternate.
+                        // Never write its analysis under the original recording hash.
+                        if let Some(replacement) = d.alternative.take() {
+                            d.version_hash = Some(replacement.hash.clone());
+                            d.analysis = Arc::new(
+                                store
+                                    .analysis(&replacement.hash)
+                                    .ok()
+                                    .flatten()
+                                    .unwrap_or_default(),
+                            );
+                            out.push(Event::Alternative(d.index, replacement));
                         }
                         if !pcm.growing() {
                             t.duration = pcm.seconds() as f32;

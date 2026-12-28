@@ -27,7 +27,9 @@ pub struct Playback {
     pub radio: Option<crate::radio::Session>,
     pub auto_radio_checked: bool,
     end_deferred: bool,
-    remote_failures: usize,
+    failed_preload: Option<Source>,
+    pub(crate) unavailable_ids: std::collections::HashSet<String>,
+    pub(crate) alternatives: std::collections::HashMap<String, Box<Track>>,
     pub repeat: crate::spotify::Repeat,
     pub shuffled: bool,
     undo: Option<Vec<Track>>,
@@ -60,7 +62,9 @@ impl Playback {
             radio: None,
             auto_radio_checked: false,
             end_deferred: false,
-            remote_failures: 0,
+            failed_preload: None,
+            unavailable_ids: Default::default(),
+            alternatives: Default::default(),
             repeat: Default::default(),
             shuffled: false,
             undo: None,
@@ -248,7 +252,7 @@ impl Playback {
         self.play_at_cursor();
     }
     pub(crate) fn play_at_cursor(&mut self) {
-        self.remote_failures = 0;
+        self.failed_preload = None;
         self.dormant = false;
         self.paused = false;
         if self.streaming() {
@@ -370,28 +374,40 @@ impl Playback {
             sp.control(Control::Volume((self.volume * 100.).round() as u8));
         }
     }
-    fn can_auto_advance(&self) -> bool {
-        self.remote_failures < 3
+    fn can_preload(&self) -> bool {
+        self.failed_preload.as_ref().is_none_or(|failed| {
+            next_index(&self.queue, self.index, self.repeat, false)
+                .is_none_or(|i| !failed.same_recording(&self.queue[i].source))
+        })
     }
 
     pub fn unavailable(&mut self, index: usize, fallback: Vec<Track>) {
-        // A station can keep replenishing the queue with inaccessible tracks.
-        if matches!(self.queue[index].source, Source::Remote(..)) {
-            self.remote_failures += 1;
+        let current = index == self.index;
+        let track = &self.queue[index];
+        if matches!(track.source, Source::Remote(..)) && fallback.is_empty() {
+            self.alternatives.remove(&track.id);
+            self.unavailable_ids.insert(track.id.clone());
+            if current {
+                let position = self.pos;
+                self.halt("unavailable");
+                self.pos = position;
+                self.dormant = true;
+                self.error.push_str(crate::i18n::tr(
+                    " · Нажмите «Воспроизвести», чтобы повторить.",
+                    " · Press Play to retry.",
+                ));
+            } else {
+                // Don't retry every frame. A manual or natural advance gets a fresh attempt.
+                self.failed_preload = Some(track.source.clone());
+                if let Some(session) = &mut self.local {
+                    session.discard_preload();
+                }
+            }
+            return;
         }
         self.undo = None;
-        let current = index == self.index;
         if current {
             self.halt("unavailable");
-            if !self.can_auto_advance() {
-                self.dormant = true;
-                self.radio = None;
-                self.error.push_str(crate::i18n::tr(
-                    " · Несколько треков подряд недоступны. Нажмите «Воспроизвести», чтобы повторить.",
-                    " · Several tracks in a row are unavailable. Press Play to retry.",
-                ));
-                return;
-            }
         } else if let Some(session) = &mut self.local {
             session.discard_preload();
         }
@@ -416,9 +432,7 @@ impl Playback {
         if current {
             if index < self.queue.len() {
                 let message = std::mem::take(&mut self.error);
-                let failures = self.remote_failures;
                 self.select(index);
-                self.remote_failures = failures;
                 if self.error.is_empty() {
                     self.error = message;
                 }
@@ -449,7 +463,7 @@ impl Playback {
             ended = true;
         }
         if !self.streaming() && !ended {
-            let allow_preload = self.can_auto_advance();
+            let allow_preload = self.can_preload();
             let session = self.local.get_or_insert_with(|| {
                 let mut session = audio::Session::new(
                     self.index,
@@ -487,11 +501,12 @@ impl Playback {
                     Event::Position(pos) => {
                         self.pos = pos;
                         if self.started == 0 && pos > 0. {
+                            self.unavailable_ids.remove(&self.queue[self.index].id);
                             self.started = store::now()
                         }
                     }
                     Event::Swapped { index, skipped } => {
-                        self.remote_failures = 0;
+                        self.failed_preload = None;
                         self.auto_radio_checked = false;
                         self.undo = None;
                         self.record(if skipped { "skip" } else { "transition" });
@@ -515,8 +530,15 @@ impl Playback {
                         self.repeat = crate::spotify::Repeat::Off;
                         self.error = message;
                     }
+                    Event::Alternative(index, track) => {
+                        let id = self.queue[index].id.clone();
+                        self.unavailable_ids.remove(&id);
+                        self.alternatives.insert(id, track);
+                    }
                     Event::Unavailable(index, message) => {
-                        self.error = message;
+                        if index == self.index || !matches!(self.queue[index].source, Source::Remote(..)) {
+                            self.error = message;
+                        }
                         return Some(index);
                     }
                     Event::Error(e) => self.error = e,
@@ -569,14 +591,12 @@ fn unavailable_preloads_leave_the_playing_track_alone_until_next() {
         0,
     );
     player.pos = 10.;
-    for _ in 0..3 {
-        assert!(player.can_auto_advance());
-        player.unavailable(1, vec![]);
-    }
-    assert!(!player.can_auto_advance());
+    player.unavailable(1, vec![]);
+    assert_eq!(player.queue.len(), 5);
+    assert!(!player.can_preload());
     assert_eq!((player.index, player.pos), (0, 10.));
     assert!(!player.paused && !player.dormant);
     player.step(1);
     assert_eq!(player.index, 1);
-    assert!(player.can_auto_advance());
+    assert!(player.can_preload());
 }

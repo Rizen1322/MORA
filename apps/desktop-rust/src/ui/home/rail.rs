@@ -259,7 +259,7 @@ impl Mora {
             if self.page != Page::Online(Catalog::Yandex) {
                 self.switch_page(Page::Online(Catalog::Yandex));
             }
-            self.open_yandex_card(card);
+            self.open_catalog_card(card);
         }
     }
 

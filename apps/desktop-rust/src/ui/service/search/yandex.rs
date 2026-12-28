@@ -34,6 +34,7 @@ fn receive(ui: &Ui, pending: &mut Option<Pending>) -> Option<Result<Results, Str
 pub(super) struct Board {
     pub(super) view: Option<View>,
     pub(super) pending: Option<Pending>,
+    music: bool,
     releases: Option<Pending>,
     release_page: u32,
     release_error: Option<String>,
@@ -60,6 +61,10 @@ impl Board {
             self.expanded = false;
             self.release_error = None;
             self.releases = None;
+            if self.music && let View::Detail(card) = view {
+                self.pending = Some(request(catalog::music_artist::load(card)));
+                return;
+            }
             if let View::Detail(card) = &view
                 && card.kind == Kind::Artist
             {
@@ -150,11 +155,12 @@ impl Board {
 }
 
 impl Mora {
-    pub(in crate::ui) fn open_yandex_card(&mut self, card: Card) {
+    pub(in crate::ui) fn open_catalog_card(&mut self, card: Card) {
         self.results.clear();
         self.yandex_likes = None;
         self.online_playlists.clear();
         let board = &mut self.shell.search.yandex;
+        board.music = self.page == Page::Online(Catalog::Music);
         if let Some(previous) = board.view.take() {
             board.previous.push(previous);
         }
@@ -223,19 +229,33 @@ impl Mora {
         self.request_yandex();
     }
 
-    pub(super) fn yandex_detail_open(&self) -> bool {
+    pub(super) fn catalog_detail_open(&self) -> bool {
         matches!(self.shell.search.yandex.view, Some(View::Detail(_)))
     }
 
-    pub(in crate::ui) fn close_yandex_detail(&mut self) -> bool {
-        if !self.yandex_detail_open() {
+    pub(in crate::ui) fn close_catalog_detail(&mut self) -> bool {
+        if !self.catalog_detail_open() {
             return false;
         }
-        self.shell.search.yandex.previous.clear();
-        self.shell.search.yandex.view = None;
-        self.shell.search.yandex.pending = None;
+        self.shell.search.yandex = Default::default();
         self.results.clear();
         true
+    }
+
+    pub(super) fn music_artist_hit(&mut self, ui: &mut Ui) -> bool {
+        let query = normalize(&self.query);
+        if query.is_empty() || self.pending.is_some() {
+            return false;
+        }
+        let Some((name, id)) = self.results.iter().flat_map(|t| &t.artist_links)
+            .find(|(name, _)| normalize(name) == query) else { return false };
+        let card = catalog::music_artist::card(name, Some(id));
+        ui.add_space(16.);
+        if hero(ui, &card) {
+            self.open_catalog_card(card);
+            return true;
+        }
+        false
     }
 
     pub(super) fn yandex_results(&mut self, ui: &mut Ui) {
@@ -281,6 +301,11 @@ impl Mora {
         {
             self.recent_searches(ui);
         }
+        self.catalog_sections(ui);
+    }
+
+    pub(super) fn catalog_sections(&mut self, ui: &mut Ui) {
+        let page = self.page;
         let mut board = std::mem::take(&mut self.shell.search.yandex);
         let old = self.results.len();
         board.poll(ui, &mut self.results);
@@ -303,7 +328,7 @@ impl Mora {
             self.shell.search.yandex.previous = board.previous;
             return;
         }
-        if self.page != Page::Online(Catalog::Yandex) || self.store.accounts.yandex.is_none() {
+        if self.page != page || (!board.music && self.store.accounts.yandex.is_none()) {
             return;
         }
         if matches!(
@@ -329,6 +354,11 @@ impl Mora {
                 self.results.clear();
                 board.load(self.store.accounts.clone(), View::Detail(item), 0);
             }
+            Some(Open::Search) if board.music => {
+                self.results.clear();
+                self.shell.focus_search = true;
+                return;
+            }
             Some(Open::Search) => {
                 self.shell.search.scope = Scope::All;
                 self.request_yandex();
@@ -338,6 +368,14 @@ impl Mora {
                 if let Some(view) = board.previous.pop() {
                     self.results.clear();
                     board.load(self.store.accounts.clone(), view, 0);
+                } else if board.music {
+                    self.results.clear();
+                    if self.query.trim().is_empty() {
+                        self.music_artist_back();
+                    } else {
+                        self.request();
+                    }
+                    return;
                 } else {
                     self.request_yandex();
                     return;
@@ -404,7 +442,7 @@ impl Mora {
             _ => None,
         };
         if b.pending.is_some() && b.page == 0 {
-            section(ui, crate::i18n::tr("Яндекс Музыка", "Yandex Music"), None, rows::waiting);
+            section(ui, if b.music { Catalog::Music.name() } else { Catalog::Yandex.name() }, None, rows::waiting);
             return None;
         }
         if all && let Some(kind) = b.best {
@@ -565,9 +603,14 @@ impl Mora {
         } else if detail != Some(Kind::Artist) && b.popular == 0 && b.more && more_button(ui) {
             return Some(Open::Page(b.page + 1));
         }
-        if let View::Detail(card) = view {
+        if let View::Detail(card) = view && !card.url.is_empty() {
             ui.add_space(18.);
-            if ui.link(crate::i18n::tr("Открыть на Яндекс Музыке ↗", "Open in Yandex Music ↗")).clicked() {
+            let label = if b.music {
+                crate::i18n::tr("Открыть в YouTube Music ↗", "Open in YouTube Music ↗")
+            } else {
+                crate::i18n::tr("Открыть на Яндекс Музыке ↗", "Open in Yandex Music ↗")
+            };
+            if ui.link(label).clicked() {
                 ui.ctx().open_url(OpenUrl::new_tab(card.url.clone()));
             }
         }
@@ -617,8 +660,12 @@ fn art(ui: &Ui, r: Rect, item: &Card) {
     };
     ui.painter().rect_filled(r, radius, c.card);
     if let Some(url) = item.image.as_deref() {
-        Image::new(url)
-            .texture_options(TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)))
+        let mut photo = Image::new(url);
+        if round && let Ok(load::ImagePoll::Ready { image }) = ui.ctx().try_load_image(url, Default::default()) {
+            let size = vec2(image.width() as f32, image.height() as f32);
+            photo = photo.uv(Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(size.min_elem()) / size));
+        }
+        photo.texture_options(TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)))
             .corner_radius(radius)
             .paint_at(ui, r);
     } else {
@@ -783,6 +830,36 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         m.shell.search.yandex.pending = Some(rx);
         assert!(tx.send(Ok(data)).is_ok());
+    }
+
+    #[test]
+    fn music_artist_shows_release_and_radio_controls_without_a_yandex_account() {
+        for width in [590., 1048.] {
+            let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+            m.switch_page(Page::Online(Catalog::Music));
+            let artist = catalog::music_artist::card("Solo", Some("UCsolo"));
+            m.shell.search.yandex = Board {
+                music: true,
+                view: Some(View::Detail(artist)),
+                ..Default::default()
+            };
+            let mut song = Catalog::Music.track("abcdefghijk", "Song").unwrap();
+            song.artist = "Solo".into();
+            response(&mut m, Results {
+                tracks: vec![song],
+                popular: 5,
+                cards: vec![Card {
+                    kind: Kind::Album, title: "Record".into(), caption: "2025".into(),
+                    url: "https://music.youtube.com/browse/MPREabc".into(), image: None,
+                }, catalog::music_artist::card("Guest", Some("UCguest"))],
+                ..Default::default()
+            });
+            let screen = render(&mut m, width);
+            for text in ["Solo", "Song", "Record", "Guest", crate::i18n::tr("Радио артиста", "Artist radio")] {
+                assert!(screen.iter().any(|s| s == text), "{screen:?}");
+            }
+            assert!(screen.iter().all(|text| !text.contains(Catalog::Yandex.name())));
+        }
     }
 
     #[test]

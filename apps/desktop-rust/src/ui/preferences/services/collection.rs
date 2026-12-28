@@ -130,7 +130,7 @@ impl Mora {
                     if button(ui, crate::i18n::tr("Открыть каталог", "Open catalog"), false, true) {
                         self.switch_page(Page::Online(Catalog::Yandex));
                         if let Preview::Tracks(title, url) = &preview {
-                            self.open_yandex_card(Card {
+                            self.open_catalog_card(Card {
                                 kind: Kind::Playlist,
                                 title: title.clone(),
                                 url: url.clone(),

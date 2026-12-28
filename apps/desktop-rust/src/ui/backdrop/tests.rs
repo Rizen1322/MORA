@@ -209,3 +209,53 @@ fn every_preset_paints_and_paused_views_stop_requesting_frames() {
         assert_eq!(still.phase, render(*style, time + 6., true).phase);
     }
 }
+
+#[test]
+fn reopening_after_a_hidden_track_change_starts_on_the_current_cover() {
+    let ctx = Context::default();
+    let mut player = Playback::new(&serde_json::Value::Null);
+    for id in ["first", "second"] {
+        let mut track = Track::new(
+            id.into(),
+            crate::library::Source::File(id.into()),
+            id.into(),
+        );
+        track.cover = Some(format!("bytes://{id}.png"));
+        player.queue.push(track);
+    }
+    let render = |player: &Playback| {
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                paint(
+                    ui,
+                    ui.max_rect(),
+                    player,
+                    Color32::BLUE,
+                    &PlayerLayout::default(),
+                    false,
+                    100,
+                );
+            });
+        });
+        ctx.data(|d| d.get_temp::<Stage>(Id::new("full-player-backdrop")))
+            .unwrap()
+    };
+    egui_extras::install_image_loaders(&ctx);
+    for (name, color) in [("first", [255, 0, 0]), ("second", [0, 0, 255])] {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb(color));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        ctx.include_bytes(format!("bytes://{name}.png"), bytes.into_inner());
+    }
+    let first = render(&player).art.from.unwrap().id;
+    let _ = ctx.run(RawInput::default(), |_| {});
+    player.index = 1;
+    let reopened = render(&player);
+    let current = reopened.art.from.unwrap().id;
+    assert_ne!(current, first);
+    assert!(reopened.art.to.is_none());
+    player.index = 0;
+    let visible = render(&player);
+    assert_eq!(visible.art.from.unwrap().id, current);
+    assert_eq!(visible.art.to.unwrap().id, first);
+}

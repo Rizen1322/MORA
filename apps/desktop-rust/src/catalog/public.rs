@@ -115,7 +115,7 @@ async fn resolve(kind: Catalog, args: &[&str], target: &str) -> Result<String> {
             "--no-warnings",
             "--no-progress",
             "--socket-timeout",
-            "8",
+            if sc_search { "3" } else { "8" },
             "--retries",
             "1",
         ])
@@ -209,8 +209,24 @@ async fn run(
     Ok(String::from_utf8(stdout)?)
 }
 
+// Music and YouTube share IDs, access rules, and CDN credentials here.
+pub(super) fn stream_kind(kind: Catalog) -> Catalog {
+    if kind == Catalog::Music {
+        Catalog::YouTube
+    } else {
+        kind
+    }
+}
+
 type StreamKey = (Catalog, String, u8);
-type StreamEntry = (Url, Option<String>, std::time::Instant);
+// Include the HLS flag even when the URL has no extension and the
+// server returns a generic application/octet-stream content type.
+pub(super) struct StreamEntry {
+    pub url: Url,
+    pub ua: Option<String>,
+    pub at: std::time::Instant,
+    pub hls: bool,
+}
 
 fn stream_cache() -> &'static std::sync::Mutex<std::collections::HashMap<StreamKey, StreamEntry>> {
     static CACHE: std::sync::OnceLock<
@@ -225,19 +241,19 @@ pub fn cached(kind: Catalog, id: &str, quality: Quality) -> Option<StreamEntry> 
     stream_cache()
         .lock()
         .ok()?
-        .remove(&(kind, id.into(), quality as u8))
-        .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(600))
+        .remove(&(stream_kind(kind), id.into(), quality as u8))
+        .filter(|entry| entry.at.elapsed() < Duration::from_secs(600))
 }
 
 pub fn remember(kind: Catalog, id: &str, quality: Quality, entry: StreamEntry) {
     if let Ok(mut map) = stream_cache().lock() {
         if map.len() >= 128 {
-            map.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(600));
+            map.retain(|_, entry| entry.at.elapsed() < Duration::from_secs(600));
             if map.len() >= 128 {
                 map.clear();
             }
         }
-        map.insert((kind, id.into(), quality as u8), entry);
+        map.insert((stream_kind(kind), id.into(), quality as u8), entry);
     }
 }
 
@@ -315,6 +331,8 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
             let mut t = kind.track(&id, v["title"].as_str()?)?;
             t.artist = v["artist"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| v["artists"][0].as_str())
                 .or_else(|| v["uploader"].as_str())
                 .unwrap_or_default()
                 .into();
@@ -375,9 +393,19 @@ mod tests {
         }});
         let (url, ua) = youtube_link(Catalog::Music, &v).unwrap();
         assert_eq!(ua.as_deref(), Some("test agent"));
-        remember(Catalog::Music, "testheaders", Quality::High, (url, ua, std::time::Instant::now()));
+        remember(
+            Catalog::Music,
+            "testheaders",
+            Quality::High,
+            StreamEntry {
+                url,
+                ua,
+                at: std::time::Instant::now(),
+                hls: false,
+            },
+        );
         let cached = cached(Catalog::Music, "testheaders", Quality::High).unwrap();
-        assert_eq!(cached.1.as_deref(), Some("test agent"));
+        assert_eq!(cached.ua.as_deref(), Some("test agent"));
         v["http_headers"]["User-Agent"] = "ua\r\nCookie: secret".into();
         assert!(youtube_link(Catalog::YouTube, &v).unwrap().1.is_none());
         v["url"] = "https://googlevideo.com.evil.invalid/play".into();
@@ -390,10 +418,23 @@ mod tests {
         let id = "testcacheid";
         let url = Url::parse("https://cdn.googlevideo.com/track").unwrap();
         let now = std::time::Instant::now();
-        remember(kind, id, Quality::High, (url.clone(), None, now));
+        remember(
+            kind,
+            id,
+            Quality::High,
+            StreamEntry {
+                url: url.clone(),
+                ua: None,
+                at: now,
+                hls: false,
+            },
+        );
         assert!(cached(Catalog::SoundCloud, id, Quality::High).is_none());
         assert!(cached(kind, id, Quality::Economy).is_none());
-        assert_eq!(cached(kind, id, Quality::High).unwrap().0, url);
+        assert_eq!(
+            cached(Catalog::YouTube, id, Quality::High).unwrap().url,
+            url
+        );
         assert!(cached(kind, id, Quality::High).is_none());
     }
 

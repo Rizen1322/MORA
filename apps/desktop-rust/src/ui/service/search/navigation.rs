@@ -104,7 +104,7 @@ impl Mora {
         match &track.source {
             Source::Remote(Catalog::Yandex, id) => {
                 if let Some(card) = yandex_card(track, artist) {
-                    self.open_yandex_card(card);
+                    self.open_catalog_card(card);
                     return;
                 }
                 if !resolved {
@@ -149,6 +149,10 @@ impl Mora {
                 } else {
                     self.browse_spotify(spotify::View::Open(uri.clone()), false, same);
                 }
+            }
+            Source::Remote(Catalog::Music, _) if artist.is_some() => {
+                let name = artist.unwrap();
+                self.open_catalog_card(catalog::music_artist::card(name, artist_id(track, name)));
             }
             Source::Remote(kind, id) => {
                 self.shell.search.cancel();
@@ -281,5 +285,21 @@ mod tests {
             matches!(&app.shell.search.yandex.view,Some(View::Detail(card)) if card.url.ends_with("/album/27"))
         );
         app.shell.search.leave();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn music_artist_navigation_is_independent_of_yandex() {
+        use catalog::yandex::catalogue::View;
+        let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+        let mut t = Catalog::Music.track("abcdefghijk", "Song").unwrap();
+        t.artist_links = vec![("Artist".into(), "UCfirst".into()), ("Guest".into(), "UCsecond".into())];
+        app.open_track_artist(&t, "Guest");
+        assert_eq!(app.page, Page::Online(Catalog::Music));
+        assert!(matches!(&app.shell.search.yandex.view, Some(View::Detail(c)) if c.url=="https://music.youtube.com/channel/UCsecond"));
+        assert!(app.shell.search.yandex.pending.is_some());
+        app.search_music();
+        assert!(!app.catalog_detail_open());
+        assert!(app.pending.is_none());
+        assert_eq!(app.page, Page::Online(Catalog::Music));
     }
 }

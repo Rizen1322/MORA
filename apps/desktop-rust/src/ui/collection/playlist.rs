@@ -419,6 +419,9 @@ impl Mora {
             self.collection_bar(ui, true);
             ui.add_space(12.);
             self.collection_table(ui, false, true, start);
+            if list.native && self.filter.is_empty() && self.shell.collection.selection.is_none() {
+                self.playlist_suggestions(ui, &list);
+            }
         }
     }
 

@@ -156,7 +156,7 @@ fn similarity(a: Option<&Vector>, b: Option<&Vector>) -> f64 {
     (1. - (d / 9.).sqrt() * 2.2).clamp(0., 1.)
 }
 
-fn compatibility(a: Option<&Features>, b: Option<&Features>, mood: Mood, mix: bool) -> f64 {
+pub(crate) fn compatibility(a: Option<&Features>, b: Option<&Features>, mood: Mood, mix: bool) -> f64 {
     let (Some(a), Some(b)) = (a, b) else {
         return 0.5;
     };

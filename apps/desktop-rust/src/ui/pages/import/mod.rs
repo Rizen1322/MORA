@@ -1,19 +1,23 @@
 //! Import is a preview until the listener confirms. Reading a service inspects
-//! playlist metadata only. File matching runs offline against library IDs.
+//! metadata only. An explicit action is required to search by title and artist online.
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use std::collections::HashMap;
 use tokio::sync::oneshot;
 
 mod file;
+mod form;
 mod links;
 mod matching;
+mod public;
 mod report;
+mod sync;
 
 const LIMIT: usize = 5000;
+const FAVORITES: &str = "favorites";
 const RECENT: &str = "native:playlist-import:history";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Item {
     title: String,
     artist: String,
@@ -33,12 +37,15 @@ impl From<&Track> for Item {
     }
 }
 
+#[derive(Clone)]
 enum Choice {
+    Online(Box<Track>, u8),
     Source(Box<Track>),
     Local(String, u8),
     Manual(String),
 }
 
+#[derive(Clone)]
 struct Row {
     item: Item,
     choice: Option<Choice>,
@@ -49,17 +56,22 @@ type Library<'a> = HashMap<&'a str, &'a Track>;
 impl Row {
     fn track<'a>(&'a self, library: &Library<'a>) -> Option<&'a Track> {
         match self.choice.as_ref()? {
-            Choice::Source(t) => Some(t),
+            Choice::Source(t) | Choice::Online(t, _) => Some(t),
             Choice::Manual(id) | Choice::Local(id, _) => library.get(id.as_str()).copied(),
         }
     }
     fn uncertain(&self) -> bool {
-        matches!(self.choice, Some(Choice::Local(_, 0..=79)))
+        matches!(
+            self.choice,
+            Some(Choice::Local(_, 0..=79) | Choice::Online(_, 0..=79))
+        )
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Report {
+    sync: sync::Binding,
+    online: bool,
     name: String,
     source: &'static str,
     rows: Vec<Row>,
@@ -79,7 +91,10 @@ impl Report {
             .into_iter()
             .take(LIMIT)
             .map(|t| Row {
-                item: Item::from(&t),
+                item: Item {
+                    key: t.id.clone(),
+                    ..Item::from(&t)
+                },
                 choice: t.available.then(|| Choice::Source(Box::new(t))),
             })
             .collect();
@@ -92,12 +107,7 @@ impl Report {
         }
     }
 
-    fn save(
-        &self,
-        db: &store::Store,
-        playlists: &[store::Playlist],
-        library: &Library<'_>,
-    ) -> Result<String> {
+    fn selected(&self, library: &Library<'_>) -> Result<Vec<Track>> {
         ensure!(
             !self.partial || self.confirm_partial,
             "{}", crate::i18n::tr("Подтвердите создание из доступной части списка", "Confirm you want to use the available part of the list")
@@ -110,6 +120,54 @@ impl Report {
             .cloned()
             .collect();
         ensure!(!tracks.is_empty(), "{}", crate::i18n::tr("Выберите треки для плейлиста", "Choose tracks for the playlist"));
+        Ok(tracks)
+    }
+
+    fn save_favorites(&self, app: &mut Mora) -> Result<()> {
+        let library: Library<'_> = tracks(app).map(|t| (t.id.as_str(), t)).collect();
+        let known: Library<'_> = app.tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+        let mut likes = HashMap::new();
+        let mut changed = Vec::new();
+        let now = store::now();
+        for candidate in self.selected(&library)? {
+            let t = known
+                .get(candidate.id.as_str())
+                .copied()
+                .unwrap_or(&candidate);
+            if t.reaction != 0 || likes.contains_key(&t.id) {
+                continue;
+            }
+            let mut t = t.clone();
+            t.clear_queue_context();
+            t.unsaved = false;
+            t.reaction = 1;
+            t.liked_at = now - changed.len() as i64;
+            if t.added_at == 0 {
+                t.added_at = t.liked_at;
+            }
+            likes.insert(t.id.clone(), t.liked_at);
+            changed.push(t);
+        }
+        app.store.save_local_likes(&changed)?;
+        for t in app.results.iter_mut().chain(&mut app.player.queue) {
+            if let Some(at) = likes.get(&t.id) {
+                t.reaction = 1;
+                t.liked_at = *at;
+            }
+        }
+        app.tracks.retain(|t| !likes.contains_key(&t.id));
+        app.tracks.splice(..0, changed);
+        app.shell.home_stamp = None;
+        Ok(())
+    }
+
+    fn save(
+        &self,
+        db: &store::Store,
+        playlists: &[store::Playlist],
+        library: &Library<'_>,
+    ) -> Result<String> {
+        let tracks = self.selected(library)?;
         if let Some(id) = &self.target {
             let list = playlists
                 .iter()
@@ -125,6 +183,11 @@ impl Report {
 
 #[derive(Default)]
 pub(in crate::ui) struct PlaylistImport {
+    sync: sync::Manager,
+    pasted: String,
+    mode: form::Mode,
+    hint: Option<&'static str>,
+    progress: Option<(usize, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
     url: String,
     pending: Option<oneshot::Receiver<Result<Option<Report>>>>,
     report: Option<Report>,
@@ -160,14 +223,20 @@ impl PlaylistImport {
             Ok(Err(e)) => self.error = e.to_string(),
         }
         self.pending = None;
+        self.progress = None;
     }
 
     fn read_link(&mut self, app: &Mora, ctx: &Context) {
         let accounts = app.store.accounts.clone();
         let api = app.player.spotify.as_ref().map(|s| s.api.clone());
         let url = self.url.trim().to_owned();
+        let library: Vec<_> = tracks(app).map(matching::snapshot).collect();
         self.start(ctx, async move {
-            links::read(&url, accounts, api).await.map(Some)
+            let url = links::expand(url).await?;
+            let mut report = links::read(&url, accounts, api).await?;
+            report.sync.url = links::sync_url(&url);
+            report.resolve_local(&library);
+            Ok(Some(report))
         });
     }
 
@@ -198,91 +267,57 @@ impl PlaylistImport {
         self.poll();
         let c = palette(ui.ctx());
         let w = ui.available_width();
-        let size = (w / 11.6).clamp(23., 54.);
-        let title = row(ui, w, size * 1.11);
-        display(
-            ui,
-            title.left_center(),
-            crate::i18n::tr("Импорт плейлиста", "Import playlist"),
-            size * 0.985,
-            c.primary,
-            w,
-        );
-        ui.add_space(16.);
-        let intro = crate::i18n::tr("Вставьте ссылку на плейлист Яндекс Музыки, Spotify, YouTube или SoundCloud. \
-            С подключённым Spotify или Яндексом треки переносятся напрямую. \
-            Можно также загрузить CSV, JSON или M3U.", "Paste a Yandex Music, Spotify, YouTube or SoundCloud playlist link. \
-            If Spotify or Yandex is connected, tracks transfer directly. \
-            You can also upload a CSV, JSON or M3U file.");
-        ui.allocate_ui_with_layout(vec2(w.min(580.), 0.), Layout::top_down(Align::Min), |ui| {
-            ui.label(
-                RichText::new(intro)
-                    .size(14.)
-                    .line_height(Some(23.))
-                    .color(c.text),
-            );
-        });
-        ui.add_space(28.);
+        let size = (w / 12.).clamp(22., 42.);
+        let title = row(ui, w, size * 1.25);
+        display(ui, title.left_center(), crate::i18n::tr("Импорт музыки", "Import music"), size, c.primary, w);
         let busy = self.pending.is_some();
-        let field = row(ui, w.min(342.), 34.);
-        glyph(
-            ui,
-            field.left_center() + vec2(10., 0.),
-            icon::LINK,
-            20.,
-            c.text,
-        );
-        let input = Rect::from_min_max(field.min + vec2(20., 2.), field.max - vec2(98., 2.));
-        let response = ui.put(
-            input,
-            TextEdit::singleline(&mut self.url)
-                .hint_text(crate::i18n::tr("Ссылка на плейлист", "Playlist link"))
-                .char_limit(4096)
-                .desired_width(input.width())
-                .interactive(!busy),
-        );
-        let allowed = !busy && !self.url.trim().is_empty();
-        let button = rect(field.right_top() - vec2(96., 0.), 96., 34.);
-        let mut action = ui.new_child(UiBuilder::new().max_rect(button));
-        if !allowed {
-            action.disable();
-            action.multiply_opacity(0.55);
-        }
-        if solid_button(
-            &action,
-            button,
-            "read-link",
-            "",
-            if busy {
-                crate::i18n::tr("Читаем…", "Reading…")
-            } else {
-                crate::i18n::tr("Прочитать", "Read")
-            },
-            true,
-            true,
-        ) || allowed && response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-        {
-            self.read_link(app, ui.ctx());
-        }
-        ui.add_space(10.);
-        let file = row(ui, 148., 34.);
-        if solid_button(
-            ui,
-            file,
-            "open-import",
-            icon::FILE_ARROW_UP,
-            crate::i18n::tr("Выбрать файл", "Choose file"),
-            false,
-            !busy,
-        ) {
-            self.choose(app, ui.ctx());
+        if self.report.is_none() {
+            ui.label(RichText::new(crate::i18n::tr(
+                "Перенесите треки в MORA. Перед сохранением вы сможете проверить список.",
+                "Bring your tracks into MORA. Review the list before saving.",
+            )).size(14.).color(c.text));
+            ui.add_space(20.);
+            if ui.add_enabled_ui(!busy, |ui| self.form(ui)).inner {
+                match self.mode {
+                    form::Mode::Link => self.read_link(app, ui.ctx()),
+                    form::Mode::File => self.choose(app, ui.ctx()),
+                    form::Mode::Text => {
+                        let library: Vec<_> = tracks(app).map(matching::snapshot).collect();
+                        let text = self.pasted.clone();
+                        self.start(ui.ctx(), async move {
+                            let items = file::pasted(&text);
+                            ensure!(
+                                !items.is_empty(),
+                                "{}",
+                                crate::i18n::tr("Добавьте названия треков", "Enter track names")
+                            );
+                            Ok(Some(Report {
+                                source: crate::i18n::tr("Список", "Pasted list"),
+                                name: crate::i18n::tr("Мой плейлист", "My playlist").into(),
+                                partial: items.len() > LIMIT,
+                                rows: matching::resolve(items, &library),
+                                ..Default::default()
+                            }))
+                        });
+                    }
+                }
+            }
         }
         if self.pending.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.weak(crate::i18n::tr("Читаем список…", "Reading list…"));
+                if let Some((total, progress)) = &self.progress {
+                    let n = progress.load(std::sync::atomic::Ordering::Relaxed);
+                    ui.weak(crate::i18n::format_tr!(
+                        "Ищем треки · {n} / {total}",
+                        "Finding tracks · {n} / {total}"
+                    ));
+                } else {
+                    ui.weak(crate::i18n::tr("Читаем список…", "Reading list…"));
+                }
                 if ui.button(crate::i18n::tr("Отмена", "Cancel")).clicked() {
                     self.pending = None;
+                    self.progress = None;
                 }
             });
         }
@@ -293,15 +328,45 @@ impl PlaylistImport {
         ui.add_space(24.);
         if let Some(report) = &mut self.report {
             let library: Library<'_> = tracks(app).map(|t| (t.id.as_str(), t)).collect();
-            match report.show(ui, &library, &app.shell.playlists, !busy) {
+            match form::surface(ui).show(ui, |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    report.show(ui, &library, &app.shell.playlists, !busy)
+                }).inner
+            }).inner
+            {
+                report::Action::Search => {
+                    let mut next = report.clone();
+                    let accounts = app.store.accounts.clone();
+                    let total = next.rows.iter().filter(|r| r.choice.is_none()).count();
+                    let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                    self.progress = Some((total, progress.clone()));
+                    self.start(ui.ctx(), async move {
+                        next.search_missing(&accounts, &progress).await;
+                        Ok(Some(next))
+                    });
+                }
                 report::Action::Close => {
                     self.report = None;
                     self.error.clear();
+                }
+                report::Action::Save if report.target.as_deref() == Some(FAVORITES) => {
+                    match report.save_favorites(app) {
+                        Err(e) => self.error = e.to_string(),
+                        Ok(()) => {
+                            self.report = None;
+                            self.url.clear();
+                            self.hint = None;
+                            self.pasted.clear();
+                            self.error.clear();
+                            app.navigate(Page::Favorites);
+                        }
+                    }
                 }
                 report::Action::Save => {
                     match report.save(&app.store, &app.shell.playlists, &library) {
                         Err(e) => self.error = e.to_string(),
                         Ok(id) => {
+                            let linked = self.sync.bind(&app.store, &id, report);
                             let recent = self.history(&app.store);
                             recent.retain(|v| v != &id);
                             recent.insert(0, id.clone());
@@ -309,16 +374,25 @@ impl PlaylistImport {
                             let saved = app
                                 .store
                                 .save_outbox(RECENT, Some(serde_json::to_string(recent).unwrap()));
-                            self.error = saved.err().map(|e| e.to_string()).unwrap_or_default();
+                            self.error = linked
+                                .and(saved)
+                                .err()
+                                .map(|e| e.to_string())
+                                .unwrap_or_default();
                             self.report = None;
                             self.url.clear();
-                            app.open_list(&id);
+                            self.hint = None;
+                            self.pasted.clear();
+                            if self.error.is_empty() {
+                                app.open_list(&id);
+                            }
                         }
                     }
                 }
                 report::Action::None => {}
             }
         } else {
+            self.sync.show(app, ui);
             let recent = self.history(&app.store);
             let mut first = true;
             for id in recent {
@@ -337,25 +411,29 @@ impl PlaylistImport {
                 }
             }
         }
-        // Keep local audio ingestion independent of playlist metadata.
-        ui.add_space(16.);
-        ui.collapsing(
-            crate::i18n::tr("Добавить музыку с компьютера", "Add music from your computer"),
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(crate::i18n::tr("Выбрать файлы", "Choose files")).clicked() {
-                        app.choose_music(ui.ctx(), false);
+        if self.report.is_some() { return; }
+        let title = row(ui, w, 26.);
+        bold(ui, title.left_center(), crate::i18n::tr("Другие способы", "More options"), 18., c.primary, w);
+        ui.add_space(12.);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(10.);
+            for (icon, label, folder) in [
+                (icon::FILE_AUDIO, crate::i18n::tr("Выбрать файлы", "Choose files"), Some(false)),
+                (icon::FOLDER_OPEN, crate::i18n::tr("Добавить папку", "Add folder"), Some(true)),
+                (icon::PLUG, crate::i18n::tr("Подключить сервис", "Connect a service"), None),
+            ] {
+                let button = row(ui, if w >= 620. { (w - 20.) / 3. } else { w }, 46.);
+                if solid_button(ui, button, icon, icon, label, false, true) {
+                    if let Some(folder) = folder {
+                        app.choose_music(ui.ctx(), folder);
+                    } else {
+                        app.open_sources();
                     }
-                    if ui.button(crate::i18n::tr("Добавить папку", "Add folder")).clicked() {
-                        app.choose_music(ui.ctx(), true);
-                    }
-                });
-                ui.weak(crate::i18n::tr("Можно перетащить файлы и папки прямо в окно MORA.", "You can drag files and folders directly into MORA."));
-            },
-        );
-        ui.collapsing(crate::i18n::tr("Музыкальные сервисы", "Music services"), |ui| {
-            app.source_links(ui)
+                }
+            }
         });
+        ui.add_space(12.);
+        ui.weak(crate::i18n::tr("Файлы и папки можно перетащить прямо в окно MORA.", "You can drag files and folders directly into MORA."));
     }
 
     fn history(&mut self, db: &store::Store) -> &mut Vec<String> {
@@ -432,6 +510,30 @@ mod tests {
             updated.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             ["A", "A", "C", "B"]
         );
+    }
+
+    #[test]
+    fn pasted_lines_match_locally_and_favorites_remain_local_and_unique() {
+        let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+        let mut song = Catalog::SoundCloud.track("123", "Test").unwrap();
+        song.artist = "A".into();
+        let other = Catalog::Music.track("abcdefghijk", "Other").unwrap();
+        let mut disliked = other.clone();
+        disliked.reaction = -1;
+        app.tracks.push(disliked);
+        let items = file::pasted("A — Test\nA - Test\nB – Other");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].artist, "B");
+        let mut report = Report::direct("Test", vec![song.clone(), song.clone(), other], false);
+        report.rows[0].choice = None;
+        report.resolve_local(&[matching::snapshot(&song)]);
+        assert!(matches!(report.rows[0].choice, Some(Choice::Local(_, 100))));
+        report.save_favorites(&mut app).unwrap();
+        assert_eq!(app.tracks.len(), 2);
+        assert_eq!(app.tracks[0].reaction, 1);
+        assert_eq!(app.tracks[1].reaction, -1);
+        assert_eq!(app.store.tracks().unwrap()[0].reaction, 1);
+        assert!(app.store.playlists().unwrap().is_empty());
     }
 
     #[test]

@@ -123,7 +123,7 @@ pub async fn related(c: &Client, accounts: &Accounts, id: &str) -> Result<Vec<Tr
     .collect())
 }
 fn stream_urls(v: &Value, quality: Quality) -> Vec<(Url, bool)> {
-    let mut streams = [
+    let streams = [
         ("hls_aac_96_url", 96),
         ("hls_mp3_128_url", 128),
         ("progressive_mp3_128_url", 128),
@@ -137,15 +137,21 @@ fn stream_urls(v: &Value, quality: Quality) -> Vec<(Url, bool)> {
         allowed(&url, Catalog::SoundCloud.hosts()).then_some((url, key.starts_with("hls_"), rate))
     })
     .collect::<Vec<_>>();
+    ranked(streams, quality)
+}
+
+fn ranked(mut streams: Vec<(Url, bool, u64)>, quality: Quality) -> Vec<(Url, bool)> {
     streams.sort_by_key(|(_, hls, rate)| std::cmp::Reverse((quality.rank(rate * 1000), !hls)));
+    let mut seen = HashSet::new();
     streams
         .into_iter()
+        .filter(|(url, _, _)| seen.insert(url.clone()))
         .map(|(url, hls, _)| (url, hls))
         .collect()
 }
 
 fn public_stream_urls(formats: &Value, quality: Quality) -> Vec<(Url, bool)> {
-    let mut streams = rows(formats)
+    let streams = rows(formats)
         .iter()
         .filter_map(|f| {
             let id = f["format_id"].as_str()?;
@@ -165,8 +171,7 @@ fn public_stream_urls(formats: &Value, quality: Quality) -> Vec<(Url, bool)> {
             Some((url, hls, rate))
         })
         .collect::<Vec<_>>();
-    streams.sort_by_key(|(_, _, rate)| std::cmp::Reverse(quality.rank(rate * 1000)));
-    streams.into_iter().map(|(url, hls, _)| (url, hls)).collect()
+    ranked(streams, quality)
 }
 
 pub async fn audio(
@@ -181,7 +186,7 @@ pub async fn audio(
     if accounts.soundcloud.is_none()
         && let Some(entry) = public::cached(kind, id, quality)
         && let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_secs(4), open(entry.0.clone(), false)).await
+            tokio::time::timeout(Duration::from_secs(4), open(entry.url.clone(), entry.hls)).await
     {
         public::remember(kind, id, quality, entry);
         return Ok(stream);
@@ -209,7 +214,17 @@ pub async fn audio(
             .await
             .context(crate::i18n::tr("SoundCloud не ответил вовремя", "SoundCloud timed out"))??;
         if accounts.soundcloud.is_none() {
-            public::remember(kind, id, quality, (url, None, std::time::Instant::now()));
+            public::remember(
+                kind,
+                id,
+                quality,
+                public::StreamEntry {
+                    url,
+                    ua: None,
+                    at: std::time::Instant::now(),
+                    hls: playlist,
+                },
+            );
         }
         Ok(stream)
     };
@@ -318,6 +333,7 @@ mod tests {
         let mut v = json!({"preview_mp3_128_url":"https://a.sndcdn.com/preview","hls_mp3_128_url":"https://a.sndcdn.com/main"});
         assert!(stream_urls(&v, Quality::High)[0].1);
         v["http_mp3_128_url"] = json!("https://a.sndcdn.com/full");
+        v["progressive_mp3_128_url"] = v["http_mp3_128_url"].clone();
         let streams = stream_urls(&v, Quality::High);
         assert_eq!(streams.len(), 2);
         assert!(!streams[0].1);

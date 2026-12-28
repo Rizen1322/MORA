@@ -10,7 +10,7 @@ mod lyrics;
 mod playlists;
 mod queue;
 mod upgrade;
-pub(crate) use playlists::Archive;
+pub(crate) use playlists::{Archive, PlaylistLink};
 pub use playlists::{Change, Playlist};
 mod ratings;
 mod reviewed;
@@ -230,6 +230,9 @@ impl Store {
         if let Some(dir) = &self.dir {
             crate::downloads::restore(dir, &mut tracks);
         }
+        for track in tracks.iter_mut().filter(|t| !t.available && matches!(t.source, Source::File(_))) {
+            track.available = self.version(track).ok().flatten().is_some();
+        }
         Ok(tracks)
     }
 
@@ -263,13 +266,15 @@ impl Store {
         Ok(())
     }
 
-    pub fn save_yandex_likes(&self, tracks: &[Track]) -> Result<()> {
+    pub fn save_local_likes(&self, tracks: &[Track]) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         {
             let mut save = tx.prepare("INSERT OR REPLACE INTO catalog VALUES(?,?,?)")?;
             let mut like = tx.prepare("INSERT OR REPLACE INTO reactions VALUES(?,1,?)")?;
             for t in tracks {
-                save.execute(params![t.id, serde_json::to_string(t)?, t.liked_at])?;
+                if !matches!(t.source, Source::File(_)) {
+                    save.execute(params![t.id, serde_json::to_string(t)?, t.liked_at])?;
+                }
                 like.execute(params![t.id, t.liked_at])?;
             }
         }

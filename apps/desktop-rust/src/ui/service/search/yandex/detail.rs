@@ -165,7 +165,7 @@ impl Mora {
             label(
                 ui,
                 top.right_center() - vec2(89., 0.),
-                crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
+                if self.page == Page::Online(Catalog::Music) { Catalog::Music.name() } else { Catalog::Yandex.name() },
                 12.,
                 c.muted,
                 89.,
@@ -278,7 +278,12 @@ impl Mora {
         if card.kind == Kind::Album
             && let Some(t) = self.results.first()
         {
-            if let Some(item) = link(ui, caption, width, t, Kind::Artist) {
+            if self.page == Page::Online(Catalog::Music) {
+                if let Some(name) = motion::artist_links(ui, caption, t, 14., c.text, width) {
+                    let id = t.artist_links.iter().find(|(n, _)| n == &name).map(|(_, id)| id.as_str());
+                    return Some(Open::Card(catalog::music_artist::card(&name, id)));
+                }
+            } else if let Some(item) = link(ui, caption, width, t, Kind::Artist) {
                 return Some(Open::Card(item));
             }
         } else if !artist {

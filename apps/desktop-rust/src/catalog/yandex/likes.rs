@@ -139,7 +139,7 @@ impl Mora {
             t.added_at = t.liked_at;
             changed.push(t);
         }
-        self.store.save_yandex_likes(&changed)?;
+        self.store.save_local_likes(&changed)?;
         self.shell.home_stamp = None;
         let likes: HashMap<_, _> = changed
             .iter()

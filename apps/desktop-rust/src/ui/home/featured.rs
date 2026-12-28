@@ -205,11 +205,14 @@ impl Mora {
 }
 
 impl Mora {
-    fn featured_source(&self, t: &Track) -> bool {
+    pub(super) fn featured_source(&self, t: &Track) -> bool {
         match self.choice.channel {
             Channel::Spotify => matches!(t.source, library::Source::Spotify(_)),
             Channel::Yandex => matches!(t.source, library::Source::Remote(Catalog::Yandex, _)),
-            _ => true,
+            Channel::Online => matches!(t.source, library::Source::Remote(
+                Catalog::Music | Catalog::YouTube | Catalog::SoundCloud, _
+            )),
+            Channel::Own => true,
         }
     }
 

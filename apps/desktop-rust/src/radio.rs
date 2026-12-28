@@ -390,17 +390,6 @@ impl Mora {
     }
 
     pub fn reset_station_to_wave(&mut self) {
-        let channel = self
-            .player
-            .radio
-            .as_ref()
-            .map(|r| r.choice.channel)
-            .unwrap_or(self.choice.channel);
-        self.choice = Choice {
-            channel,
-            seed: None,
-            focus: None,
-        };
         if let Some(session) = self.player.radio.as_mut() {
             session.choice = self.choice.clone();
             session.restart = true;
@@ -421,9 +410,7 @@ impl Mora {
             Source::Remote(Catalog::Yandex, _) => Channel::Yandex,
             _ => Channel::Online,
         };
-        self.choice.channel = channel;
-        self.choice.seed = None;
-        self.choice.focus = None;
+        // A temporary artist or track station does not change My Wave.
         let choice = Choice {
             channel,
             focus: artist.then(|| t.artist.clone()),
@@ -989,12 +976,11 @@ mod tests {
             m.player.start(vec![track.clone()], 0);
             m.player.repeat = repeat;
             m.player.radio = Some(Session::new(Choice::default()));
-            // The station may return the same recommendation before each failure.
-            for _ in 0..3 {
-                m.player.queue.push(track.clone());
-                m.player.error = "SoundCloud".into();
-                m.recover_unavailable(0);
-            }
+            m.player.queue.push(track.clone());
+            m.player.pos = 7.;
+            m.player.error = "SoundCloud".into();
+            m.recover_unavailable(0);
+            assert_eq!(m.player.pos, 7.);
             assert!(m.player.paused && m.player.dormant && !m.player.loading());
             assert!(m.player.error.contains("SoundCloud"));
             for _ in 0..5 {
@@ -1006,8 +992,11 @@ mod tests {
             m.player.toggle();
             assert!(!m.player.paused && !m.player.dormant && m.player.error.is_empty());
             m.recover_unavailable(0);
+            assert!(m.player.paused);
+            assert_eq!(m.player.queue.len(), 2);
+            m.player.step(1);
+            assert_eq!(m.player.index, 1);
             assert!(!m.player.paused);
-            assert_eq!(m.player.queue.len(), 1);
         }
     }
 
@@ -1026,7 +1015,8 @@ mod tests {
         assert_eq!(m.player.queue.len(), 1);
         assert!(matches!(m.player.queue[0].source, Source::Remote(..)));
         m.recover_unavailable(0);
-        assert!(m.player.current().is_none());
+        assert!(m.player.dormant);
+        assert_eq!(m.player.current().unwrap().id, "youtube:abcdefghijk");
     }
 
     #[test]
@@ -1222,6 +1212,7 @@ fn station_labels_and_reset_to_wave_work() {
     );
 
     let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    m.select_source(Channel::Yandex);
     m.play_station(seed_with_title, true);
     assert_eq!(
         m.active_station_label().as_deref(),
@@ -1238,7 +1229,7 @@ fn station_labels_and_reset_to_wave_work() {
 }
 
 #[test]
-fn online_radio_skips_to_next_queued_track_without_dumping_yandex_tracks() {
+fn online_radio_keeps_unavailable_track_and_next_track_for_retry() {
     let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
     let mut cached_yandex = Catalog::Yandex.track("12345", "Yandex Cached").unwrap();
     cached_yandex.cached = Some("12345.mp3".into());
@@ -1254,7 +1245,8 @@ fn online_radio_skips_to_next_queued_track_without_dumping_yandex_tracks() {
     }));
 
     m.recover_unavailable(0);
-    assert_eq!(m.player.queue.len(), 1);
-    assert_eq!(m.player.queue[0].id, "youtube:12345678901");
+    assert_eq!(m.player.queue.len(), 2);
+    assert_eq!(m.player.queue[0].id, "youtube:abcdefghijk");
+    assert_eq!(m.player.queue[1].id, "youtube:12345678901");
     assert!(!m.player.error.contains("продолжаем локально"));
 }

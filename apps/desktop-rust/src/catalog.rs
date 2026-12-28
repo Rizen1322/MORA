@@ -1,5 +1,6 @@
 //! Native online sources. Account headers are restricted to each provider's API.
 //! Media uses a fresh, unauthenticated request, including on every redirect.
+pub(crate) mod alternatives;
 mod hls;
 mod media;
 pub mod subsonic;
@@ -8,6 +9,7 @@ mod public;
 pub mod soundcloud;
 pub mod yandex;
 mod youtube;
+pub(crate) use youtube::{artist as music_artist, discovery};
 
 use crate::audio::sound::Quality;
 use crate::library::{Source, Track};
@@ -254,18 +256,66 @@ async fn fallback<T, E>(
     primary: impl Future<Output = Result<T, E>>,
     backup: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
-    tokio::pin!(primary);
-    match tokio::time::timeout(Duration::from_millis(850), &mut primary).await {
+    fallback_after(
+        Box::pin(primary),
+        Box::pin(async { backup.await.ok() }),
+        Duration::from_millis(850),
+    )
+    .await
+}
+
+async fn fallback_after<T, E>(
+    original: impl Future<Output = Result<T, E>>,
+    backup: impl Future<Output = Option<T>>,
+    grace: Duration,
+) -> Result<T, E> {
+    tokio::pin!(original);
+    match tokio::time::timeout(grace, &mut original).await {
         Ok(Ok(value)) => return Ok(value),
-        Ok(Err(_)) => return backup.await,
+        Ok(Err(err)) => return backup.await.ok_or(err),
         Err(_) => {}
     }
     tokio::pin!(backup);
     tokio::select! {
         biased;
-        result = &mut primary => match result { Ok(value) => Ok(value), Err(_) => backup.await },
-        result = &mut backup => match result { Ok(value) => Ok(value), Err(_) => primary.await },
+        result = &mut original => match result {
+            Ok(value) => Ok(value),
+            Err(err) => backup.await.ok_or(err),
+        },
+        alt = &mut backup => match alt {
+            Some(value) => Ok(value),
+            None => original.await,
+        },
     }
+}
+
+// Serialize only the cache miss for the same public request. A cancelled
+// leader releases the lock, allowing a waiting playback to finish the job.
+async fn flight(
+    kind: Catalog,
+    key: &str,
+    quality: Option<Quality>,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex, Weak},
+    };
+    type Key = (Catalog, String, Option<u8>);
+    type Slot = Weak<tokio::sync::Mutex<()>>;
+    static ACTIVE: LazyLock<Mutex<HashMap<Key, Slot>>> = LazyLock::new(Default::default);
+    let slot = {
+        let mut active = ACTIVE.lock().unwrap();
+        active.retain(|_, slot| slot.strong_count() > 0);
+        let entry = active
+            .entry((kind, key.to_owned(), quality.map(|q| q as u8)))
+            .or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let slot = Arc::new(tokio::sync::Mutex::new(()));
+            *entry = Arc::downgrade(&slot);
+            slot
+        })
+    };
+    slot.lock_owned().await
 }
 
 async fn public_search(
@@ -276,6 +326,7 @@ async fn public_search(
     use std::{collections::VecDeque, sync::Mutex, time::Instant};
     type Entry = (Catalog, crate::i18n::Locale, String, Instant, Vec<Track>);
     static RECENT: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
+    let _guard = flight(kind, query, None).await;
     let locale = crate::i18n::locale();
     if let Some(tracks) =
         RECENT
@@ -420,6 +471,13 @@ pub async fn audio(
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
     ensure!(kind.valid_id(id), "{}", crate::i18n::tr("Некорректный трек", "Invalid track"));
+    let _guard = if matches!(kind, Catalog::Music | Catalog::YouTube)
+        || (kind == Catalog::SoundCloud && accounts.soundcloud.is_none())
+    {
+        Some(flight(public::stream_kind(kind), id, Some(quality)).await)
+    } else {
+        None
+    };
     let c = client()?;
     let url = match kind {
         Catalog::Yandex => {
@@ -488,6 +546,19 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_public_searches_share_a_single_request() {
+        let query = "same-public-query";
+        let kind = Catalog::Music;
+        let first = public_search(kind, query, async {
+            tokio::task::yield_now().await;
+            Ok(vec![kind.track("abcdefghijk", "Song").unwrap()])
+        });
+        let second = public_search(kind, query, async { panic!("duplicate public lookup") });
+        let (a, b) = tokio::join!(biased; first, second);
+        assert_eq!(a.unwrap()[0].id, b.unwrap()[0].id);
     }
 
     #[test]

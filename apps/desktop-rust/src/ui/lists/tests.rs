@@ -162,7 +162,7 @@ fn choose_bind_restore_and_play_once_without_opening_network_sources() {
         .unwrap();
     app.tracks.push(alt.clone());
     app.apply_action(target.clone(), Action::Replace);
-    app.lists.versions.as_mut().unwrap().sources = [false; 3];
+    app.lists.versions.as_mut().unwrap().sources = [false; 4];
     click_text(&ctx, &mut app, &alt.title);
     click_text(&ctx, &mut app, "Использовать для этого трека");
     assert_eq!(
@@ -175,7 +175,7 @@ fn choose_bind_restore_and_play_once_without_opening_network_sources() {
     assert!(app.lists.versions.is_none());
     assert_eq!(app.player.current().unwrap().id, alt.id);
     app.open_versions(target);
-    app.lists.versions.as_mut().unwrap().sources = [false; 3];
+    app.lists.versions.as_mut().unwrap().sources = [false; 4];
     dialog_frame(&ctx, &mut app, key(Key::Escape));
     assert!(app.lists.versions.is_none());
 }

@@ -1,6 +1,7 @@
 use super::*;
 mod filter;
 mod playlist;
+mod suggestions;
 mod shelf;
 pub(super) mod sleeve;
 mod table;
@@ -133,6 +134,7 @@ impl Mora {
         let action = self.collection_bar(ui, custom);
         if !custom && tab == Tab::Tracks {
             self.analysis_bar(ui);
+            self.repair_bar(ui);
         }
         self.collection_filters(ui);
         self.collection_table(ui, false, custom, action);

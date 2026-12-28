@@ -146,6 +146,7 @@ struct Stage {
     texture: Option<TextureHandle>,
     pattern_color: Option<Color32>,
     frame: Option<Id>,
+    last_pass: u64,
     last: f64,
     phase: f32,
     settle: f64,
@@ -197,6 +198,15 @@ pub(super) fn paint(
     let mut scene = ui
         .data_mut(|d| d.remove_temp::<Stage>(id))
         .unwrap_or_default();
+    // While collapsed, the stage misses track changes. On the first visible
+    // pass sample the current cover (or both live decks) without a stale fade.
+    let pass = ui.ctx().cumulative_pass_nr();
+    if pass.saturating_sub(scene.last_pass) > 1 {
+        scene.art = Blend::default();
+        scene.motion = Motion::default();
+        scene.frame = None;
+    }
+    scene.last_pass = pass;
     let (a, b) = player
         .local
         .as_ref()

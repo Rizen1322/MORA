@@ -70,6 +70,8 @@ pub struct Track {
     #[serde(skip)]
     pub cached: Option<PathBuf>,
     #[serde(skip)]
+    pub exact_source: bool,
+    #[serde(skip)]
     pub downloaded: bool,
     #[serde(skip)]
     pub notify_offline: bool,
@@ -149,6 +151,7 @@ impl Track {
             features: None,
             hash: String::new(),
             cached: None,
+            exact_source: false,
             downloaded: false,
             notify_offline: false,
             file_stamp: None,

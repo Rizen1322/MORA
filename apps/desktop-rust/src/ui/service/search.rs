@@ -421,7 +421,11 @@ impl Mora {
     }
 
     pub(in crate::ui) fn search_page(&mut self, ui: &mut Ui) {
-        if self.page != Page::Online(Catalog::Yandex) || !self.yandex_detail_open() {
+        if self.page == Page::Online(Catalog::Music) && self.catalog_detail_open() {
+            self.shell.search.rows = 0;
+            return self.catalog_sections(ui);
+        }
+        if self.page != Page::Online(Catalog::Yandex) || !self.catalog_detail_open() {
             self.search_header(ui);
         }
         self.shell.search.rows = 0;
@@ -429,6 +433,9 @@ impl Mora {
             return self.yandex_results(ui);
         }
         if self.page != Page::Search {
+            if self.page == Page::Online(Catalog::Music) && self.music_artist_hit(ui) {
+                return;
+            }
             self.provider_results(ui);
             return;
         }
