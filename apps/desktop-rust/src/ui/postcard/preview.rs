@@ -47,6 +47,8 @@ fn play(path: &Path, start: f32, volume: f32, cancel: &AtomicBool) -> Result<(),
         .chunks_exact(4)
         .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
         .collect::<Vec<_>>();
+    #[cfg(windows)]
+    crate::audio::output::prepare_wasapi();
     let mut output =
         rodio::OutputStreamBuilder::open_default_stream().map_err(|e| e.to_string())?;
     output.log_on_drop(false);

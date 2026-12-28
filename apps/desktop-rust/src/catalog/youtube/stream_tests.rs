@@ -103,6 +103,8 @@ async fn resumes_after_disconnect_and_stall_without_repeating_bytes() {
                 .find(|cut| offset < *cut && *cut < end)
                 .unwrap_or(end);
             socket.write_all(&data[offset..next]).await.unwrap();
+            // Deliver the final TLS record before deliberately cutting this response.
+            socket.flush().await.unwrap();
             if next == CUT * 2 {
                 held = Some(socket);
             }

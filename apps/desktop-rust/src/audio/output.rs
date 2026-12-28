@@ -14,9 +14,30 @@ use std::{
     time::Duration,
 };
 
+// CPAL 0.16 caches a single WASAPI enumerator. If its creating thread exits,
+// COM tears down the apartment and the next output can crash in MMDeviceAPI.
+#[cfg(windows)]
+pub(crate) fn prepare_wasapi() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let (ready, wait) = mpsc::sync_channel(0);
+        std::thread::spawn(move || {
+            let _ = cpal::default_host().devices();
+            if ready.send(()).is_ok() {
+                loop {
+                    std::thread::park();
+                }
+            }
+        });
+        wait.recv().expect("WASAPI enumerator initialization failed");
+    });
+}
+
 // CPAL 0.16 exposes names but not portable device IDs. Keep repeated names
 // selectable and use the exact same enumeration when resolving saved outputs.
 fn endpoints() -> Vec<(String, cpal::Device)> {
+    #[cfg(windows)]
+    prepare_wasapi();
     let mut counts = HashMap::<String, usize>::new();
     cpal::default_host()
         .output_devices()
@@ -119,6 +140,8 @@ impl Route {
     }
 
     pub fn open(&mut self) -> Result<(OutputStream, Arc<AtomicBool>), String> {
+        #[cfg(windows)]
+        prepare_wasapi();
         self.reset_rate();
         let result = self.connect(|name| {
             let disconnected = Arc::new(AtomicBool::new(false));
@@ -167,6 +190,14 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn wasapi_enumerator_outlives_the_first_output_worker() {
+        for _ in 0..3 {
+            std::thread::spawn(devices).join().unwrap();
+        }
+    }
 
     #[test]
     fn unavailable_request_falls_back_and_new_selection_wakes_the_worker() {
