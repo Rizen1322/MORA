@@ -22,6 +22,7 @@ final class NativePreparationTicket: @unchecked Sendable {
     private var lastMediaByte: TimeInterval?
     private var mediaComplete = false
     private var handedOff = false
+    private var deferredExpiry = false
     private var expiry: Error?
     private var tasks: [ObjectIdentifier: URLSessionTask] = [:]
     var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
@@ -53,16 +54,31 @@ final class NativePreparationTicket: @unchecked Sendable {
     // A user cancellation cannot subsequently be reclassified as a network timeout.
     // A startup deadline must not interrupt the renderer's growing PCM during
     // graph startup. User cancellation still owns the transfer after handoff.
-    func claimStart() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !stopped else { return false }
+    func claimStart(install: () throws -> Void) rethrows -> Bool {
+        lock.lock()
+        guard !stopped, !handedOff else { lock.unlock(); return false }
         handedOff = true
-        return true
+        lock.unlock()
+        do {
+            // Decoder and renderer calls must never run under the ticket lock.
+            try install()
+            return true
+        } catch {
+            // A rejected deck stays with the preparation job. Honour even a
+            // deadline that elapsed while the renderer was checking the deck.
+            lock.lock()
+            handedOff = false
+            let expire = deferredExpiry
+            lock.unlock()
+            if expire { expireStart() }
+            throw error
+        }
     }
     func expireStart() { stop(expired: true) }
     private func stop(expired: Bool) {
         lock.lock()
-        guard !stopped, !expired || !handedOff else { lock.unlock(); return }
+        guard !stopped else { lock.unlock(); return }
+        if expired && handedOff { deferredExpiry = true; lock.unlock(); return }
         stopped = true
         if expired {
             if mediaRequested && !mediaComplete { expiry = NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue) }

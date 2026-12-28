@@ -8,18 +8,7 @@ if xcrun simctl get_app_container "$device" ru.mora.player data >/dev/null 2>&1;
   exit 1
 fi
 work=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
-args=(-project apps/mobile/ios/App/App.xcodeproj -scheme TouchTests
-      -configuration Debug -destination "id=$device" -derivedDataPath "$work/mora-ui"
-      -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4)
-if [[ ${2:-} != --run ]]; then
-  sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
-  xcodebuild build-for-testing "${args[@]}" > "$work/mora-touch-compile.log" 2>&1 || {
-    grep -E 'error:|failed|Assertion' "$work/mora-touch-compile.log" | tail -35 || true
-    tail -25 "$work/mora-touch-compile.log"
-    exit 1
-  }
-  if [[ ${2:-} == --compile ]]; then exit 0; fi
-fi
+sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
 # Keep the Debug products for the subsequent cold-start check.
 report() {
   local data
@@ -32,7 +21,9 @@ report() {
   xcrun simctl uninstall "$device" ru.mora.player
 }
 trap report EXIT
-xcodebuild test-without-building "${args[@]}" \
+xcodebuild test -project apps/mobile/ios/App/App.xcodeproj -scheme TouchTests \
+  -configuration Debug -destination "id=$device" -derivedDataPath "$work/mora-ui" \
+  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
   2>&1 | tee "$work/mora-touch-build.log" | awk '
     /Test Case|Test Suite|^ +t =|error:|TEST (FAILED|SUCCEEDED)|Build target|Testing started/ {

@@ -879,7 +879,20 @@ final class NativeMixHost {
                   bytes.values.reduce(0, +) + (early ? track["estimatedFrames"] as? Int ?? frames : frames) * 8 <= 768 * 1024 * 1024 else { throw Failure.invalid }
             bytes[key] = frames * 8
             let added = try validated([track], from: at)
-            if !done, let renderer, !(try renderer.update(from: at, tracks: added)) { throw Failure.invalid }
+            func install() throws {
+                if !done, let renderer, !(try renderer.update(from: at, tracks: added)) { throw Failure.invalid }
+            }
+            if early {
+                // Before exposing PCM to the renderer, win the startup deadline.
+                // Never append an expired entry then interrupt the playing queue.
+                guard let transfer = try job.detach(install: install) else {
+                    bytes.removeValue(forKey: key)
+                    return false
+                }
+                growing[key] = transfer
+            } else {
+                try install()
+            }
             tracks += added; config["tracks"] = tracks; artworks[at] = artwork(track)
             prune()
             requestArtwork(track, at: at)
@@ -888,14 +901,6 @@ final class NativeMixHost {
             if let plan = added.first?["plan"] as? [String: Any] {
                 MoraPlaybackJournal.record("native.preparation.plan", ["seq": at, "method": plan["method"] as? String ?? "",
                     "fallback": plan["fallbackReason"] as? String ?? "", "early": early])
-            }
-            if early {
-                let transfer = job.detach()
-                growing[key] = transfer
-                guard transfer.claimStart() else {
-                    interruptedStream(key: key)
-                    return true
-                }
             }
             if wanted {
                 if requested { controlRevision += 1 }

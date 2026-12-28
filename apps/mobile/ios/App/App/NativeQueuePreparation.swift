@@ -133,11 +133,16 @@ final class NativeQueuePreparation: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return cached["loadingEntryId"] as? String == entry ? item : nil
     }
-    /// The host started the song still downloading: its download no longer stops with this job.
-    func detach() -> NativePreparationTicket {
-        lock.lock(); defer { lock.unlock() }
-        let current = item ?? NativePreparationTicket()
-        item = nil
+    /// Only the live transfer can authorize a growing deck. The producer
+    /// awaits this synchronous handoff before advancing to the next item.
+    func detach(install: () throws -> Void) rethrows -> NativePreparationTicket? {
+        lock.lock()
+        let current = item
+        lock.unlock()
+        guard let current, try current.claimStart(install: install) else { return nil }
+        lock.lock()
+        if item === current { item = nil }
+        lock.unlock()
         return current
     }
     struct InterruptedStream: Error {}

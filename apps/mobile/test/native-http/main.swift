@@ -167,14 +167,37 @@ Task.detached {
         let handedOff = NativePreparationTicket()
         precondition(!handedOff.canExtendStart(4))
         handedOff.receivedMedia()
-        precondition(handedOff.canExtendStart(4) && handedOff.claimStart())
+        precondition(handedOff.canExtendStart(4) && handedOff.claimStart(install: {}))
         handedOff.expireStart()
         precondition(!handedOff.cancelled && handedOff.deadlineFailure == nil)
         handedOff.cancel()
-        precondition(handedOff.cancelled && !handedOff.claimStart())
+        precondition(handedOff.cancelled && !handedOff.claimStart(install: {}))
         let expiredStart = NativePreparationTicket()
         expiredStart.expireStart()
-        precondition(!expiredStart.claimStart())
+        var installed = 0
+        precondition(!expiredStart.claimStart { installed += 1 } && installed == 0)
+        let accepted = NativePreparationTicket()
+        precondition(accepted.claimStart {
+            installed += 1
+            accepted.expireStart()
+        })
+        precondition(installed == 1 && !accepted.cancelled && accepted.deadlineFailure == nil)
+        precondition(!accepted.claimStart { installed += 1 } && installed == 1)
+        accepted.cancel()
+        precondition(accepted.cancelled && accepted.deadlineFailure == nil)
+        enum DeckError: Error { case rejected }
+        for elapsed in [true, false] {
+            let rejected = NativePreparationTicket()
+            do {
+                _ = try rejected.claimStart {
+                    if elapsed { rejected.expireStart() }
+                    throw DeckError.rejected
+                }
+                fatalError("Deck installation failure was swallowed")
+            } catch DeckError.rejected {}
+            precondition(rejected.cancelled == elapsed && (rejected.deadlineFailure != nil) == elapsed)
+            if !elapsed { precondition(rejected.claimStart(install: {})) }
+        }
         let ticket = NativePreparationTicket(); ticket.cancel()
         do { _ = try await client.data(base.appendingPathComponent("body"), ticket: ticket); fatalError("Cancellation ignored") }
         catch NativeMediaHTTP.Failure.cancelled {}
