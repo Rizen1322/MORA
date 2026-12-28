@@ -129,7 +129,14 @@ async fn resolve(kind: Catalog, args: &[&str], target: &str) -> Result<String> {
             command.env_remove(key);
         }
     }
-    let limit = Duration::from_secs(if sc_search { 8 } else { 30 });
+    // Leave time for the CDN and decoder within the 40-second startup deadline.
+    let limit = Duration::from_secs(if sc_search {
+        8
+    } else if args.contains(&"--no-playlist") {
+        16
+    } else {
+        30
+    });
     run(command, kind, sc_search, limit).await
 }
 
@@ -198,7 +205,7 @@ async fn run(
 }
 
 type StreamKey = (Catalog, String, u8);
-type StreamEntry = (Url, Option<&'static str>, std::time::Instant);
+type StreamEntry = (Url, Option<String>, std::time::Instant);
 
 fn stream_cache() -> &'static std::sync::Mutex<std::collections::HashMap<StreamKey, StreamEntry>> {
     static CACHE: std::sync::OnceLock<
@@ -229,48 +236,43 @@ pub fn remember(kind: Catalog, id: &str, quality: Quality, entry: StreamEntry) {
     }
 }
 
-pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
-    ensure!(
-        kind.valid_id(id),
-        "{}",
-        crate::i18n::tr("Некорректный трек", "Invalid track")
-    );
-    let page = match kind {
-        Catalog::Music | Catalog::YouTube => format!("https://www.youtube.com/watch?v={id}"),
-        Catalog::SoundCloud => format!("https://api.soundcloud.com/tracks/{id}"),
-        _ => bail!(
-            "{}",
-            crate::i18n::tr("Недоступный источник", "Source unavailable")
-        ),
+pub async fn youtube_stream(kind: Catalog, id: &str, quality: Quality) -> Result<(Url, Option<String>)> {
+    ensure!(kind.valid_id(id), "{}", crate::i18n::tr("Некорректный трек", "Invalid track"));
+    let page = format!("https://www.youtube.com/watch?v={id}");
+    let fmt = if quality == Quality::Economy {
+        "bestaudio[ext=webm][protocol=https][abr<=96]/bestaudio[protocol=https][abr<=96]/worstaudio[protocol=https]/best[protocol=https]"
+    } else {
+        "bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
     };
-    let fmt = match kind {
-        Catalog::Music | Catalog::YouTube => {
-            if quality == Quality::Economy {
-                "bestaudio[ext=webm][protocol=https][abr<=96]/bestaudio[protocol=https][abr<=96]/worstaudio[protocol=https]/best[protocol=https]"
-            } else {
-                "bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
-            }
-        }
-        Catalog::SoundCloud => {
-            if quality == Quality::Economy {
-                "bestaudio[protocol^=http][format_id!*=preview][abr<=96]/bestaudio[protocol=m3u8_native][format_id!*=preview][abr<=96]/bestaudio[format_id!*=preview]"
-            } else {
-                "bestaudio[protocol^=http][format_id!*=preview]/bestaudio[protocol=m3u8_native][format_id!*=preview]/bestaudio[format_id!*=preview]"
-            }
-        }
-        _ => bail!(
-            "{}",
-            crate::i18n::tr("Недоступный источник", "Source unavailable")
-        ),
-    };
-    let result = resolve(kind, &["--no-playlist", "-f", fmt, "--get-url"], &page).await?;
-    let url = Url::parse(result.lines().next().unwrap_or_default().trim())?;
+    let args = ["--no-playlist", "-f", fmt, "--print", "%(.{url,http_headers})j"];
+    let result = resolve(kind, &args, &page).await?;
+    youtube_link(kind, &serde_json::from_str(&result)?)
+}
+
+fn youtube_link(kind: Catalog, entry: &Value) -> Result<(Url, Option<String>)> {
+    let url = Url::parse(entry["url"].as_str().unwrap_or_default())?;
     ensure!(
         allowed(&url, kind.hosts()),
         "{}",
         crate::i18n::tr("Нет открытого аудиопотока", "No public audio stream")
     );
-    Ok(url)
+    // Match the resolver on the CDN without forwarding cookies or credentials.
+    let ua = entry["http_headers"]["User-Agent"]
+        .as_str()
+        .filter(|s| !s.is_empty() && reqwest::header::HeaderValue::from_str(s).is_ok())
+        .map(str::to_owned);
+    Ok((url, ua))
+}
+
+pub async fn soundcloud_formats(id: &str) -> Result<Value> {
+    ensure!(Catalog::SoundCloud.valid_id(id), "{}", crate::i18n::tr("Некорректный трек", "Invalid track"));
+    let page = format!("https://api.soundcloud.com/tracks/{id}");
+    let args = [
+        "--no-playlist", "--simulate", "--no-check-formats",
+        "--print", "%(formats.:.{format_id,protocol,url,abr,has_drm})j",
+    ];
+    let result = resolve(Catalog::SoundCloud, &args, &page).await?;
+    Ok(serde_json::from_str(&result)?)
 }
 
 pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
@@ -359,6 +361,22 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(lines, r#"{"id":12}"#);
+    }
+
+    #[test]
+    fn resolver_keeps_only_the_cdn_user_agent() {
+        let mut v = serde_json::json!({"url":"https://a.googlevideo.com/play", "http_headers":{
+            "User-Agent":"test agent", "Cookie":"private", "Authorization":"secret"
+        }});
+        let (url, ua) = youtube_link(Catalog::Music, &v).unwrap();
+        assert_eq!(ua.as_deref(), Some("test agent"));
+        remember(Catalog::Music, "testheaders", Quality::High, (url, ua, std::time::Instant::now()));
+        let cached = cached(Catalog::Music, "testheaders", Quality::High).unwrap();
+        assert_eq!(cached.1.as_deref(), Some("test agent"));
+        v["http_headers"]["User-Agent"] = "ua\r\nCookie: secret".into();
+        assert!(youtube_link(Catalog::YouTube, &v).unwrap().1.is_none());
+        v["url"] = "https://googlevideo.com.evil.invalid/play".into();
+        assert!(youtube_link(Catalog::Music, &v).is_err());
     }
 
     #[test]

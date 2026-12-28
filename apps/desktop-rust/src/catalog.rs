@@ -106,7 +106,11 @@ impl Catalog {
                 "yandexmusic.net",
                 "yandexmusic.ru",
             ],
-            Self::SoundCloud => &["sndcdn.com", "soundcloud.com"],
+            Self::SoundCloud => &[
+                "sndcdn.com",
+                "soundcloud.com",
+                "playback.media-streaming.soundcloud.cloud",
+            ],
             Self::Subsonic => &[],
             Self::Music | Self::YouTube => &["googlevideo.com"],
             Self::Wave => &[],
@@ -356,7 +360,12 @@ async fn media_with_ua(
         if let Some(ua) = ua {
             req = req.header(reqwest::header::USER_AGENT, ua);
         }
-        let resp = send(req).await?;
+        // YouTube retries transport errors with a different connection in youtube::open.
+        let resp = if matches!(kind, Catalog::YouTube | Catalog::Music) {
+            req.send().await.and_then(Response::error_for_status).map_err(|e| e.without_url())?
+        } else {
+            send(req).await?
+        };
         if resp.status().is_redirection() {
             let location = resp
                 .headers()

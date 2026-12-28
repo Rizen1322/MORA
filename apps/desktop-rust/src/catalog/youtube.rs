@@ -270,6 +270,71 @@ async fn player_direct(c: &Client, id: &str, client_info: Value, ua: &str) -> Re
     .await
 }
 
+// Keep the proxy and HTTPS validation on the alternate connection. Some
+// networks accept the metadata request but reset HTTP/2 on the media host.
+fn alternate_client() -> Result<Client> {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .http1_only()
+        .connect_timeout(Duration::from_secs(4))
+        .read_timeout(Duration::from_secs(30))
+        .user_agent(concat!("MORA/", env!("CARGO_PKG_VERSION")));
+    #[cfg(windows)]
+    let builder = rustls_native_certs::load_native_certs().certs.into_iter()
+        .filter_map(|cert| reqwest::Certificate::from_der(cert.as_ref()).ok())
+        .fold(builder, reqwest::ClientBuilder::add_root_certificate);
+    let client = builder.build()?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
+async fn open(
+    client: &Client,
+    kind: Catalog,
+    url: &Url,
+    ua: Option<&str>,
+    stop: &Arc<AtomicBool>,
+) -> Result<Media> {
+    let attempt = async |c: &Client| {
+        let response = super::media_with_ua(c, kind, url.clone(), ua).await?;
+        Media::new(response, stop.clone())?.prime().await
+    };
+    let result = match tokio::time::timeout(Duration::from_secs(3), attempt(client)).await {
+        Ok(Ok(stream)) => return Ok(stream),
+        Ok(Err(err)) if !retry_transport(&err) => Err(err),
+        _ => tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?))
+            .await
+            .context(crate::i18n::tr(
+                "YouTube · сервер аудио не ответил вовремя (googlevideo.com)",
+                "YouTube · audio server timed out (googlevideo.com)",
+            ))?,
+    };
+    result.map_err(|err| {
+        let Some(e) = err.downcast_ref::<reqwest::Error>() else { return err };
+        let reason = if let Some(status) = e.status() {
+            format!("HTTP {}", status.as_u16())
+        } else if e.is_timeout() {
+            crate::i18n::tr("Время ожидания истекло", "Request timed out").into()
+        } else if e.is_connect() {
+            crate::i18n::tr("Не удалось подключиться к серверу аудио", "Could not connect to audio server").into()
+        } else {
+            crate::i18n::tr("Соединение с сервером аудио прервано", "Audio server connection interrupted").into()
+        };
+        err.context(format!("{} · {reason} (googlevideo.com)", kind.name()))
+    })
+}
+
+fn retry_transport(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.status().map_or(!e.is_builder(), |status| status.is_server_error())
+    })
+}
+
 pub async fn audio(
     c: Client,
     kind: Catalog,
@@ -278,13 +343,9 @@ pub async fn audio(
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
     use std::time::Instant;
-    let open = async |url, ua| {
-        let response = super::media_with_ua(&c, kind, url, ua).await?;
-        Media::new(response, stop.clone())?.prime().await
-    };
     if let Some(entry) = public::cached(kind, id, quality)
         && let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_secs(4), open(entry.0.clone(), entry.1)).await
+            tokio::time::timeout(Duration::from_secs(4), open(&c, kind, &entry.0, entry.1.as_deref(), &stop)).await
     {
         public::remember(kind, id, quality, entry);
         return Ok(stream);
@@ -331,8 +392,8 @@ pub async fn audio(
                 ),
             };
             let url = audio_url(&v, kind, quality)?;
-            let stream = open(url.clone(), ua).await.ok()?;
-            public::remember(kind, id, quality, (url, ua, Instant::now()));
+            let stream = open(&c, kind, &url, ua, &stop).await.ok()?;
+            public::remember(kind, id, quality, (url, ua.map(str::to_owned), Instant::now()));
             Some(stream)
         };
         tokio::time::timeout(Duration::from_secs(6), attempt)
@@ -346,14 +407,28 @@ pub async fn audio(
         return Ok(stream);
     }
 
-    let url = public::stream(kind, id, quality).await?;
-    let stream = open(url.clone(), None).await?;
-    public::remember(kind, id, quality, (url, None, Instant::now()));
+    let (url, ua) = public::youtube_stream(kind, id, quality).await?;
+    let stream = open(&c, kind, &url, ua.as_deref(), &stop).await?;
+    public::remember(kind, id, quality, (url, ua, Instant::now()));
     Ok(stream)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_temporary_cdn_errors_get_a_second_connection() {
+        for (code, retry) in [(401, false), (403, false), (404, false), (429, false), (503, true)] {
+            let response: Response = hyper::Response::builder()
+                .status(code)
+                .body(Vec::new())
+                .unwrap()
+                .into();
+            let error = response.error_for_status().unwrap_err().without_url();
+            assert_eq!(retry_transport(&error.into()), retry);
+        }
+        assert!(!retry_transport(&anyhow::anyhow!("invalid media")));
+    }
+
     #[test]
     fn shelves_queue_and_links() {
         let row = json!({"playlistItemData":{"videoId":"abcdefghijk"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Band • Album • 3:21"}]}}}]});
