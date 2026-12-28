@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 // Both orders occur during a quick open and close: finger up before presentation or after.
 var early = NativePlayerDismissal.opening

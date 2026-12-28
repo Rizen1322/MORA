@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// One presentation owns one pending close. A gesture may end before UIKit finishes presenting.
 enum NativePlayerDismissal {

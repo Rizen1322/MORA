@@ -1894,9 +1894,9 @@ struct NativePlayerView: View {
     private var appearance: NativeScreenAppearance { themeManager.appearance[.player] }
     private var accent: Color { appearance.accent.color(light: isLight) }
 
-    var body: some View {
+    private var playerSurface: some View {
         let s = model.state
-        Group {
+        return Group {
             if isLandscape {
                 landscapeBody(s)
             } else {
@@ -1913,6 +1913,10 @@ struct NativePlayerView: View {
                     player.coverFrame = current.cover
                 }
         }
+    }
+
+    private var styledPlayer: some View {
+        playerSurface
         .padding(.horizontal, isLandscape ? 18 : 24)
         .padding(.top, 8)
         .padding(.bottom, 8)
@@ -1929,12 +1933,16 @@ struct NativePlayerView: View {
         }
         .animation(.easeOut(duration: 0.25), value: model.banner)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.44, dampingFraction: 0.85), value: panel)
+    }
+
+    private var interactivePlayer: some View {
+        styledPlayer
         .onChange(of: panel) { _, next in if next != .cover { coverDragOffset = 0 } }
         .onChange(of: isLandscape) { _, landscape in
             coverDragOffset = 0
             if !landscape { partyQueueOpen = false }
         }
-        .onChange(of: s.entryId) { _, _ in
+        .onChange(of: model.state.entryId) { _, _ in
             if swipeDirection != 0 {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(450))
@@ -1948,6 +1956,10 @@ struct NativePlayerView: View {
         }
         .preferredColorScheme(isLight ? .light : .dark)
         .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
+    }
+
+    private var playerWithSheets: some View {
+        interactivePlayer
         .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) { Button("Понятно", role: .cancel) {} } message: { Text(model.actionError ?? "") }
         .sheet(isPresented: $showDevices) {
             StationPicker(model: model, selection: station)
@@ -1975,6 +1987,10 @@ struct NativePlayerView: View {
                 .preferredColorScheme(isLight ? .light : .dark)
             }
         }
+    }
+
+    var body: some View {
+        playerWithSheets
         .onAppear {
             model.start()
             #if DEBUG
