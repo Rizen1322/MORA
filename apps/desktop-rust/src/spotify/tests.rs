@@ -71,7 +71,7 @@ async fn playlist_references_survive_partial_metadata_and_single_item_only_acces
     let ids = [FIRST, SECOND].map(|uri| uri.strip_prefix("spotify:track:").unwrap().to_owned());
     let (api, server) = fixture(vec![
         (200, json!({"tracks":[null,item(SECOND)]})),
-        (403, Value::Null),
+        (404, Value::Null),
         (200, item(FIRST)),
         (404, Value::Null),
         (200, item(SECOND)),
@@ -254,6 +254,13 @@ fn accepts_only_spotify_resources() {
 pub(super) async fn fixture(
     pages: Vec<(u16, Value)>,
 ) -> (Api, tokio::task::JoinHandle<Vec<String>>) {
+    mock_server(pages, None).await
+}
+
+async fn mock_server(
+    pages: Vec<(u16, Value)>,
+    counter: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+) -> (Api, tokio::task::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1/", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -291,6 +298,10 @@ pub(super) async fn fixture(
                 line.push_str(&request[end..]);
             }
             lines.push(line);
+            if let Some(calls) = &counter {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
             let body = data.to_string();
             socket.write_all(format!("HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
         }
@@ -710,4 +721,144 @@ async fn spotify_real_end_advances_but_stale_failure_and_instant_end_do_not() {
         assert_eq!(p.queue[1].heard, pos > 0);
         assert_eq!(p.dormant, pos == 0);
     }
+}
+
+#[tokio::test]
+async fn spotify_403_names_the_request_without_leaking_server_text_or_retrying() {
+    let (api, server) = fixture(vec![
+        (
+            403,
+            json!({"error":{"reason":"PREMIUM_REQUIRED","message":"private-user"}}),
+        ),
+        (
+            403,
+            json!({"error":{"message":"Insufficient client scope"}}),
+        ),
+        (403, json!({"error":{"reason":"RESTRICTION_VIOLATED"}})),
+        (403, json!({"error":{"message":"private-user"}})),
+        (403, Value::Null),
+    ])
+    .await;
+    for (path, expected, hint) in [
+        ("me/player/play", "/v1/me/player/play", "Premium"),
+        ("me/tracks", "/v1/me/tracks", "Недостаточно прав"),
+        ("me/player/queue", "/v1/me/player/queue", "устройстве"),
+        ("playlists/private-list", "/v1/…", "User Management"),
+        (
+            "me/player/recently-played",
+            "/v1/me/player/recently-played",
+            "разделу",
+        ),
+    ] {
+        let error = api
+            .get(path, &[("device_id", "private-device")])
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("403") && text.contains(expected) && text.contains(hint));
+        assert!(!text.contains("private") && !text.contains("429"));
+        assert!(api.wait_message().is_none());
+    }
+    assert_eq!(server.await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn spotify_wave_stops_after_an_account_wide_403() {
+    let (api, server) = fixture(vec![(
+        403,
+        json!({"error":{"message":"the user may not be registered."}}),
+    )])
+    .await;
+    let message = api.radio(None, 0).await.unwrap_err().to_string();
+    assert!(message.contains("User Management") && message.contains("403"));
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn warm_spotify_wave_and_repeat_search_share_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let songs: Vec<_> = (0..8)
+        .map(|i| {
+            let mut track = item(&format!("spotify:track:{i:022}"));
+            track["name"] = json!(format!("Song {i}"));
+            track
+        })
+        .collect();
+    let data = json!({"items":songs,"tracks":{"items":songs}});
+    let (api, server) = mock_server(vec![(200, data); 12], Some(calls.clone())).await;
+    let home = api.personal().await;
+    assert_eq!(home.saved.len(), 8);
+    let at = std::time::Instant::now();
+    let wave = api.radio(None, 0).await.unwrap();
+    let wave_time = at.elapsed();
+    let wave_calls = calls.load(Ordering::Relaxed) - 3;
+    assert_eq!(wave[0].id, home.saved[0].id);
+    let view = View::Search(Kind::Track, "fixture".into());
+    let at = std::time::Instant::now();
+    let (one, two) = tokio::join!(api.browse(&view, None), api.browse(&view, None));
+    let three = api.browse(&view, None).await.unwrap();
+    assert_eq!(one.unwrap().tracks[0].id, two.unwrap().tracks[0].id);
+    assert_eq!(three.tracks.len(), 8);
+    let search_calls = calls.load(Ordering::Relaxed) - 3 - wave_calls;
+    eprintln!(
+        "warm wave {wave_calls} calls {wave_time:?}, search {search_calls} calls {:?}",
+        at.elapsed()
+    );
+    server.abort();
+    assert_eq!((wave_calls, search_calls), (0, 1));
+}
+
+#[tokio::test]
+async fn spotify_search_cache_is_per_account_and_never_caches_errors_or_truncated_shelves() {
+    let tracks = |id| json!({"tracks":{"items":[item(id)]}});
+    let view = View::Search(Kind::Track, "same".into());
+    let (a, log) = fixture(vec![
+        (403, Value::Null),
+        (200, tracks(FIRST)),
+        (
+            200,
+            json!({"items":[],"next":"me/player/recently-played?after=1"}),
+        ),
+        (200, json!({"items":[]})),
+        (200, json!({"items":[]})),
+        (200, json!({"items":[item(SECOND)]})),
+    ])
+    .await;
+    assert!(a.browse(&view, None).await.is_err());
+    assert_eq!(a.browse(&view, None).await.unwrap().tracks[0].id, FIRST);
+    let (b, other) = fixture(vec![(200, tracks(SECOND))]).await;
+    assert_eq!(b.browse(&view, None).await.unwrap().tracks[0].id, SECOND);
+    assert_eq!(other.await.unwrap().len(), 1);
+    assert!(a.personal().await.error.is_none());
+    assert_eq!(
+        a.browse(&View::Recent, None).await.unwrap().tracks[0].id,
+        SECOND
+    );
+    assert_eq!(log.await.unwrap().len(), 6);
+    a.logout().await.unwrap();
+    assert!(a.browse(&view, None).await.is_err());
+}
+
+#[tokio::test]
+async fn spotify_artist_opens_releases_directly_and_bulk_denial_never_fans_out() {
+    let (api, server) = fixture(vec![
+        (
+            200,
+            json!({"items":[{"name":"Release","uri":"spotify:album:0123456789012345678901"}]}),
+        ),
+        (403, Value::Null),
+    ])
+    .await;
+    let artist = View::Open("spotify:artist:0123456789012345678901".into());
+    let page = api.browse(&artist, None).await.unwrap();
+    assert_eq!(page.collections[0].name, "Release");
+    let mut bulk = true;
+    let ids = [FIRST, SECOND].map(|uri| uri.strip_prefix("spotify:track:").unwrap().to_owned());
+    let error = api.reference_page(&ids, &mut bulk).await.unwrap_err();
+    assert!(error.to_string().contains("403") && bulk);
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].starts_with("GET /v1/artists/0123456789012345678901/albums?"));
+    assert!(calls[1].starts_with("GET /v1/tracks?ids="));
 }

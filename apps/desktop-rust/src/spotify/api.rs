@@ -10,7 +10,11 @@ use tokio::{sync::Mutex, time::Instant};
 #[derive(Debug)]
 pub(super) enum Access {
     Missing,
-    Forbidden,
+    NotRegistered(&'static str),
+    Forbidden {
+        endpoint: &'static str,
+        hint: &'static str,
+    },
     Unavailable,
     TimedOut,
     Unauthorized,
@@ -28,8 +32,11 @@ impl std::fmt::Display for Access {
                 return write!(f, "Лимит запросов Spotify (429). Пауза {seconds} с.");
             }
             Access::Missing => "Объект не найден в Spotify",
-            Access::Forbidden => {
-                "Spotify запретил доступ (403). Проверьте User Management, права приложения, тариф API и Premium."
+            Access::NotRegistered(endpoint) => {
+                return write!(f, "Spotify отклонил запрос (403) · {endpoint}. Проверьте Client ID и аккаунт. Если это не владелец приложения, добавьте его точную почту в Dashboard → User Management.");
+            }
+            Access::Forbidden { endpoint, hint } => {
+                return write!(f, "Spotify отклонил запрос (403) · {endpoint}. {hint}");
             }
         })
     }
@@ -70,6 +77,13 @@ fn route(url: &Url) -> &'static str {
         "/v1/me/top/tracks" => "/v1/me/top/tracks",
         "/v1/me/episodes" => "/v1/me/episodes",
         "/v1/search" => "/v1/search",
+        "/v1/me/player" => "/v1/me/player",
+        "/v1/me/player/devices" => "/v1/me/player/devices",
+        "/v1/me/player/queue" => "/v1/me/player/queue",
+        "/v1/me/player/play" => "/v1/me/player/play",
+        "/v1/me/player/pause" => "/v1/me/player/pause",
+        "/v1/me/player/volume" => "/v1/me/player/volume",
+        "/v1/me/player/seek" => "/v1/me/player/seek",
         path if path.starts_with("/v1/me/player") => "/v1/me/player/…",
         _ => "/v1/…",
     }
@@ -89,15 +103,49 @@ fn transport(error: reqwest::Error) -> Access {
 
 // Error pages may be HTML, malformed, oversized or empty. Never log a body,
 // URL, user identifier, query, authorization header or token.
-async fn quota_error(response: &mut reqwest::Response) -> bool {
+async fn error_body(response: &mut reqwest::Response) -> Value {
     let mut body = Vec::new();
     while let Ok(Some(chunk)) = response.chunk().await {
         if body.len() + chunk.len() > 8192 {
-            return false;
+            return Value::Null;
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["error"]["reason"] == "QUOTA_EXCEEDED")
+    parse_error(&body)
+}
+
+fn parse_error(body: &[u8]) -> Value {
+    // The documented allowlist rejection can be plain text, not a JSON error.
+    serde_json::from_slice(body)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(body).into_owned()))
+}
+
+fn forbidden(endpoint: &'static str, body: &Value) -> Access {
+    // Whitelist known causes. Do not copy upstream messages or personal data into the UI.
+    let reason = body["error"]["reason"].as_str().unwrap_or_default();
+    let message = body["error"]["message"]
+        .as_str()
+        .or_else(|| body.as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if message.contains("user may not be registered") || message.contains("user not registered") {
+        // Unlike a missing endpoint scope, this denial affects the whole account.
+        return Access::NotRegistered(endpoint);
+    }
+    let hint = if reason == "PREMIUM_REQUIRED" || message.contains("premium required") {
+        "Для этого действия Spotify требует Premium."
+    } else if reason == "INSUFFICIENT_SCOPE" || message.contains("insufficient client scope") {
+        "Недостаточно прав. Подключите Spotify заново и подтвердите разрешения."
+    } else if message.contains("user management") {
+        "Проверьте аккаунт в Developer Dashboard → User Management для указанного Client ID."
+    } else if matches!(reason, "RESTRICTION_VIOLATED" | "DEVICE_NOT_CONTROLLABLE") {
+        "Команда недоступна на выбранном устройстве. Проверьте устройство Spotify Connect."
+    } else if endpoint.starts_with("/v1/me/player") && endpoint != "/v1/me/player/recently-played" {
+        "Проверьте доступ к управлению Spotify Connect и выбранное устройство."
+    } else {
+        "Проверьте доступ приложения к этому разделу и аккаунт в Developer Dashboard → User Management."
+    };
+    Access::Forbidden { endpoint, hint }
 }
 
 #[derive(Clone)]
@@ -228,7 +276,10 @@ impl Api {
                     continue;
                 }
                 StatusCode::UNAUTHORIZED => bail!(Access::Unauthorized),
-                StatusCode::FORBIDDEN => bail!(Access::Forbidden),
+                StatusCode::FORBIDDEN => {
+                    let body = error_body(&mut response).await;
+                    bail!(forbidden(endpoint, &body));
+                }
                 StatusCode::NOT_FOUND => bail!(Access::Missing),
                 StatusCode::TOO_MANY_REQUESTS => {
                     let retry_after = retry_seconds(
@@ -251,7 +302,8 @@ impl Api {
                             });
                         }
                     }
-                    let quota = quota_error(&mut response).await;
+                    let quota =
+                        error_body(&mut response).await["error"]["reason"] == "QUOTA_EXCEEDED";
                     eprintln!(
                         "Spotify Web API {endpoint} HTTP 429 quota={quota} retry_after={retry_after:?} wait_seconds={delay}"
                     );
@@ -395,4 +447,13 @@ async fn timeout_is_distinct_from_quota_and_unsent_cooldown_expires() {
     assert!(api.wait_message().is_none());
     assert_eq!(api.get("me", &[]).await.unwrap()["ok"], true);
     assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[test]
+fn plain_text_allowlist_rejection_is_account_wide() {
+    let body = parse_error(b"Check settings on https://developer.spotify.com/dashboard, the user may not be registered.");
+    let error = forbidden("/v1/me/tracks", &body);
+    assert!(matches!(error, Access::NotRegistered(_)));
+    assert!(error.to_string().contains("User Management"));
+    assert!(!error.to_string().contains("https://"));
 }

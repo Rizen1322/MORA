@@ -549,6 +549,9 @@ impl Mora {
         if !radio.starting() {
             self.player.trim_history();
         }
+        // Avoid an immediate second Spotify request while a fresh six-song
+        // batch is playing. Leave one full song for prefetch on slow networks.
+        let refill_at = if radio.choice.channel == Channel::Spotify { 2 } else { 6 };
         if let Some(rx) = &radio.pending {
             let received = match rx.try_recv() {
                 Ok(Reply::Results(r)) => Some(r),
@@ -578,6 +581,7 @@ impl Mora {
                     other if !allow_offline => {
                         self.player.error = other
                             .err()
+                            .map(|error| format!("Не удалось продолжить волну · {error}"))
                             .unwrap_or_else(|| "В Spotify пока нет новых треков для волны".into());
                         radio.retry = now + RETRY;
                     }
@@ -591,7 +595,7 @@ impl Mora {
                     }
                 }
             }
-        } else if left <= 6 || radio.restart {
+        } else if left <= refill_at || radio.restart {
             if now >= radio.retry && !radio.refill_reserve(&mut self.player.queue, &self.tracks) {
                 let queue_ctx = if radio.replace_current {
                     &[][..]
@@ -831,6 +835,27 @@ mod tests {
         m.poll();
         assert!(m.results.is_empty());
         assert_eq!(m.status, "Spotify 429");
+    }
+
+    #[tokio::test]
+    async fn spotify_wave_does_not_immediately_request_a_second_batch() {
+        let mut m = spotify_wave();
+        m.results = (0..6)
+            .map(|i| {
+                let uri = format!("spotify:track:{i:022}");
+                Track::new(uri.clone(), Source::Spotify(uri), format!("Track {i}"))
+            })
+            .collect();
+        m.start_wave(0);
+        m.player.dormant = false;
+        m.player.paused = false;
+        m.player.pos = 3.;
+        m.refill_wave();
+        assert!(m.player.radio.as_ref().unwrap().pending.is_none());
+        assert_eq!(m.player.queue.len(), 6);
+        m.player.index = 4;
+        m.refill_wave();
+        assert!(m.player.radio.as_ref().unwrap().pending.is_some());
     }
 
     #[test]

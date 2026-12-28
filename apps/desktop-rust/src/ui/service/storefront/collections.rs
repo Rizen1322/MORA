@@ -236,7 +236,7 @@ impl Mora {
             } else {
                 view
             };
-            let name = title(&view, &[]);
+            let name = title(&view);
             if home::section(ui, name, "Показать все") {
                 self.spotify_pick(Pick::Shelf(view));
                 return;

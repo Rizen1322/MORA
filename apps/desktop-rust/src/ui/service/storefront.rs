@@ -3,7 +3,7 @@ use spotify::Kind;
 
 mod collections;
 
-fn title(view: &View, tracks: &[Track]) -> &'static str {
+fn title(view: &View) -> &'static str {
     match view {
         View::Home => "Недавние и любимые треки",
         View::Music | View::Top => "Мой топ",
@@ -19,10 +19,8 @@ fn title(view: &View, tracks: &[Track]) -> &'static str {
         View::Find => "Поиск Spotify",
         View::SearchAll(_) => "Треки",
         View::Search(kind, _) => KINDS.iter().find(|(k, _)| k == kind).unwrap().1,
-        View::Releases(_) => "Релизы",
         View::Open(uri) => match uri.split(':').nth(1) {
-            Some("artist") if tracks.is_empty() => "Релизы",
-            Some("artist") => "Популярные треки",
+            Some("artist") => "Релизы",
             Some("playlist") => "Плейлист Spotify",
             Some("album") => "Альбом Spotify",
             Some("show") => "Подкаст Spotify",
@@ -243,7 +241,7 @@ impl Mora {
                     View::TopArtists,
                     View::Search(Kind::Album, "tag:new".into()),
                 ] {
-                    if m.choice(title(&view, &[]), self.sp.current == view) {
+                    if m.choice(title(&view), self.sp.current == view) {
                         next = Some(view);
                         return Some(());
                     }
@@ -322,9 +320,11 @@ impl Mora {
             _ => None,
         };
         let import = may_import(view) && (!self.results.is_empty() || self.sp.cursor.is_some());
-        let artist = matches!(view,View::Open(uri) if uri.starts_with("spotify:artist:"));
+        let artist = heading.as_deref().filter(|_| {
+            matches!(view, View::Open(uri) if uri.starts_with("spotify:artist:"))
+        });
         let create = *view == View::Playlists;
-        let has_action = import || artist || create;
+        let has_action = import || artist.is_some() || create;
         let w = ui.available_width();
         let same_line = has_action && w > 440.;
         let r = row(ui, w, if same_line { 34. } else { 26. });
@@ -333,7 +333,7 @@ impl Mora {
             r.left_center(),
             heading
                 .as_deref()
-                .unwrap_or_else(|| title(view, &self.results)),
+                .unwrap_or_else(|| title(view)),
             16.,
             c.primary,
             if same_line { w - 196. } else { w },
@@ -348,8 +348,8 @@ impl Mora {
             let cancel = self.sp.importing.is_some();
             let (ico, name) = if create {
                 (icon::PLUS, "Создать плейлист")
-            } else if artist {
-                (icon::DISC, "Релизы")
+            } else if artist.is_some() {
+                (icon::DISC, "Найти треки")
             } else if cancel {
                 (icon::X, "Отменить импорт")
             } else {
@@ -366,8 +366,9 @@ impl Mora {
             ) {
                 if create {
                     self.choose_spotify_playlist(None);
-                } else if artist && let View::Open(uri) = view {
-                    self.browse_spotify(View::Releases(uri.clone()), false, true);
+                } else if let Some(name) = artist {
+                    let query = format!("artist:\"{}\"", name.replace('"', " "));
+                    self.browse_spotify(View::Search(Kind::Track, query), false, true);
                 } else if cancel {
                     self.sp.importing = None;
                     self.pending = None;
@@ -613,6 +614,48 @@ mod search_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn spotify_artist_card_opens_releases_then_finds_tracks_with_one_click() {
+        let mut m = app();
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let artist = "spotify:artist:0123456789012345678901";
+        let (account, server) = spotify::Spotify::mock(vec![
+            (200, json!({"artists":{"items":[{"name":"Sample Band","uri":artist}]}})),
+            (200, json!({"items":[{"name":"Record","uri":"spotify:album:0123456789012345678901"}]})),
+            (200, json!({"tracks":{"items":[{"name":"Song","uri":"spotify:track:0123456789012345678901","duration_ms":90000}]}})),
+        ]).await;
+        m.player.spotify = Some(account);
+        m.select_source(Channel::Spotify);
+        m.search_music();
+        m.browse_spotify(View::Search(Kind::Artist, "Sample".into()), false, true);
+        poll(&mut m).await;
+        for (t, label) in [(0., "Sample Band"), (2., "Найти треки")] {
+            frame(&mut m, &ctx, t, vec![]);
+            let out = frame(&mut m, &ctx, t + 0.6, vec![]);
+            let pos = label_position(&out, label);
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut m, &ctx, t + 0.7, vec![Event::PointerMoved(pos), press(true)]);
+            frame(&mut m, &ctx, t + 0.8, vec![press(false)]);
+            poll(&mut m).await;
+            if t == 0. {
+                assert_eq!(m.sp.current, View::Open(artist.into()));
+                assert_eq!(m.sp.collections[0].name, "Record");
+            }
+        }
+        assert_eq!(m.sp.current, View::Search(Kind::Track, "artist:\"Sample Band\"".into()));
+        assert_eq!(m.results[0].title, "Song");
+        let log = server.await.unwrap();
+        assert_eq!(log.len(), 3);
+        assert!(log[1].contains("/albums?"));
+        assert!(log[2].contains("q=artist%3A%22Sample+Band%22"));
     }
 
     #[tokio::test]

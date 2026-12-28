@@ -135,7 +135,6 @@ pub enum View {
     SearchAll(String),
     Search(Kind, String),
     Open(String),
-    Releases(String),
 }
 impl View {
     pub fn home(&self) -> bool {
@@ -342,17 +341,33 @@ fn page(data: &Value, kind: Kind, parent: Option<Collection>) -> Result<Page> {
     });
     Ok(page)
 }
-// One cache per signed-in account. Only the fixed first pages below are
-// eligible. Playback, search, cursors and writes never wait for the feed.
+// Per-account, in-memory only. A search never waits on the Home feed or an
+// unrelated query. Sharing the slot coalesces identical in-flight reads.
+type SearchSlot = std::sync::Arc<tokio::sync::Mutex<Option<(std::time::Instant, Page)>>>;
 #[derive(Default)]
 pub(super) struct Sections {
+    searches: std::sync::Mutex<std::collections::VecDeque<(View, SearchSlot)>>,
     pages: tokio::sync::Mutex<
         std::collections::HashMap<(&'static str, &'static str), (std::time::Instant, Page)>,
     >,
 }
 
 impl Sections {
+    fn search_slot(&self, view: &View) -> SearchSlot {
+        let mut recent = self.searches.lock().unwrap();
+        let slot = recent
+            .iter()
+            .position(|(key, _)| key == view)
+            .and_then(|i| recent.remove(i))
+            .map(|(_, slot)| slot)
+            .unwrap_or_default();
+        recent.push_front((view.clone(), slot.clone()));
+        recent.truncate(12);
+        slot
+    }
+
     pub(super) async fn clear(&self) {
+        self.searches.lock().unwrap().clear();
         self.pages.lock().await.clear();
     }
 }
@@ -403,7 +418,7 @@ impl Api {
                     if !matches!(
                         error.downcast_ref::<Access>(),
                         Some(
-                            Access::Forbidden
+                            Access::Forbidden { .. }
                                 | Access::Missing
                                 | Access::Limited(_)
                                 | Access::Quota(_)
@@ -434,13 +449,8 @@ impl Api {
                         .context("В ответе Spotify нет списка")?;
                     return Ok(items.iter().filter_map(|v| track(v, None)).collect());
                 }
-                Err(e)
-                    if matches!(
-                        e.downcast_ref::<Access>(),
-                        Some(Access::Missing | Access::Forbidden)
-                    ) =>
-                {
-                    // Some Spotify app types can only fetch one track at a time.
+                Err(e) if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) => {
+                    // A missing bulk endpoint may support individual items. Never fan out a 403.
                     *bulk = false;
                 }
                 Err(e) => return Err(e),
@@ -489,6 +499,15 @@ impl Api {
         {
             return Ok(items.clone());
         }
+        // The Wave requests 50 records. An already complete shorter response
+        // is identical. Never splice pages or manufacture a pagination cursor.
+        if limit == "50"
+            && let Some((_, (_, items))) = pages.iter().find(|((p, _), (at, items))| {
+                *p == path && items.next.is_none() && at.elapsed().as_secs() < 120
+            })
+        {
+            return Ok(items.clone());
+        }
         let body = self.get(path, &[("limit", limit)]).await?;
         let items = page(&body, kind, None)?;
         pages.insert(key, (std::time::Instant::now(), items.clone()));
@@ -534,7 +553,7 @@ impl Api {
                 Err(e) => {
                     if !matches!(
                         e.downcast_ref::<Access>(),
-                        Some(Access::Forbidden | Access::Missing)
+                        Some(Access::Forbidden { .. } | Access::Missing)
                     ) {
                         // A partial refresh must not overwrite a complete cached feed.
                         return Err(e);
@@ -554,6 +573,22 @@ impl Api {
     }
 
     pub async fn browse(&self, view: &View, cursor: Option<Cursor>) -> Result<Page> {
+        if cursor.is_none() && matches!(view, View::Search(..) | View::SearchAll(_)) {
+            let slot = self.sections.search_slot(view);
+            let mut cached = slot.lock().await;
+            if let Some((at, page)) = cached.as_ref()
+                && at.elapsed().as_secs() < 45
+            {
+                return Ok(page.clone());
+            }
+            let items = self.read_page(view, None).await?;
+            *cached = Some((std::time::Instant::now(), items.clone()));
+            return Ok(items);
+        }
+        self.read_page(view, cursor).await
+    }
+
+    async fn read_page(&self, view: &View, cursor: Option<Cursor>) -> Result<Page> {
         if let Some(c) = cursor {
             let data = self.get(&c.path, &[]).await?;
             let items = data.get(format!("{}s", c.kind.path())).unwrap_or(&data);
@@ -622,7 +657,7 @@ impl Api {
                     .await?;
                 return page(&data[format!("{}s", kind.path())], *kind, None);
             }
-            View::Open(uri) | View::Releases(uri) => {
+            View::Open(uri) => {
                 let (kind, id) = link(uri).context("Неверная ссылка Spotify")?;
                 let path = format!("{}s/{id}", kind.path());
                 match kind {
@@ -639,18 +674,7 @@ impl Api {
                         return page(&data, Kind::Track, None);
                     }
                     Kind::Artist => {
-                        if !matches!(view, View::Releases(_)) {
-                            let data = self.get(&format!("{path}/top-tracks"), &[]).await;
-                            match data {
-                                Ok(v)
-                                    if v["tracks"].as_array().is_some_and(|ts| !ts.is_empty()) =>
-                                {
-                                    return page(&v["tracks"], Kind::Track, None);
-                                }
-                                Err(e) if !e.is::<Access>() => return Err(e),
-                                _ => {}
-                            }
-                        }
+                        // Personal Web API removed artist top-tracks in February 2026.
                         return page(
                             &self.get(&format!("{path}/albums"), limited).await?,
                             Kind::Album,
@@ -812,7 +836,7 @@ impl Api {
                 Err(e)
                     if matches!(
                         e.downcast_ref::<Access>(),
-                        Some(Access::Forbidden | Access::Missing)
+                        Some(Access::Forbidden { .. } | Access::Missing)
                     ) =>
                 {
                     last_error = Some(e)
