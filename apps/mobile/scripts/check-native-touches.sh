@@ -9,7 +9,9 @@ if xcrun simctl get_app_container "$device" ru.mora.player data >/dev/null 2>&1;
 fi
 work=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
-# Keep the Debug products for the subsequent cold-start check.
+# Match the simulator app's standard Debug configuration so the cold-start
+# check can reuse Swift objects. Never override the device Release build.
+echo "[touch] Starting Xcode simulator build $(date -u)"
 report() {
   local data
   data=$(xcrun simctl get_app_container "$device" ru.mora.player data 2>/dev/null) || return 0
@@ -24,9 +26,12 @@ report() {
 trap report EXIT
 xcodebuild test -project apps/mobile/ios/App/App.xcodeproj -scheme TouchTests \
   -configuration Debug -destination "id=$device" -derivedDataPath "$work/mora-ui" \
-  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule \
+  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
   2>&1 | tee "$work/mora-touch-build.log" | awk '
+    /^(SwiftEmitModule|SwiftDriver |Ld |CodeSign |Test session results)/ {
+      print "[touch-build]", substr($0, 1, 125); fflush()
+    }
     /Test Case|Test Suite|^ +t =|error:|TEST (FAILED|SUCCEEDED)|Build target|Testing started/ {
       print substr($0, 1, 400); fflush()
     }' || {
@@ -57,9 +62,20 @@ for target in ("phaseOpeningHeld","phaseClosingHeld"):
     print(target,"delivery ms",round(float(phase[b][1])-float(phase[b][8]),2),
           "touch to response ms",round(float(phase[c][1])-float(phase[b][1]),2))
 idle = [r.split()[0] for r in open(sys.argv[2])]
+def one_reselect(names, cursor, layout):
+    tap = names.index("homeRetap", cursor)
+    top = names.index("homeTop", tap)
+    assert names[tap:top].count("homeRetap") == 1 and "touch" not in names[tap:top], layout
+    return tap, top
+
+cursor = 0
+for _ in range(2):
+    _, top = one_reselect(idle, cursor, "idle")
+    cursor = top + 1
+assert "homeTop" in idle[idle.index("homeRetap", cursor):], "missing rapid idle return"
 assert "tidePixelsOK" in idle and "tidePixelsError" not in idle, idle
 assert "tideMoved" in idle, "Home never painted two different nonempty frames"
-assert idle.count("homeTop") >= 2 and idle.count("homeRetap") >= 2, idle
+assert idle.count("homeTop") >= 3 and idle.count("homeRetap") >= 3, idle
 assert "discoveryLoad" not in idle[idle.index("homeRetap"):], idle
 rows = [r.split() for r in open(sys.argv[1])]
 events = [r[0] for r in rows]
@@ -73,7 +89,13 @@ assert events.count("action") == 2, events  # the drag out must cancel
 assert events.count("lyrics") == 3 and events.count("cover") == 3, events
 assert any(r[0] == "dismissed" and r[2:4] == ["1", "1"] for r in rows)
 home = events.index("homeRetap")
-assert events[home:].count("homeTop") >= 4, events
+assert events[home:].count("homeTop") >= 5, events
+cursor = home
+for layout in ("compact", "regular", "compact", "regular"):
+    attempt, top = one_reselect(events, cursor, layout)
+    print("Single Home", layout, "to first feed marker ms", round(float(rows[top][1])-float(rows[attempt][1]),1))
+    cursor = top + 1
+assert "homeTop" in events[events.index("homeRetap", cursor):], "missing rapid playing return"
 assert "discoveryLoad" not in events[home:], events
 assert all(r[2:4] == ["1", "1"] for r in rows[home:]), "Home changed the track or stopped playback"
 assert float(rows[-1][4]) + 0.2 >= float(rows[home][4]), "Home reset playback progress"

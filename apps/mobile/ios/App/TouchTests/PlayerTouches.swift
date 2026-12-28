@@ -23,10 +23,15 @@ final class PlayerTouches: XCTestCase {
         XCTFail("Mini title cannot receive the initial tap", file: file, line: line)
     }
 
-    @MainActor func testPlayerTouches() throws {
+    // Independent launches and results. The cold Home run must not consume
+    // the playback test's time budget on a slow simulator.
+    @MainActor func testHomeWithoutTrack() { exerciseApp(withoutTrack: true) }
+    @MainActor func testPlayerTouches() { exerciseApp(withoutTrack: false) }
+
+    @MainActor private func exerciseApp(withoutTrack: Bool) {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--native-touch-check", "--home-without-track"]
+        app.launchArguments = withoutTrack ? ["--native-touch-check", "--home-without-track"] : ["--native-touch-check"]
         app.launch()
         func item(_ id: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: "mora." + id).firstMatch
@@ -68,22 +73,23 @@ final class PlayerTouches: XCTestCase {
         let home = app.tabBars.buttons.matching(NSPredicate(format: "identifier == 'mora.tab.home' OR label == 'Главная'")).firstMatch
         let hero = item("home.hero"), dock = item("dock.home")
         let card = app.buttons["Слушать Fixture 1"].firstMatch
-        XCTAssertTrue(hero.waitForExistence(timeout: 120))
-        hittable(home)
-        XCTAssertTrue(card.waitForExistence(timeout: 20))
-        let idleTop = hero.frame.minY
-        for quick in [false, true] {
-            drag(point(0.48, 0.65), point(0.48, 0.23))
-            XCTAssertFalse(mini.exists)
-            XCTAssertFalse(dock.exists)
-            XCTAssertLessThan(hero.frame.minY, idleTop - 10)
-            if quick { home.doubleTap() } else { home.tap() }
-            requireState("Idle feed at top") { hero.exists && abs(hero.frame.minY - idleTop) <= 2 }
-            XCTAssertTrue(card.exists)
+        if withoutTrack {
+            XCTAssertTrue(hero.waitForExistence(timeout: 120))
+            hittable(home)
+            XCTAssertTrue(card.waitForExistence(timeout: 20))
+            let idleTop = hero.frame.minY
+            for quick in [false, false, true] {
+                drag(point(0.48, 0.65), point(0.48, 0.23))
+                XCTAssertFalse(mini.exists)
+                XCTAssertFalse(dock.exists)
+                XCTAssertLessThan(hero.frame.minY, idleTop - 10)
+                if quick { home.doubleTap() } else { home.tap() }
+                requireState("Idle feed at top") { hero.exists && abs(hero.frame.minY - idleTop) <= 2 }
+                XCTAssertTrue(card.exists)
+            }
+            app.terminate()
+            return
         }
-        app.terminate()
-        app.launchArguments = ["--native-touch-check"]
-        app.launch()
         XCTAssertTrue(mini.waitForExistence(timeout: 120))
         // The title can already exist while the local decoder is still
         // starting. Never infer media readiness from the view's existence.
@@ -183,10 +189,13 @@ final class PlayerTouches: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 20))
         let topY = hero.frame.minY
         let cardX = card.frame.minX
-        for compact in [true, false, true, false] {
+        // Both single reselect paths must work while playing, before any
+        // double-tap can mask a missed first action.
+        for (compact, quick) in [(true, false), (false, false), (true, false), (false, false), (false, true)] {
             drag(point(0.48, 0.65), point(0.48, 0.23))
             XCTAssertTrue(dock.waitForExistence(timeout: 20))
             if compact {
+                XCTAssertLessThan(hero.frame.minY, topY - 10)
                 dock.tap()
             } else {
                 // Reverse just enough to restore the tab bar without reaching the top.
@@ -194,7 +203,7 @@ final class PlayerTouches: XCTestCase {
                                         withVelocity: .slow, thenHoldForDuration: 0.32)
                 hittable(home)
                 XCTAssertLessThan(hero.frame.minY, topY - 10)
-                home.doubleTap()
+                if quick { home.doubleTap() } else { home.tap() }
             }
             hittable(home)
             requireState("Playing feed at top") { hero.exists && abs(hero.frame.minY - topY) <= 2 }
