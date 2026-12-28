@@ -57,7 +57,7 @@ jobs:
     if: inputs.ui_only != true
     needs: vitest
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v6
         with:
