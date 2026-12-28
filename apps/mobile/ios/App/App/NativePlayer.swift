@@ -22,6 +22,14 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
     fileprivate var controlFrames: [CGRect] = []
     fileprivate var coverFrame = CGRect.zero
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(Color.moraBackground)
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("loaded")
+        #endif
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         #if DEBUG && targetEnvironment(simulator)
@@ -335,6 +343,10 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
     private var startsClosed = true
     private var dragStart: CGFloat?
     private(set) var started = false
+    #if DEBUG && targetEnvironment(simulator)
+    private static var heldFirstOpening = false
+    private var holdNextCollapse = false
+    #endif
 
     init(_ player: NativePlayerHostingController, source: UIView) {
         self.player = player
@@ -359,6 +371,16 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
         makeAnimator(fromMini: true)
         animator?.startAnimation()
         #if DEBUG && targetEnvironment(simulator)
+        // XCTest waits for app quiescence between gestures. Keep only the
+        // animation in-flight. All touches must still come from the simulator.
+        if !Self.heldFirstOpening, ProcessInfo.processInfo.arguments.contains("--touch-phase-control"),
+           let animator, animator.state == .active, animator.isRunning {
+            Self.heldFirstOpening = true
+            holdNextCollapse = true
+            animator.pauseAnimation()
+            animator.fractionComplete = 0.85
+            MoraTouchWindow.mark("phaseOpeningHeld")
+        }
         CADisplayLink(target: self, selector: #selector(firstFrame(_:))).add(to: .main, forMode: .common)
         #endif
     }
@@ -411,7 +433,7 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
         guard started else { return }
         if animator == nil { makeAnimator(fromMini: false) }
         guard let animator else { return }
-        animator.pauseAnimation()
+        if animator.state == .inactive || animator.isRunning { animator.pauseAnimation() }
         dragStart = startsClosed ? 1 - animator.fractionComplete : animator.fractionComplete
     }
 
@@ -437,10 +459,21 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
             reopen.removeFromSuperview()
         }
         animator.isReversed = startsClosed == toMini
+        #if DEBUG && targetEnvironment(simulator)
+        if toMini, holdNextCollapse, animator.state == .active {
+            holdNextCollapse = false
+            if animator.isRunning { animator.pauseAnimation() }
+            animator.fractionComplete = startsClosed ? 0.15 : 0.85
+            MoraTouchWindow.mark("phaseClosingHeld")
+            return
+        }
+        #endif
         if !animator.isRunning { animator.startAnimation() }
     }
 
-    @objc private func hold() { animator?.pauseAnimation() }
+    @objc private func hold() {
+        if let animator, animator.isRunning { animator.pauseAnimation() }
+    }
     @objc private func resume() {
         if let animator, !animator.isRunning { animator.startAnimation() }
     }
@@ -587,11 +620,16 @@ private final class NativePlayerTransitionController: NSObject, UIViewController
     static func present(host: NativeMixHost, from parent: UIViewController, sourceView: UIView? = nil, finished: @escaping (String) -> Void) {
         let resolvedSource = sourceView ?? (parent as? MoraRootViewController)?.miniPlayerSourceView
         let model = NativePlayerModel(host: host)
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("modelReady")
+        #endif
         let controller = NativePlayerHostingController(rootView: NativePlayerView(model: model))
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("hostReady")
+        #endif
         model.controller = controller
         model.onFinish = finished
         controller.overrideUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
-        controller.view.backgroundColor = UIColor(Color.moraBackground)
         if #available(iOS 18.0, *), let resolvedSource, parent is MoraRootViewController, sourceView == nil {
             controller.modalPresentationStyle = .overFullScreen
             controller.liveZoom = NativePlayerZoom(controller, source: resolvedSource)
@@ -671,9 +709,9 @@ final class NativePlayerModel: ObservableObject {
     init(host: NativeMixHost) {
         self.host = host
         if let store = NativeShellStore.shared {
-            self.modes = store.ui.playback
-            self.banner = store.banner
-            self.offline = store.offline
+            // Seed the first layout from the mini. The publishers below deliver
+            // their current values on subscription. The first host refresh starts
+            // links and waveform work for the confirmed track after attachment.
             if store.nativePlaying {
                 let p = store.player
                 self.state = NativePlayerState([
@@ -688,7 +726,6 @@ final class NativePlayerModel: ObservableObject {
                 self.clock.blendProgress = self.state.blendProgress
                 self.artwork = store.artwork ?? store.byId[p.trackId]?.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(p.trackId)
-                if !p.trackId.isEmpty { loadNavigation(p.trackId); loadPeaksIfNeeded(p.trackId) }
             } else if let now = store.ui.now {
                 self.state = NativePlayerState([
                     "active": true,
@@ -702,7 +739,6 @@ final class NativePlayerModel: ObservableObject {
                 self.clock.blendProgress = self.state.blendProgress
                 self.artwork = now.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(now.id)
-                if !now.id.isEmpty { loadNavigation(now.id); loadPeaksIfNeeded(now.id) }
             }
             store.$ui.map(\.playback).removeDuplicates().assign(to: &$modes)
             store.$banner.assign(to: &$banner)
@@ -738,24 +774,23 @@ final class NativePlayerModel: ObservableObject {
         #if DEBUG
         if visualCheck { return }
         #endif
-        if NativeShellStore.shared?.sharedLibrary == true {
-            Task { @MainActor in
-                if let settings = try? await NativeServerApp.request("GET", "/api/settings"),
-                   let automix = settings["automix"] as? [String: Any] {
-                    let enabled = automix["enabled"] as? Bool ?? true
-                    let style = automix["style"] as? String ?? "auto"
-                    if !self.changingMode {
-                        self.automixStyle = style
-                        self.modes.automix = enabled
-                    }
-                }
-            }
-        }
         guard timer == nil else { return }
-        refresh()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
+        refresh()
+        if NativeShellStore.shared?.sharedLibrary == true {
+            Task { @MainActor [weak self, weak timer] in
+                guard let timer, self?.timer === timer,
+                      let settings = try? await NativeServerApp.request("GET", "/api/settings"),
+                      let automix = settings["automix"] as? [String: Any],
+                      let self, self.timer === timer, !self.changingMode else { return }
+                let enabled = automix["enabled"] as? Bool ?? true
+                let style = automix["style"] as? String ?? "auto"
+                if self.automixStyle != style { self.automixStyle = style }
+                if self.modes.automix != enabled { self.modes.automix = enabled }
+            }
+        }
     }
     func stop() { timer?.invalidate(); timer = nil }
 
@@ -780,9 +815,11 @@ final class NativePlayerModel: ObservableObject {
         if visualCheck { return }
         #endif
         if let current = NativeShellStore.shared?.offline, current != offline { offline = current }
+        // An answer from a stopped presentation must not start new metadata reads.
+        guard let timer else { return }
         let seekID = completedSeek
-        host.playerState { [weak self] result in
-            guard let self, case .success(let value) = result,
+        host.playerState { [weak self, weak timer] result in
+            guard let self, let timer, self.timer === timer, case .success(let value) = result,
                   NativeMixTimeline.currentHostUpdate(value, latest: self.host.snapshot) else { return }
             var next = NativePlayerState(value)
             let restored = !next.active ? NativeShellStore.shared?.ui.now : nil
@@ -890,8 +927,8 @@ final class NativePlayerModel: ObservableObject {
                     }
                     await MainActor.run {
                         guard let self, self.artworkKey == key else { return }
-                        self.artwork = nil
-                        self.blurredArtwork = nil
+                        if self.artwork != nil { self.artwork = nil }
+                        if self.blurredArtwork != nil { self.blurredArtwork = nil }
                         MoraThemeManager.shared.updateDynamic(from: nil)
                     }
                 }
@@ -1037,12 +1074,12 @@ final class NativePlayerModel: ObservableObject {
     fileprivate func loadPeaksIfNeeded(_ id: String, nativeOnly: Bool = false) {
         if nativeOnly && (state.trackId != id || !peaks.isEmpty) { return }
         peaksTrack = id
-        guard !id.isEmpty else { peaks = []; return }
-        if let cached = peaksCache[id] { peaks = cached; return }
-        peaks = []
-        guard NativeShellStore.shared?.sharedLibrary == true else { return }
+        if !id.isEmpty, let cached = peaksCache[id] { peaks = cached; return }
+        if !peaks.isEmpty { peaks = [] }
+        guard !id.isEmpty, NativeShellStore.shared?.sharedLibrary == true else { return }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
         Task { @MainActor [weak self] in
+            guard self?.state.trackId == id else { return }
             let res = nativeOnly ? nil : try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis")
             let analysis = res?["analysis"] as? [String: Any]
             var doubles = (analysis?["peaks"] as? [NSNumber])?.map(\.doubleValue) ?? []
@@ -1085,13 +1122,13 @@ final class NativePlayerModel: ObservableObject {
         let key = "\(nextRow?.id ?? "")|\(nextRow?.trackId ?? "")"
         guard key != nextArtworkKey else { return }
         nextArtworkKey = key
-        guard let nextRow else { nextArtwork = nil; return }
+        guard let nextRow else { if nextArtwork != nil { nextArtwork = nil }; return }
         if let b64 = nextRow.artwork, let data = Data(base64Encoded: b64), let img = UIImage(data: data) {
             nextArtwork = img
             return
         }
         let cover = nextRow.cover ?? NativeShellStore.shared?.byId[nextRow.trackId]?.cover
-        guard let cover else { nextArtwork = nil; return }
+        guard let cover else { if nextArtwork != nil { nextArtwork = nil }; return }
         if let cached = NativeCovers.cached(cover) {
             nextArtwork = cached
             return
@@ -1167,10 +1204,12 @@ final class NativePlayerModel: ObservableObject {
 
     private func loadNavigation(_ id: String) {
         guard !id.isEmpty, let store = NativeShellStore.shared else { return }
-        navigationTrack = id; artists = []; albumPath = nil
-        Task { @MainActor in
+        navigationTrack = id
+        if !artists.isEmpty { artists = [] }
+        if albumPath != nil { albumPath = nil }
+        Task { @MainActor [weak self] in
+            guard let self, self.state.trackId == id else { return }
             if store.sharedLibrary, let raw = store.localTrackLinks(id: id) {
-                guard state.trackId == id else { return }
                 let links = Self.unpackTrackLinks(raw)
                 artists = links.artists
                 albumPath = links.albumPath
@@ -2959,17 +2998,40 @@ private struct NativeLyricTimeline<Content: View>: View {
     @ObservedObject var clock: NativePlayerClock
     let offset: Double
     let seek: Double?
-    @ViewBuilder let content: (NativeLyricFrame, NativePlaybackAnchor) -> Content
+    @ViewBuilder let content: (NativeLyricFrame, NativePlaybackAnchor, Bool) -> Content
     @Environment(\.scenePhase) private var scenePhase
     @State private var lastWake: TimeInterval = 0
+    @State private var foreground: Bool?
+    @State private var mounted = true
+
+    // The player lives in a UIKit modal. Its SwiftUI scene environment can
+    // still be inactive while the presenting window is already foreground.
+    private func syncForeground() {
+        foreground = UIApplication.shared.applicationState == .active
+    }
 
     var body: some View {
         let now = max(lastWake, ProcessInfo.processInfo.systemUptime)
         let frame = display.frame(anchor: clock.anchor, at: now, offset: offset, seek: seek, linesOnly: true)
         // Bound pathological timestamps and sub-millisecond rounding. A
         // replaced deadline cancels the old task; it never stores a cue.
-        let wake = scenePhase == .active ? frame.deadline.map { min(now + 86400, max(now + 0.001, $0)) } : nil
-        content(frame, clock.anchor)
+        let running = mounted && (foreground ?? (UIApplication.shared.applicationState == .active))
+        let wake = running ? frame.deadline.map { min(now + 86400, max(now + 0.001, $0)) } : nil
+        content(frame, clock.anchor, running)
+            .onAppear {
+                mounted = true
+                syncForeground()
+                #if DEBUG && targetEnvironment(simulator)
+                if MoraTouchWindow.sampling {
+                    MoraTouchWindow.mark("lyric-host-\(scenePhase == .active ? 1 : 0)-\(UIApplication.shared.applicationState.rawValue)")
+                }
+                #endif
+            }
+            .onDisappear { mounted = false }
+            .onChange(of: scenePhase) { _, _ in syncForeground() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in foreground = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in foreground = false }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in foreground = false }
             .task(id: wake) { @MainActor in
                 guard let wake else { return }
                 let delay = max(0, wake - ProcessInfo.processInfo.systemUptime)
@@ -2992,7 +3054,7 @@ private struct NativeKaraokeText: UIViewRepresentable {
     let anchor: NativePlaybackAnchor?
     let seek: Double?
     let offset: Double
-    @Environment(\.scenePhase) private var scenePhase
+    let running: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeUIView(context: Context) -> NativeLyricLabel { NativeLyricLabel(frame: .zero) }
@@ -3007,7 +3069,7 @@ private struct NativeKaraokeText: UIViewRepresentable {
         }
         let selected = UIFont(descriptor: font.fontDescriptor.withDesign(face) ?? font.fontDescriptor, size: fontSize)
         view.configure(text: text, font: selected, timing: timing, line: line,
-                       anchor: anchor, seek: seek, offset: offset, running: scenePhase == .active, reduced: reduceMotion)
+                       anchor: anchor, seek: seek, offset: offset, running: running, reduced: reduceMotion)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: NativeLyricLabel, context: Context) -> CGSize? {
@@ -3047,6 +3109,12 @@ private final class NativeLyricLabel: UIView {
     #if DEBUG && targetEnvironment(simulator)
     private var lastProbe = 0.0
     private var previousPhase: Double?
+    private var reported: Set<String> = []
+    private func trace(_ event: @autoclosure () -> String) {
+        guard MoraTouchWindow.sampling else { return }
+        let name = event()
+        if reported.insert(name).inserted { MoraTouchWindow.mark("lyric-\(line)-\(name)") }
+    }
     #endif
 
     override init(frame: CGRect) {
@@ -3090,6 +3158,7 @@ private final class NativeLyricLabel: UIView {
             setNeedsLayout()
             #if DEBUG && targetEnvironment(simulator)
             previousPhase = nil
+            reported.removeAll(keepingCapacity: true)
             #endif
         }
         self.running = running
@@ -3102,7 +3171,12 @@ private final class NativeLyricLabel: UIView {
                 clock = NativeLyricMotionClock(anchor: target, previous: ready ? clock : nil, at: now)
             }
         } else { clock = nil }
-        if ready { paint() } else { stop() }
+        #if DEBUG && targetEnvironment(simulator)
+        if anchor != nil {
+            trace("configure-\(timing.words.count)-\(running ? 1 : 0)-\(reduced ? 1 : 0)-\(clock?.anchor.rate ?? 0)")
+        }
+        #endif
+        synchronize()
     }
 
     func measure(width: CGFloat) -> CGSize {
@@ -3123,18 +3197,32 @@ private final class NativeLyricLabel: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard !bounds.isEmpty, !ready || reveal.frame != bounds else { return }
+        if !ready || reveal.frame != bounds { synchronize() }
+    }
+
+    // Either configure or didMoveToWindow can arrive last. A previously
+    // inactive label can become active without a size change.
+    private func synchronize() {
+        guard window != nil, !bounds.isEmpty else {
+            #if DEBUG && targetEnvironment(simulator)
+            if timing != nil { trace(window == nil ? "awaitWindow" : "awaitBounds") }
+            #endif
+            stop()
+            return
+        }
+        if ready && reveal.frame == bounds { paint(); return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         reveal.frame = bounds
-        stencil.frame = bounds
-        sung.frame = bounds
-        accent.frame = bounds
+        stencil.frame = reveal.bounds
+        sung.frame = reveal.bounds
+        accent.frame = reveal.bounds
         pieces.removeAll(keepingCapacity: true)
         sung.path = nil
         accent.path = nil
         guard let timing else {
+            stop()
             stencil.contents = nil
             reveal.isHidden = true
             ready = true
@@ -3151,7 +3239,9 @@ private final class NativeLyricLabel: UIView {
             ready = true
             return
         }
+        _ = measure(width: bounds.width)
         let mask = UIGraphicsImageRenderer(size: bounds.size).image { _ in drawText() }
+        stencil.contentsScale = mask.scale
         stencil.contents = mask.cgImage
         var cursor = 0
         for (index, word) in timing.words.enumerated() {
@@ -3166,14 +3256,24 @@ private final class NativeLyricLabel: UIView {
             var level: UInt8 = 0
             _ = layout.getGlyphs(in: NSRange(location: glyphs.location, length: 1),
                                  glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: &level)
-            var rects: [CGRect] = []
-            layout.enumerateEnclosingRects(forGlyphRange: glyphs,
-                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: box) { rect, _ in
-                if !rect.isEmpty { rects.append(rect) }
+            // Selection rectangles may be empty or extend to the line end.
+            // Limit each visual run to its actual glyphs on this wrapped line.
+            var fragments: [NSRange] = []
+            layout.enumerateLineFragments(forGlyphRange: glyphs) { _, _, _, range, _ in
+                let fragment = NSIntersectionRange(range, glyphs)
+                if fragment.length > 0 { fragments.append(fragment) }
             }
-            if rects.isEmpty {
-                let rect = layout.boundingRect(forGlyphRange: glyphs, in: box)
-                if !rect.isEmpty { rects.append(rect) }
+            var rects: [CGRect] = []
+            for fragment in fragments.isEmpty ? [glyphs] : fragments {
+                let inkBounds = layout.boundingRect(forGlyphRange: fragment, in: box).intersection(reveal.bounds)
+                guard !inkBounds.isEmpty else { continue }
+                let count = rects.count
+                layout.enumerateEnclosingRects(forGlyphRange: fragment,
+                    withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: box) { rect, _ in
+                    let clipped = rect.intersection(inkBounds)
+                    if !clipped.isEmpty { rects.append(clipped) }
+                }
+                if rects.count == count { rects.append(inkBounds) }
             }
             let total = rects.reduce(0.0) { $0 + Double($1.width) }
             guard total > 0 else { continue }
@@ -3185,13 +3285,18 @@ private final class NativeLyricLabel: UIView {
                 preceding += Double(rect.width)
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if MoraTouchWindow.sampling {
+            trace("layout-\(Int(bounds.width))x\(Int(bounds.height))-pieces\(pieces.count)-mask\(maskPixels(mask.cgImage))")
+        }
+        #endif
         ready = true
         paint()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { stop() } else if ready { paint() }
+        synchronize()
     }
 
     func stop() {
@@ -3201,10 +3306,30 @@ private final class NativeLyricLabel: UIView {
         wake = nil
     }
 
-    @objc private func repaint(_ sender: CADisplayLink) { paint() }
+    @objc private func repaint(_ sender: CADisplayLink) {
+        #if DEBUG && targetEnvironment(simulator)
+        // Inspect the committed frame *before* writing the next path.
+        if MoraTouchWindow.sampling, let clock, let timing {
+            let now = ProcessInfo.processInfo.systemUptime
+            probe(timing: timing, time: clock.time(at: now), now: now)
+        }
+        #endif
+        paint()
+    }
 
     private func paint() {
-        guard running, let clock, let timing, window != nil, !pieces.isEmpty else { stop(); return }
+        guard running, let clock, let timing, window != nil, !pieces.isEmpty else {
+            #if DEBUG && targetEnvironment(simulator)
+            if timing != nil {
+                trace("held-\(running ? 1 : 0)-clock\(clock == nil ? 0 : 1)-window\(window == nil ? 0 : 1)-pieces\(pieces.count)")
+            }
+            #endif
+            stop()
+            return
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if link == nil { trace("paint-scene\(window?.windowScene?.activationState.rawValue ?? -1)") }
+        #endif
         let now = ProcessInfo.processInfo.systemUptime
         let time = clock.time(at: now)
         let white = CGMutablePath(), mint = CGMutablePath()
@@ -3230,14 +3355,14 @@ private final class NativeLyricLabel: UIView {
         sung.path = white
         accent.path = mint
         CATransaction.commit()
-        #if DEBUG && targetEnvironment(simulator)
-        if MoraTouchWindow.sampling { probe(timing: timing, time: time, now: now) }
-        #endif
         guard clock.anchor.rate > 0 else { stop(); return }
         wake?.invalidate()
         wake = nil
         if moving {
             if link == nil {
+                #if DEBUG && targetEnvironment(simulator)
+                trace("animate")
+                #endif
                 let tick = CADisplayLink(target: self, selector: #selector(repaint(_:)))
                 tick.add(to: .main, forMode: .common)
                 link = tick
@@ -3256,6 +3381,23 @@ private final class NativeLyricLabel: UIView {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private func maskPixels(_ image: CGImage?) -> Int {
+        guard let image, let context = CGContext(data: nil, width: 96, height: 32, bitsPerComponent: 8,
+                    bytesPerRow: 96 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let data = context.data else { return -1 }
+        let frame = CGRect(x: 0, y: 0, width: 96, height: 32)
+        context.clear(frame)
+        context.draw(image, in: frame)
+        context.flush()
+        return withExtendedLifetime(context) {
+            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            var count = 0
+            for index in 0..<(96 * 32) where bytes[index * 4 + 3] > 8 { count += 1 }
+            return count
+        }
+    }
+
     private func probe(timing: NativeLyricTiming, time: Double, now: Double) {
         let phase = timing.phase(at: time)
         if phase != previousPhase {
@@ -3265,9 +3407,10 @@ private final class NativeLyricLabel: UIView {
             }
             previousPhase = phase
         }
-        guard now - lastProbe >= 0.10, let path = sung.presentation()?.path,
-              let source = layer.presentation(), let dest = window?.layer.presentation() else { return }
+        guard now - lastProbe >= 0.10 else { return }
         lastProbe = now
+        guard let source = sung.presentation() else { trace("missingPresentation"); return }
+        guard let path = source.path, !path.isEmpty else { trace("missingPath"); return }
         func amount(_ index: Int) -> Int {
             var width: CGFloat = 0, filled: CGFloat = 0
             for part in pieces where part.word == index {
@@ -3280,7 +3423,8 @@ private final class NativeLyricLabel: UIView {
             return width > 0 ? Int((filled / width * 1000).rounded()) : 0
         }
         let n = timing.words.count
-        let y = source.convert(CGPoint(x: bounds.midX, y: bounds.midY), to: dest).y
+        let y = source.convert(CGPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil).y
+        guard y.isFinite else { trace("missingPosition"); return }
         MoraTouchWindow.mark("fill-\(line)-\(Int(time * 1000))-\(amount(0))-\(amount(n / 2))-\(amount(n - 1))-\(Int(y))")
     }
     #endif
@@ -3333,11 +3477,11 @@ private struct NativeLyricsView: View {
                         .padding(.top, 56)
                     } else if let lyrics, let display {
                         if !lines.isEmpty {
-                            NativeLyricTimeline(display: display, clock: model.clock, offset: activeOffset, seek: model.scrub) { frame, sample in
+                            NativeLyricTimeline(display: display, clock: model.clock, offset: activeOffset, seek: model.scrub) { frame, sample, running in
                                 let active = frame.index
                                 LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
-                                        lyricRow(display, index: index, active: active, sample: sample)
+                                        lyricRow(display, index: index, active: active, sample: sample, running: running)
                                     }
                                 }
                                 .onChange(of: follow ? active : nil, initial: true) { previous, index in
@@ -3525,7 +3669,8 @@ private struct NativeLyricsView: View {
 
     private var ink: Color { Color.moraTextPrimary }
 
-    private func lyricRow(_ display: NativeLyricsDisplay, index: Int, active: Int, sample: NativePlaybackAnchor) -> some View {
+    private func lyricRow(_ display: NativeLyricsDisplay, index: Int, active: Int,
+                          sample: NativePlaybackAnchor, running: Bool) -> some View {
         let line = display.result.lines[index]
         let timing = display.timings[index]
         let isActive = index == active
@@ -3548,7 +3693,7 @@ private struct NativeLyricsView: View {
         } label: {
             NativeKaraokeText(line: index, text: line.text.isEmpty ? "♪" : line.text, timing: timing,
                               fontSize: fontSize, design: partyFont, anchor: isActive ? sample : nil,
-                              seek: isActive ? model.scrub : nil, offset: activeOffset)
+                              seek: isActive ? model.scrub : nil, offset: activeOffset, running: isActive && running)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .shadow(color: isActive ? Color.moraMint.opacity(0.32) : .clear, radius: isActive ? 14 : 0, y: 2)

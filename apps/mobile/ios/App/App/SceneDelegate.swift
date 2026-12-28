@@ -45,7 +45,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
 
         #if DEBUG && targetEnvironment(simulator)
-        window = ProcessInfo.processInfo.arguments.contains("--native-touch-check")
+        window = (ProcessInfo.processInfo.arguments.contains("--native-touch-check") || ProcessInfo.processInfo.arguments.contains("--party-check"))
             ? MoraTouchWindow(windowScene: windowScene) : UIWindow(windowScene: windowScene)
         #else
         window = UIWindow(windowScene: windowScene)
@@ -103,10 +103,17 @@ final class MoraTouchWindow: UIWindow {
     private let writer = DispatchQueue(label: "ru.mora.fixture.touches", qos: .utility)
     private var scheduled = false
     private lazy var reportURL: URL = {
+        if ProcessInfo.processInfo.arguments.contains("--touch-phase-control") {
+            return URL.documentsDirectory.appendingPathComponent("mora-touches-phases.txt")
+        }
         let idle = ProcessInfo.processInfo.arguments.contains("--home-without-track")
         return URL.documentsDirectory.appendingPathComponent(idle ? "mora-touches-idle.txt" : "mora-touches.txt")
     }()
 
+    var lyricDiagnostics: String {
+        let probes = rows.filter { $0.hasPrefix("fill-") || $0.hasPrefix("lyric") || $0.hasPrefix("cueMs") }
+        return probes.prefix(25).joined(separator: "\n")
+    }
     func startSampling() {
         Self.active = self
         if ProcessInfo.processInfo.arguments.contains("--home-without-track") {

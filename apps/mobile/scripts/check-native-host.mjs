@@ -92,7 +92,7 @@ try {
     'NativeMediaHTTP', 'NativeMediaLoader', 'NativeStationFiles', 'NativeStationSnapshot', 'NativePreparationCore', 'NativeQueuePreparation', 'NativeProbeWave', 'NativeLevelMeter']
     .map(name => resolve(root, `apps/mobile/ios/App/App/${name}.swift`));
   // Match the device's optimized DSP and keep debug assertions in the probe.
-  // Run the UI build only after all six playback scenarios have finished.
+  // Keep UI compilation and the playback probe sequential on Intel runners.
   run('xcrun', ['swiftc', '-O', '-assert-config', 'Debug', '-sdk', sdk,
     '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios17.4-simulator`,
     ...files, resolve(root, 'apps/mobile/test/native-host/main.swift'), '-o', join(app, 'HostCheck')], 600000);
@@ -106,6 +106,17 @@ try {
   if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
   run('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], 600000);
   run('xcrun', ['simctl', 'install', device.udid, app], 300000);
+  // In the iOS build job the full app has already been synced. Exercise the same
+  // native host through real gestures on its disposable simulator. Local host-only
+  // checks must never install a second app on a developer's booted phone.
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const touches = spawnSync('bash', ['apps/mobile/scripts/check-native-touches.sh', device.udid],
+      { cwd: root, stdio: 'inherit' });
+    if (touches.status !== 0) {
+      failures.push('player-touches');
+      console.error('[native-host] Native player XCUITest failed', touches.error?.message ?? touches.status);
+    }
+  }
   const container = run('xcrun', ['simctl', 'get_app_container', device.udid, bundle, 'data']);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   // The isolated retained case precedes every other process. Repeat it directly
@@ -191,15 +202,6 @@ try {
   if (server.listening) await new Promise(resolve => server.close(resolve));
   assert.ok(resolve(dir).startsWith(resolve(tmpdir(), 'mora-native-host-')));
   await rm(dir, { recursive: true, force: true });
-}
-
-// In the iOS build job the full app has already been synced. Exercise the same
-// native host through real gestures on its disposable simulator. Local host-only
-// checks must never install a second app on a developer's booted phone.
-if (process.env.GITHUB_ACTIONS === 'true') {
-  const touches = spawnSync('bash', ['apps/mobile/scripts/check-native-touches.sh', device.udid],
-    { cwd: root, stdio: 'inherit' });
-  assert.equal(touches.status, 0, touches.error?.message ?? 'Native player XCUITest failed');
 }
 
 assert.deepEqual(failures, [], 'Native playback cases failed: ' + failures.join(', '));

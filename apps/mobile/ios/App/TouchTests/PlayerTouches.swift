@@ -180,4 +180,40 @@ final class PlayerTouches: XCTestCase {
             checkLabel(toggle, "Пауза")
         }
     }
+
+    /// In addition to the unmodified timing test, hold the animator inside
+    /// each transition. The simulator delivers every gesture through hit testing.
+    @MainActor func testRapidReopenPhases() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--native-touch-check", "--touch-phase-control"]
+        app.launch()
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        let mini = app.descendants(matching: .any).matching(identifier: "mora.mini.open").firstMatch
+        let toggle = app.descendants(matching: .any).matching(identifier: "mora.mini.toggle").firstMatch
+        let play = app.descendants(matching: .any).matching(identifier: "mora.full.play").firstMatch
+        let close = app.descendants(matching: .any).matching(identifier: "mora.full.close").firstMatch
+        let end = ProcessInfo.processInfo.systemUptime + 140
+        while ProcessInfo.processInfo.systemUptime < end {
+            if mini.exists && mini.label.contains("tap-alpha") && toggle.exists && toggle.label == "Пауза" { break }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertTrue(mini.label.contains("tap-alpha"))
+        XCTAssertEqual(toggle.label, "Пауза")
+        let rect = mini.frame
+        let title = point(0, 0).withOffset(CGVector(dx: rect.midX, dy: rect.midY))
+        let pull = point(0.50, 0.29), down = point(0.50, 0.86)
+        title.tap()
+        pull.press(forDuration: 0.06, thenDragTo: down, withVelocity: .fast, thenHoldForDuration: 0)
+        title.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 20))
+        XCTAssertEqual(play.label, "Пауза")
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(mini.waitForExistence(timeout: 20))
+        XCTAssertTrue(mini.label.contains("tap-alpha"))
+        XCTAssertEqual(toggle.label, "Пауза")
+    }
 }

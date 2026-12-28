@@ -353,11 +353,19 @@ extension MoraRootViewController {
             guard ready() else { throw URLError(.timedOut) }
             try await Task.sleep(for: .milliseconds(700))
             guard ready() else { throw NativeShellError.page }
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            // On the short Wave simulator run, capture real rendered pixels
+            // twice more, independently of the later touch/PCM harness.
+            let count = landscape && name == "native-playback" ? 3 : 1
+            for index in 0..<count {
+                if index > 0 { try await Task.sleep(for: .milliseconds(240)) }
+                guard ready() else { throw NativeShellError.page }
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                guard let data = image.pngData() else { throw NativeShellError.page }
+                let suffix = index > 0 ? "-sweep-\(index).png" : (landscape ? "-party.png" : "-portrait.png")
+                try data.write(to: folder.appendingPathComponent(name + suffix))
             }
-            guard let data = image.pngData() else { throw NativeShellError.page }
-            try data.write(to: folder.appendingPathComponent(name + (landscape ? "-party.png" : "-portrait.png")))
         }
     }
 
@@ -399,9 +407,9 @@ extension MoraRootViewController {
                 downloads.installPlaybackFile(url, id: id, duration: 360)
                 let lines = (0..<90).map { number -> NativeLyricLine in
                     let start = Double(number) * 4
-                    return NativeLyricLine(time: start, text: "\(id) \(number)", words: [
+                    return NativeLyricLine(time: start, text: "\(id) melody\(number)", words: [
                         NativeLyricWord(time: start, end: start + 0.5, text: id),
-                        NativeLyricWord(time: start + 0.5, end: start + 4, text: " \(number)")
+                        NativeLyricWord(time: start + 0.5, end: start + 4, text: " melody\(number)")
                     ])
                 }
                 NativeLyricsService.shared.installFixture(id, NativeLyricsResult(status: "synced", lines: lines, plain: "", source: "file"))
@@ -533,6 +541,7 @@ extension MoraRootViewController {
                           delegate.application(.shared, supportedInterfaceOrientationsFor: window) == .portrait else {
                         throw NativeShellError.page
                     }
+                    (window as? MoraTouchWindow)?.startSampling()
                     shell.openPlayer()
                     try await wait("full player", 4) {
                         guard let sheet = self.presentedViewController as? NativePlayerHostingController else { return false }
@@ -651,7 +660,8 @@ extension MoraRootViewController {
                           host.snapshot["entryId"] as? String == queue.entries[index].entryId else { throw NativeShellError.page }
                 }
                 try await checkDoubleNext("liked offline double next")
-                try Data("passed likedProgressMs=\(progressMs) waveDoubleNext=passed likedDoubleNext=passed".utf8)
+                let samples = (view.window as? MoraTouchWindow)?.lyricDiagnostics ?? ""
+                try Data("passed likedProgressMs=\(progressMs) waveDoubleNext=passed likedDoubleNext=passed\n\(samples)".utf8)
                     .write(to: folder.appendingPathComponent("liked-playback-check.txt"), options: .atomic)
             }
             status = "passed"

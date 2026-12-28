@@ -13,6 +13,7 @@ sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
 report() {
   local data
   data=$(xcrun simctl get_app_container "$device" ru.mora.player data 2>/dev/null) || return 0
+  if [[ -f "$data/Documents/mora-touches-phases.txt" ]]; then cat "$data/Documents/mora-touches-phases.txt"; fi
   if [[ -f "$data/Documents/mora-touches-idle.txt" ]]; then cat "$data/Documents/mora-touches-idle.txt"; fi
   if [[ -f "$data/Documents/mora-touches.txt" ]]; then
     echo "Event, uptime ms, queue index, playing, media seconds, display callbacks, interval p95/max ms since prior event, event timestamp ms"
@@ -37,8 +38,24 @@ grep -E 'Test Case|Executed .* tests?|TEST SUCCEEDED' "$work/mora-touch-build.lo
 
 # A no-op open followed by a swipe on Home must not masquerade as dismissal.
 data=$(xcrun simctl get_app_container "$device" ru.mora.player data)
-python3 - "$data/Documents/mora-touches.txt" "$data/Documents/mora-touches-idle.txt" <<'PYTHON'
+python3 -u - "$data/Documents/mora-touches.txt" "$data/Documents/mora-touches-idle.txt" "$data/Documents/mora-touches-phases.txt" <<'PYTHON'
 import sys
+phase = [r.split() for r in open(sys.argv[3])]
+marks = [r[0] for r in phase]
+print("Held transition control, never counted as natural-speed input", marks)
+i = -1
+for mark in ("miniOpen","opening","phaseOpeningHeld","touch","panBegan","panEnded","closeStart",
+             "phaseClosingHeld","touch","release","miniOpen","reverse","presented","dismissed","sheetCleared"):
+    i = marks.index(mark,i+1)
+assert marks.count("opening")==marks.count("dismissed")==marks.count("sheetCleared")==1
+assert marks.index("reverse") < marks.index("presented") < marks.index("dismissed")
+assert all(r[2:4]==["0","1"] for r in phase[marks.index("miniOpen"):]), "Interrupted playback"
+for target in ("phaseOpeningHeld","phaseClosingHeld"):
+    a=marks.index(target)
+    b=marks.index("touch",a)
+    c=marks.index("panBegan" if target=="phaseOpeningHeld" else "reverse",b)
+    print(target,"delivery ms",round(float(phase[b][1])-float(phase[b][8]),2),
+          "touch to response ms",round(float(phase[c][1])-float(phase[b][1]),2))
 idle = [r.split()[0] for r in open(sys.argv[2])]
 assert "tidePixelsOK" in idle and "tidePixelsError" not in idle, idle
 assert "tideMoved" in idle, "Home never painted two different nonempty frames"
@@ -85,6 +102,7 @@ for i,event in enumerate(events):
         if following is not None: print("Home top after",round(stamp(following)-stamp(i),1),"ms")
 if "reverse" not in events: print("Reopen after dismissal only; no early reopen claim")
 samples = [r[0].split("-", 6)[1:] for r in rows if r[0].startswith("fill-")]
+print("Lyric pipeline", [e for e in events if e.startswith(("lyric","fill-","cueMs"))][:40])
 assert any(any(0<int(f)<1000 for f in s[2:5]) for s in samples), "No partial word fill reached the compositor"
 print("Word presentation samples",len(samples))
 PYTHON
