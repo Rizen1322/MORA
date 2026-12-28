@@ -249,7 +249,17 @@ pub async fn youtube_stream(kind: Catalog, id: &str, quality: Quality) -> Result
     } else {
         "bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
     };
-    let args = ["--no-playlist", "-f", fmt, "--print", "%(.{url,http_headers})j"];
+    // We only request direct HTTPS formats. Fetching manifests here would
+    // wait on the media CDN before the player can try its transports.
+    let args = [
+        "--no-playlist",
+        "--extractor-args",
+        "youtube:skip=hls,dash",
+        "-f",
+        fmt,
+        "--print",
+        "%(.{url,http_headers})j",
+    ];
     let result = resolve(kind, &args, &page).await?;
     youtube_link(kind, &serde_json::from_str(&result)?)
 }

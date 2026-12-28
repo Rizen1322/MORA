@@ -354,12 +354,24 @@ async fn media_with_options(
     mut url: Url,
     ua: Option<&str>,
     http3: bool,
+    range: Option<(u64, u64)>,
 ) -> Result<Response> {
     for _ in 0..=3 {
         ensure!(allowed(&url, kind.hosts()), "{}", crate::i18n::tr("Неподдерживаемый адрес аудио", "Unsupported audio URL"));
         let mut req = client.get(url.clone());
         if http3 {
+            // reqwest's QUIC connector opens UDP directly, outside its proxy connector.
+            let proxy = hyper_util::client::proxy::matcher::Matcher::from_system();
+            ensure!(
+                proxy.intercept(&url.as_str().parse()?).is_none(),
+                "HTTP/3 unavailable via proxy"
+            );
             req = req.version(reqwest::Version::HTTP_3);
+        }
+        if let Some((start, end)) = range {
+            req = req
+                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .header(reqwest::header::ACCEPT_ENCODING, "identity");
         }
         if let Some(ua) = ua {
             req = req.header(reqwest::header::USER_AGENT, ua);
@@ -383,17 +395,8 @@ async fn media_with_options(
     bail!("{}", crate::i18n::tr("Слишком много перенаправлений", "Too many redirects"))
 }
 
-async fn media_with_ua(
-    client: &Client,
-    kind: Catalog,
-    url: Url,
-    ua: Option<&str>,
-) -> Result<Response> {
-    media_with_options(client, kind, url, ua, false).await
-}
-
 async fn media(client: &Client, kind: Catalog, url: Url) -> Result<Response> {
-    media_with_ua(client, kind, url, None).await
+    media_with_options(client, kind, url, None, false, None).await
 }
 
 pub(crate) fn warm_stream(

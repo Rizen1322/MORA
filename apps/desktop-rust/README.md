@@ -1,23 +1,23 @@
 # MORA для ПК на Rust
 
-Версия 0.6.21. Окно рисует egui через OpenGL. Медиатека, рекомендации, декодер, AutoMix и управление плеером работают в одном процессе. Для сборки и запуска не нужны Node.js, pnpm, Electron, Tauri, WebView и сервер MORA.
+Версия 0.6.23. Окно рисует egui через OpenGL. Медиатека, рекомендации, декодер, AutoMix и управление плеером работают в одном процессе. Для сборки и запуска не нужны Node.js, pnpm, Electron, Tauri, WebView и сервер MORA.
 
 ## Сборка
 
 Установите стабильный Rust, компиляторы C/C++ и CMake. В Windows подойдёт Visual Studio Build Tools с поддержкой C++ и Windows SDK. В Linux нужны pkg-config, заголовки ALSA, графические библиотеки X11 или Wayland и OpenGL. Для системного диалога выбора файлов в Linux нужен XDG Desktop Portal с подходящим окружению бэкендом.
 
-Выполните из корня репозитория.
+При запуске из корня репозитория укажите конфигурацию клиента для HTTP/3. Если уже задана переменная `RUSTFLAGS`, добавьте в неё `--cfg reqwest_unstable`, так как она переопределяет флаги из файла.
 
 ```sh
-cargo build --release --locked --manifest-path apps/desktop-rust/Cargo.toml
-cargo test --locked --manifest-path apps/desktop-rust/Cargo.toml
+cargo --config apps/desktop-rust/.cargo/config.toml build --release --locked --manifest-path apps/desktop-rust/Cargo.toml
+cargo --config apps/desktop-rust/.cargo/config.toml test --locked --manifest-path apps/desktop-rust/Cargo.toml
 cargo test --locked --manifest-path packages/audio-rust/Cargo.toml
 cargo test --locked --manifest-path packages/decoder-rust/Cargo.toml
 ```
 
 Чтобы собрать клиент с голосовым ботом Discord, добавьте `--features discord-voice` к командам сборки и тестирования `apps/desktop-rust`. Для статуса Rich Presence эта опция не нужна.
 
-Запустите `apps/desktop-rust/target/release/mora-native` или `mora-native.exe`. Для разработки подойдёт `cargo run --locked --manifest-path apps/desktop-rust/Cargo.toml`. Сохраняйте Cargo.lock, в нём закреплена совместимая с librespot версия vergen.
+Запустите `apps/desktop-rust/target/release/mora-native` или `mora-native.exe`. Для разработки выполните `cargo run --locked` в `apps/desktop-rust`. Сохраняйте Cargo.lock, в нём закреплена совместимая с librespot версия vergen.
 
 ## Первый запуск
 
@@ -62,6 +62,8 @@ cargo test --locked --manifest-path packages/decoder-rust/Cargo.toml
 Синхронизация лайков и дизлайков с Яндексом включается отдельно. Оба переключателя по умолчанию выключены. При включении отправляются только последующие изменения. При сбое очередь остаётся в профиле для этого подключения, при выходе из аккаунта очищается. Передача истории и обратная связь волны управляются отдельно.
 
 При желании положите свежий исполняемый файл yt-dlp рядом с MORA, добавьте его в PATH или задайте `YTDLP_PATH`. Плеер отключает JS-движки и пользовательскую конфигурацию yt-dlp. Некоторые ролики требуют дополнительных проверок или авторизации и не воспроизводятся. Локальные файлы и остальные источники не зависят от yt-dlp.
+
+Для диагностики YouTube и YouTube Music задайте `MORA_AUDIO_TRACE=1` перед запуском. В stderr строки `YouTube audio` показывают время получения ссылки и первых данных, транспорт, HTTP-статус и смещение в байтах при возобновлении. Сами ссылки и заголовки в эти строки не попадают.
 
 ### Подключение Spotify
 

@@ -52,9 +52,11 @@ egui-phosphor = {version = "0.9", features = ["fill"]}
 ab_glyph = "0.2"
 egui_extras = {version="0.31", features=["file","image","http"]}
 reqwest = {version="0.12", default-features=false, features=["rustls-tls","json","http2","http3","gzip","system-proxy","socks"]}
+rustls = { version = "0.23", features = ["ring"] }
+webpki-roots = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-proxy-system"] }
 rfd = "0.18"
 
 [target.'cfg(unix)'.dependencies]
@@ -63,6 +65,8 @@ rustix = { version = "1", features = ["process"] }
 [dev-dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 rustls-native-certs = "0.8"

@@ -128,10 +128,10 @@
 ```powershell
 # Запуск тестов
 $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
-cargo test --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
+cargo --config apps/desktop-rust/.cargo/config.toml test --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
 
 # Релизная сборка Windows-бинарника (LTO + strip)
-cargo build --release --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
+cargo --config apps/desktop-rust/.cargo/config.toml build --release --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
 ```
 
 Сборка NSIS-установщика:
