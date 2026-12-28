@@ -96,6 +96,7 @@ fn help(ui: &mut Ui) {
         "В Redirect URIs добавьте точный адрес ниже и сохраните его. Для Personal отдельная галочка Web API не нужна.",
         "Вставьте Client ID со страницы приложения в MORA. Client Secret не нужен. Для другого аккаунта добавьте его почту в User Management.",
         "Нажмите «Войти в Spotify» и подтвердите права в браузере. Доступ к библиотеке, истории, топу, плейлистам и плееру запрашивается через PKCE.",
+        "Откройте приложение Spotify. При запуске песни MORA найдёт активное устройство Connect. Если устройств несколько и ни одно не активно, выберите одно из списка.",
     ];
     for (i, text) in instructions.iter().enumerate() {
         let p = ui.cursor().min;
@@ -423,6 +424,10 @@ impl Mora {
             self.connect_spotify();
             return;
         }
+        if self.sp.current.artist_uri().is_some() {
+            self.spotify_catalog(ui);
+            return;
+        }
         let w = ui.available_width();
         let gap = if w < 480. { 12. } else { 18. };
         ui.add_space(2.);
@@ -481,7 +486,11 @@ impl Mora {
                 c.muted,
                 w - 40.,
             );
-            let (status, len, tint) = ("Вход выполнен", 138., c.accent);
+            let (status, len, tint) = if self.player.spotify.as_ref().is_some_and(|s| s.api.profile_blocked()) {
+                ("Нет доступа к API", 154., c.text)
+            } else {
+                ("Вход выполнен", 138., c.accent)
+            };
             let pill = if w < len + 205. {
                 ui.add_space(8.);
                 row(ui, len, 28.)

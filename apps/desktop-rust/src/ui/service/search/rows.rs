@@ -677,7 +677,8 @@ impl Mora {
             self.apply_action(t, action);
         } else if let Some(i) = selection {
             self.player.start(items.to_vec(), i);
-            if self.page == Page::Spotify {
+            // The artist view paginates releases, not playback tracks.
+            if self.page == Page::Spotify && self.sp.current.artist_uri().is_none() {
                 self.player.tail = self.sp.cursor.clone().map(spotify::Tail::new);
             }
             if !self.query.trim().is_empty() {

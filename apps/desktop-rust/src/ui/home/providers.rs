@@ -21,7 +21,7 @@ impl Mora {
         }
     }
 
-    fn spotify_home(&mut self, ctx: &Context) {
+    pub(super) fn spotify_home(&mut self, ctx: &Context) {
         let Some(sp) = self.player.spotify.as_ref() else {
             return;
         };
@@ -31,7 +31,12 @@ impl Mora {
         }
         if home.personal.is_none() {
             let api = sp.api.clone();
-            let library = self.tracks.clone();
+            let library: Vec<_> = self
+                .tracks
+                .iter()
+                .filter(|t| matches!(t.source, crate::library::Source::Spotify(_)))
+                .cloned()
+                .collect();
             let settings = self.wave_settings.clone();
             let (tx, rx) = mpsc::channel();
             home.personal = Some(rx);
@@ -89,31 +94,58 @@ impl Mora {
         home.personal = None;
         home.discovery_task = None;
         home.service_error = shelves.error;
+        // A temporary API outage must not blank this account’s last usable mix.
+        if home.service_error.is_some()
+            && shelves.recent.is_empty()
+            && shelves.saved.is_empty()
+            && shelves.top.is_empty()
+            && !home.mix.is_empty()
+        {
+            return;
+        }
         home.liked = shelves.saved;
         home.recent = shelves.recent;
         home.top = shelves.top;
         home.mix = mix;
     }
 
-    pub(super) fn spotify_home_status(&mut self, ui: &mut Ui) {
+    pub(super) fn home_messages(&mut self, ui: &mut Ui) {
+        self.playback_error(ui);
         if self.choice.channel != Channel::Spotify || !self.shell.home.connected {
             return;
         }
-        self.spotify_home(ui.ctx());
-        if let Some(message) = &self.shell.home.service_error {
-            let wait = self
-                .player
-                .spotify
-                .as_ref()
-                .and_then(|s| s.api.wait_message());
-            ui.label(wait.as_ref().unwrap_or(message));
-            if wait.is_some() {
-                ui.ctx().request_repaint_after(Duration::from_secs(1));
-            } else if ui.button("Обновить Spotify").clicked() {
-                self.shell.home.loaded = false;
-                self.shell.home.service_error = None;
-            }
-        }
+        let Some(message) = self.shell.home.service_error.clone() else {
+            return;
+        };
+        let wait = self
+            .player
+            .spotify
+            .as_ref()
+            .and_then(|s| s.api.wait_message());
+        Frame::NONE
+            .fill(palette(ui.ctx()).card)
+            .corner_radius(12)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.;
+                ui.label(wait.as_ref().unwrap_or(&message));
+                ui.horizontal_wrapped(|ui| {
+                    if wait.is_some() {
+                        ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    } else if ui.button("Обновить Spotify").clicked() {
+                        if let Some(sp) = &self.player.spotify {
+                            sp.api.retry_sections();
+                        }
+                        self.shell.home.loaded = false;
+                        self.shell.home.service_error = None;
+                    }
+                    if ui.button("Настройки Spotify").clicked() {
+                        self.connect_spotify();
+                    }
+                });
+            });
+        ui.add_space(8.);
     }
 }
 #[cfg(test)]
@@ -287,5 +319,76 @@ mod tests {
         );
         assert!(m.shell.home.personal.is_none() && m.shell.home.pending.is_none());
         assert_eq!(server.await.unwrap().len(), 1);
+    }
+    async fn loaded(m: &mut Mora, ctx: &Context) -> FullOutput {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let output = frame(m, ctx);
+                if m.shell.home.loaded {
+                    return output;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    fn text_pos(output: &FullOutput, label: &str) -> Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                eframe::egui::Shape::Text(t) if t.galley.text().contains(label) => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    }
+
+    #[tokio::test]
+    async fn spotify_home_denial_stays_below_for_you_and_probes_once() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut m = app();
+        let (account, server) = spotify::Spotify::mock(vec![(403, json!({})); 3]).await;
+        m.player.spotify = Some(account);
+        m.select_source(Channel::Spotify);
+        m.player.error = "Ошибка воспроизведения".into();
+        let out = loaded(&mut m, &ctx).await;
+        assert!(text_pos(&out, "Ошибка воспроизведения").y > text_pos(&out, "Для тебя").y);
+        assert!(text_pos(&out, "403").y > text_pos(&out, "Для тебя").y);
+        assert!(out.shapes.iter().all(|s| !matches!(&s.shape, eframe::egui::Shape::Text(t) if t.galley.text().contains("Пока нет треков"))));
+        m.shell.appearance.home.hidden_items.push("forYou".into());
+        let hidden = frame(&mut m, &ctx);
+        assert!(text_pos(&hidden, "403").y > text_pos(&hidden, "Главная").y);
+        let paths = server.await.unwrap();
+        assert_eq!(paths.len(), 3);
+        assert!(paths[2].starts_with("GET /v1/me HTTP"));
+        assert!(
+            m.shell
+                .home
+                .service_error
+                .as_ref()
+                .unwrap()
+                .contains("/v1/me")
+        );
+        for _ in 0..5 {
+            frame(&mut m, &ctx);
+        }
+        assert!(
+            m.player
+                .spotify
+                .as_ref()
+                .unwrap()
+                .api
+                .browse(&spotify::View::Home, None)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("403")
+        );
     }
 }

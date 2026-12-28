@@ -163,9 +163,47 @@ pub struct Token {
     refresh: RefreshToken,
     pub remembered: bool,
     signed_out: bool,
+    // Optional on refresh. Only keep known permission names, never the response.
+    granted: Option<Vec<&'static str>>,
+}
+
+fn granted_scopes(response: &BasicTokenResponse) -> Option<Vec<&'static str>> {
+    let scopes = response.scopes()?;
+    Some(
+        SCOPES
+            .iter()
+            .copied()
+            .filter(|name| scopes.iter().any(|s| s.as_str() == *name))
+            .collect(),
+    )
 }
 
 impl Token {
+    pub(super) fn profile_summary(&self) -> String {
+        let Some(granted) = &self.granted else {
+            return "Профиль доступен. Spotify не вернул список разрешений.".into();
+        };
+        let missing: Vec<_> = [
+            ("user-read-recently-played", "история"),
+            ("user-library-read", "библиотека"),
+            ("user-top-read", "топ"),
+            ("playlist-read-private", "личные плейлисты"),
+            ("user-read-playback-state", "устройства"),
+            ("user-modify-playback-state", "управление плеером"),
+        ]
+        .into_iter()
+        .filter_map(|(scope, label)| (!granted.contains(&scope)).then_some(label))
+        .collect();
+        if missing.is_empty() {
+            "Профиль доступен. Разрешения на чтение медиатеки и управление плеером выданы.".into()
+        } else {
+            format!(
+                "Профиль доступен. Не выданы права на следующие разделы — {}. Войдите заново и подтвердите доступ.",
+                missing.join(", ")
+            )
+        }
+    }
+
     pub async fn login(
         http: &Client,
         id: &str,
@@ -185,6 +223,7 @@ impl Token {
                 refresh: RefreshToken::new(saved),
                 remembered: true,
                 signed_out: false,
+                granted: None,
             };
             token.access(http, None).await?;
             return Ok(token);
@@ -204,6 +243,7 @@ impl Token {
             refresh,
             remembered: remember,
             signed_out: false,
+            granted: granted_scopes(&response),
         };
         token.save().await;
         Ok(token)
@@ -244,6 +284,9 @@ impl Token {
                 .map_err(|_| {
                     anyhow::anyhow!("Не удалось обновить сеанс Spotify. Войдите заново.")
                 })?;
+            if let Some(scopes) = granted_scopes(&response) {
+                self.granted = Some(scopes);
+            }
             self.access = response.access_token().secret().clone();
             self.expires =
                 Instant::now() + response.expires_in().unwrap_or(Duration::from_secs(3600));
@@ -265,6 +308,7 @@ impl Token {
             refresh: RefreshToken::new("test-refresh".into()),
             remembered: false,
             signed_out: false,
+            granted: None,
         }
     }
 }

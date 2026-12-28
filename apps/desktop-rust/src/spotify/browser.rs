@@ -36,7 +36,7 @@ impl Tail {
 #[derive(Default)]
 pub struct Browser {
     catalog_task: Option<JoinHandle<()>>,
-    check: Option<Receiver<Result<(), String>>>,
+    check: Option<Receiver<Result<String, String>>>,
     home: Vec<(View, std::time::Instant, Items)>,
     pub playlist: Option<PlaylistPicker>,
     pub kind: Option<Kind>,
@@ -44,6 +44,7 @@ pub struct Browser {
     pub current: View,
     pub previous: Vec<View>,
     pub collections: Vec<Collection>,
+    pub artist: Option<Collection>,
     pub cursor: Option<Cursor>,
     pub importing: Option<std::collections::HashSet<String>>,
     pub remember: bool,
@@ -229,12 +230,7 @@ impl Mora {
         self.sp.check = Some(rx);
         self.sp.login_status = "Проверяем доступ к Web API…".into();
         tokio::spawn(async move {
-            let _ = tx.send(
-                api.get("me", &[])
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
-            );
+            let _ = tx.send(api.check_access().await.map_err(|e| e.to_string()));
         });
     }
 
@@ -398,6 +394,92 @@ impl Mora {
             let _ = tx.send(result.map_err(|e| e.to_string()));
         });
     }
+    pub(crate) fn play_on_device(&mut self, device: Device) {
+        let p = &mut self.player;
+        if !p.streaming() {
+            return;
+        }
+        let Some(sp) = p.spotify.as_mut() else { return };
+        sp.pending_device = false;
+        sp.connecting = None;
+        sp.native = None;
+        sp.notice.clear();
+        sp.remote = Some(super::Remote::for_playback(sp.api.clone(), device));
+        p.error.clear();
+        p.play_at_cursor();
+    }
+
+    fn poll_devices(&mut self) {
+        let pending = self
+            .player
+            .spotify
+            .as_ref()
+            .is_some_and(|s| s.pending_device);
+        let start = pending
+            && self.player.streaming()
+            && !self.player.dormant
+            && !self.player.paused
+            && self.player.remote().is_none();
+        if pending && !start {
+            self.player.spotify.as_mut().unwrap().pending_device = false;
+            if self.player.streaming() && self.player.paused {
+                self.player.dormant = true;
+            }
+            // Discard a pending discovery on pause, source change or manual selection.
+            self.sp.fetching = None;
+            return;
+        }
+        if start && self.sp.fetching.is_none() {
+            self.spotify_devices();
+        }
+        let Some(rx) = &self.sp.fetching else { return };
+        let result = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(_) => Err("Подключение прервано".into()),
+            Ok(result) => result,
+        };
+        self.sp.fetching = None;
+        if let Some(sp) = self.player.spotify.as_mut() {
+            sp.pending_device = false;
+        }
+        let error = match result {
+            Ok(devices) => {
+                self.sp.devices = devices;
+                if start
+                    && let Some(target) = self.sp.devices.iter().find(|d| d.active).or_else(|| {
+                        if self.sp.devices.len() == 1 {
+                            self.sp.devices.first()
+                        } else {
+                            None
+                        }
+                    })
+                {
+                    self.play_on_device(target.clone());
+                    return;
+                }
+                if self.sp.devices.is_empty() {
+                    "Откройте Spotify на устройстве и обновите список Connect.".to_owned()
+                } else if start {
+                    "Выберите устройство Spotify Connect для воспроизведения.".into()
+                } else {
+                    return;
+                }
+            }
+            Err(message) => {
+                self.sp.devices.clear();
+                message
+            }
+        };
+        if start {
+            self.player.suspend_spotify();
+        }
+        if start || (self.player.streaming() && self.player.dormant) {
+            self.player.error = error;
+        } else {
+            self.status = error;
+        }
+    }
+
     fn poll_connection(&mut self) {
         let p = &mut self.player;
         if p.native()
@@ -426,7 +508,7 @@ impl Mora {
                 sp.notice = if native.connected() {
                     String::new()
                 } else {
-                    "Spotify Connect недоступен. Работает локальный плеер.".into()
+                    "Выбран встроенный плеер MORA.".into()
                 };
                 sp.native = Some(native);
                 if selected {
@@ -514,7 +596,10 @@ impl Mora {
                 reply => {
                     self.sp.check = None;
                     self.sp.login_status = match reply {
-                        Ok(Ok(())) => "Профиль доступен через Spotify Web API.".into(),
+                        Ok(Ok(summary)) => {
+                            self.refresh_spotify_home();
+                            summary
+                        }
                         Ok(Err(e)) => e,
                         Err(_) => "Проверка прервана".into(),
                     };
@@ -525,22 +610,7 @@ impl Mora {
         self.poll_connection();
         self.poll_spotify_queue();
         self.poll_device_queue();
-        if let Some(rx) = &self.sp.fetching {
-            let result = rx.try_recv();
-            if !matches!(result, Err(TryRecvError::Empty)) {
-                self.sp.fetching = None;
-                match result {
-                    Ok(Ok(devices)) => {
-                        self.sp.devices = devices;
-                        if self.sp.devices.is_empty() && self.page == Page::Spotify {
-                            self.status = "Другие устройства не найдены".into();
-                        }
-                    }
-                    Ok(Err(message)) => self.player.error = message,
-                    _ => self.player.error = "Подключение прервано".into(),
-                }
-            }
-        }
+        self.poll_devices();
         if let Some(rx) = &self.sp.mutation {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) => {}
@@ -593,7 +663,7 @@ impl Mora {
         let restore = login.restore;
         self.sp.login = None;
         match reply {
-            Ok(mut sp) => {
+            Ok(sp) => {
                 self.reset_home_source();
                 self.sp.home.clear();
                 self.sp.source_expanded = false;
@@ -606,7 +676,7 @@ impl Mora {
                     self.player.error =
                         "Вход только на этот сеанс. Хранилище паролей недоступно.".into();
                 }
-                sp.connect_player(self.player.volume, self.player.sound.quality);
+                // Discover Connect devices lazily on the first Play.
                 self.player.spotify = Some(sp);
                 if !restore && self.page == Page::Settings {
                     self.select_source(crate::radio::Channel::Spotify);
@@ -726,6 +796,14 @@ impl Mora {
         }
         self.sp.cancel_catalog();
         if !more {
+            self.sp.artist = view.artist_uri().and_then(|uri| {
+                self.sp
+                    .collections
+                    .iter()
+                    .chain(self.sp.artist.iter())
+                    .find(|c| c.uri == uri)
+                    .cloned()
+            });
             self.sp.importing = None;
             let changed = self.sp.current != view;
             if push && changed {
@@ -772,8 +850,14 @@ impl Mora {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status = "Загрузка…".into();
+        let artist = self.sp.artist.clone();
         self.sp.catalog_task = Some(tokio::spawn(async move {
-            let result = api.browse(&view, cursor).await.map_err(|e| e.to_string());
+            let result = if !more && view.artist_uri().is_some() {
+                api.artist_detail(&view, artist).await
+            } else {
+                api.browse(&view, cursor).await
+            }
+            .map_err(|e| e.to_string());
             let _ = tx.send(Reply::Spotify(result, more));
         }));
     }
@@ -788,6 +872,7 @@ impl Mora {
         }
         self.apply_local_state(&mut items.tracks);
         if !more {
+            self.sp.artist = items.artist;
             self.results.clear();
             self.sp.collections.clear();
         }
@@ -798,7 +883,9 @@ impl Mora {
             self.import_spotify();
             return;
         }
-        if self.results.is_empty() && self.sp.collections.is_empty() {
+        if let Some(message) = items.partial {
+            self.status = message;
+        } else if self.results.is_empty() && self.sp.collections.is_empty() {
             self.status = "Ничего не найдено".into();
         }
     }

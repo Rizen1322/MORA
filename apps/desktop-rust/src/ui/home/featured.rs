@@ -3,11 +3,7 @@ use super::*;
 impl Mora {
     fn wave_card(&mut self, ui: &mut Ui, r: Rect) {
         let colors = palette(ui.ctx());
-        let active = self
-            .player
-            .radio
-            .as_ref()
-            .is_some_and(|radio| radio.choice.channel == self.choice.channel);
+        let active = self.selected_wave().is_some();
         let playing = active && !self.player.paused;
         let resp = hit(ui, r, "wave-card", "Моя волна");
         card(ui, r, false);
@@ -66,6 +62,29 @@ impl Mora {
                 self.player.start(self.shell.home.mix.clone(), 0);
                 self.player.radio = Some(Session::new(self.choice.clone()));
             } else {
+                if self.choice.channel == Channel::Spotify {
+                    // Start from the ranked Home shelf without another round
+                    // trip. Ignore stale shelves left by a source change.
+                    let home = &self.shell.home;
+                    if home.channel == Channel::Spotify
+                        && !home.mix.is_empty()
+                        && home
+                            .mix
+                            .iter()
+                            .all(|t| matches!(t.source, library::Source::Spotify(_)))
+                    {
+                        self.start_wave_items(home.mix.clone(), 0);
+                        return;
+                    }
+                    // This is an explicit Play, not merely browsing Spotify.
+                    // Keep the old queue paused until the new picks arrive.
+                    if !self.player.streaming() {
+                        self.player.radio = None;
+                        if !self.player.paused && !self.player.dormant {
+                            self.player.toggle();
+                        }
+                    }
+                }
                 self.navigate(Page::Online(Catalog::Wave));
                 self.shell.wave_autostart = true;
             }
@@ -186,15 +205,37 @@ impl Mora {
 }
 
 impl Mora {
+    fn featured_source(&self, t: &Track) -> bool {
+        match self.choice.channel {
+            Channel::Spotify => matches!(t.source, library::Source::Spotify(_)),
+            Channel::Yandex => matches!(t.source, library::Source::Remote(Catalog::Yandex, _)),
+            _ => true,
+        }
+    }
+
+    fn featured_current(&self) -> Option<&Track> {
+        self.player.current().filter(|t| self.featured_source(t))
+    }
+
+    fn featured_recent(&self) -> &[Track] {
+        let home = &self.shell.home;
+        if home.channel == self.choice.channel
+            && home.recent.iter().all(|t| self.featured_source(t))
+        {
+            &home.recent
+        } else {
+            &[]
+        }
+    }
+
     pub(super) fn featured(&mut self, ui: &mut Ui, lead_first: bool, pair: bool) {
         let w = ui.available_width();
         let has_lead = lead_first || pair;
-        let has_song = self.player.current().is_some() || !self.shell.home.recent.is_empty();
-        let resume = self.player.current().is_some()
+        let has_song = self.featured_current().is_some() || !self.featured_recent().is_empty();
+        let resume = self.featured_current().is_some()
+            || self.choice.channel == Channel::Spotify
             || self
-                .shell
-                .home
-                .recent
+                .featured_recent()
                 .first()
                 .is_some_and(|t| t.last_played > 0);
         let heading = if has_lead && has_song { 34. } else { 0. };
@@ -268,8 +309,8 @@ impl Mora {
 
     fn session_card(&mut self, ui: &mut Ui, r: Rect) {
         let c = palette(ui.ctx());
-        let current = self.player.current();
-        let Some(t) = current.or_else(|| self.shell.home.recent.first()) else {
+        let current = self.featured_current();
+        let Some(t) = current.or_else(|| self.featured_recent().first()) else {
             let response = hit(ui, r, "listen", "");
             card(ui, r, false);
             motion::spotlight(ui, r, response.id, 10, self.shell.tint);
@@ -308,7 +349,8 @@ impl Mora {
         };
         card(ui, r, false);
         motion::spotlight(ui, r, ui.id().with("session-card"), 10, self.shell.tint);
-        let playing = current.is_some() && !self.player.paused;
+        let is_current = current.is_some();
+        let playing = is_current && !self.player.paused;
         let play;
         if r.width() < 180. {
             let side = (r.width() - 16.).min(88.);
@@ -330,7 +372,7 @@ impl Mora {
                 return;
             }
             play = p + vec2(16., 56.);
-            if current.is_some() {
+            if is_current {
                 if ui.rect_contains_pointer(r) {
                     let text = format!("{} / {}", time(self.player.pos), time(t.duration));
                     label(ui, p + vec2(40., 56.), &text, 12., c.muted, w - 55.);
@@ -362,10 +404,10 @@ impl Mora {
         );
         play_circle(ui, play, 16., playing, response.hovered());
         if response.clicked() {
-            if current.is_some() {
+            if is_current {
                 self.player.toggle()
             } else {
-                self.player.start(self.shell.home.recent.clone(), 0);
+                self.player.start(self.featured_recent().to_vec(), 0);
             }
         }
     }
@@ -456,6 +498,99 @@ fn track_and_individual_credit_links_never_start_or_skip_the_track() {
             } else {
                 assert_eq!(app.shell.collection.group.unwrap().0, text);
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn spotify_home_play_buttons_do_not_resume_yandex_even_on_failed_load() {
+    for case in ["wave", "resume", "resume-other", "waiting"] {
+        let resume = case.starts_with("resume");
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+        m.page = Page::Home;
+        let old = Catalog::Yandex.track("11:22", "Old Yandex").unwrap();
+        m.player.start(vec![old], 0);
+        if case != "waiting" {
+            m.player.toggle();
+        }
+        m.choice.channel = Channel::Spotify;
+        m.shell.home.channel = Channel::Spotify;
+        // A stale saved session can say Spotify even when the cursor is on
+        // another provider. No credentials or real audio are needed here.
+        m.player.radio = match case {
+            "resume" => None,
+            "resume-other" => Some(Session::new(radio::Choice {
+                channel: Channel::Yandex,
+                ..Default::default()
+            })),
+            _ => Some(Session::new(m.choice.clone())),
+        };
+        let uri = "spotify:track:0123456789012345678901".to_string();
+        let pick = Track::new(
+            uri.clone(),
+            library::Source::Spotify(uri),
+            "Selected".into(),
+        );
+        m.shell.home.recent = vec![pick];
+        if case == "waiting" {
+            m.shell.home.mix = m.player.queue.clone();
+        } else {
+            m.shell.home.mix = (0..16)
+                .map(|i| {
+                    let uri = format!("spotify:track:{i:022}");
+                    Track::new(
+                        uri.clone(),
+                        library::Source::Spotify(uri),
+                        format!("Song {i}"),
+                    )
+                })
+                .collect();
+        }
+        let mut frame = |events| {
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(rect(Pos2::ZERO, 680., 480.)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    motion::configure(ctx, true);
+                    CentralPanel::default().show(ctx, |ui| {
+                        let area = rect(pos2(40., 40.), 420., 108.);
+                        if resume {
+                            m.session_card(ui, area);
+                        } else {
+                            m.wave_card(ui, area);
+                        }
+                    });
+                },
+            );
+        };
+        frame(vec![]);
+        let pos = pos2(if resume { 159. } else { 69. }, 119.);
+        for pressed in [true, false] {
+            frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        assert!(m.player.paused, "{case}");
+        if case == "waiting" {
+            assert_eq!(m.page, Page::Online(Catalog::Wave));
+            assert!(m.shell.wave_autostart && m.pending.is_some());
+            assert!(m.player.radio.is_none());
+        } else {
+            assert!(m.player.streaming(), "{case}");
+            assert!(m.player.dormant && m.pending.is_none());
+            assert_eq!(m.player.queue.len(), if resume { 1 } else { 16 });
+            assert_eq!(m.selected_wave().is_some(), case == "wave");
         }
     }
 }

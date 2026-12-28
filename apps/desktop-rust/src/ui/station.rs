@@ -44,11 +44,18 @@ fn layout(order: &[String], hidden: &[String], narrow: bool) -> Vec<[Vec<&'stati
 
 impl Mora {
     fn active_channel(&self) -> Option<Channel> {
-        self.player
-            .radio
-            .as_ref()
-            .filter(|r| !r.starting())
-            .map(|r| r.choice.channel)
+        self.selected_wave().map(|r| r.choice.channel)
+    }
+
+    pub(crate) fn play_spotify_preview(&mut self) {
+        if self.pending.is_some() {
+            self.shell.wave_autostart = true;
+        } else if !self.results.is_empty() {
+            self.start_wave(0);
+        } else {
+            self.preview();
+            self.shell.wave_autostart = true;
+        }
     }
 
     pub(super) fn wave_page(&mut self, ui: &mut Ui) {
@@ -140,7 +147,7 @@ impl Mora {
                 .as_ref()
                 .and_then(audio::Session::next_plan)
                 .is_some();
-        let has_station = self.active_station_label().is_some();
+        let has_station = active && self.active_station_label().is_some();
         let details_progress = motion::toggle(
             ui.ctx(),
             Id::new("wave-details"),
@@ -455,7 +462,7 @@ impl Mora {
             }
             y += 44.;
         }
-        if let Some(station) = self.active_station_label() {
+        if let Some(station) = self.selected_wave().and_then(|r| r.choice.station_label()) {
             let pill = rect(pos2(r.left(), y + 2.), r.width(), 36.);
             ui.painter().rect(
                 pill,
@@ -592,7 +599,11 @@ impl Mora {
                 if m.toggle("Радио после очереди", &mut self.wave_settings.continue_radio) {
                     self.save_settings();
                 }
-                m.note("Поиск по названию и исполнителю прослушанных треков. Без сети продолжит локальная волна.");
+                if self.choice.channel == Channel::Spotify {
+                    m.note("Волна Spotify использует только треки Spotify. Для продолжения нужен доступ к сервису.");
+                } else {
+                    m.note("Поиск по названию и исполнителю прослушанных треков. Без сети продолжит локальная волна.");
+                }
                 None
             });
             if self.pending.is_none()

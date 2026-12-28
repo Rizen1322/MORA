@@ -62,7 +62,8 @@ impl Shell {
         let mut search = service::Search::default();
         search.recent =
             serde_json::from_value(settings["recentSearches"].clone()).unwrap_or_default();
-        let mode: Mode = serde_json::from_value(settings["ui"]["theme"].clone()).unwrap_or_default();
+        let mode: Mode =
+            serde_json::from_value(settings["ui"]["theme"].clone()).unwrap_or_default();
         let language: crate::i18n::Lang =
             serde_json::from_value(settings["ui"]["language"].clone()).unwrap_or_default();
         crate::i18n::set_lang(language);
@@ -133,11 +134,65 @@ impl Shell {
 }
 
 impl Mora {
+    pub(super) fn playback_error(&mut self, ui: &mut Ui) {
+        if self.player.error.is_empty() {
+            return;
+        }
+        Frame::NONE
+            .fill(palette(ui.ctx()).card)
+            .corner_radius(12)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button(icon::X).clicked() {
+                        self.player.error.clear();
+                    }
+                    ui.label(&self.player.error);
+                });
+                if self.player.streaming() && self.player.dormant && self.player.spotify.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        for d in &self.sp.devices {
+                            if ui.button(format!("Играть · {}", d.name)).clicked() {
+                                self.play_on_device(d.clone());
+                                return;
+                            }
+                        }
+                        if self.sp.fetching.is_some() {
+                            ui.spinner();
+                        } else if ui.button("Обновить устройства Connect").clicked()
+                        {
+                            self.spotify_devices();
+                        }
+                        if let Some(url) = self.player.current().and_then(spotify::public_link) {
+                            ui.hyperlink_to("Открыть в Spotify", url);
+                        }
+                    });
+                }
+            });
+        ui.add_space(8.);
+    }
+
+    pub(in crate::ui) fn spotify_artist_back(&mut self) {
+        if let Some(view) = self.sp.previous.pop() {
+            self.browse_spotify(view, false, false);
+        } else if self.shell.history.can_step(false) {
+            self.history_step(false);
+        } else {
+            self.search_music();
+        }
+    }
+
     pub(in crate::ui) fn search_music(&mut self) {
         use radio::Channel;
         use service::search::Scope;
         // A focus shortcut in an open catalog keeps the user's explicit filter.
-        if self.close_yandex_detail() {
+        if self.page == Page::Spotify && self.sp.current.artist_uri().is_some() {
+            self.sp.kind = None;
+            self.sp.previous.clear();
+            self.browse_spotify(spotify::View::Find, false, false);
+        } else if self.close_yandex_detail() {
             self.shell.search.scope = Scope::All;
             self.request_yandex();
         } else if !matches!(self.page, Page::Spotify | Page::Online(Catalog::Yandex)) {
@@ -389,16 +444,8 @@ impl Mora {
                                         job.count
                                     ));
                                 }
-                                if !self.player.error.is_empty() {
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui.small_button(icon::X).clicked() {
-                                            self.player.error.clear();
-                                        }
-                                        ui.colored_label(
-                                            Color32::from_rgb(255, 149, 133),
-                                            &self.player.error,
-                                        );
-                                    });
+                                if self.page != Page::Home {
+                                    self.playback_error(ui);
                                 }
                                 match self.page {
                                     Page::Home => self.home(ui),

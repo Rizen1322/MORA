@@ -35,7 +35,7 @@ fn may_import(view: &View) -> bool {
         || matches!(view,View::Open(uri) if uri.starts_with("spotify:playlist:")||uri.starts_with("spotify:album:"))
 }
 
-fn popup_menu(
+pub(super) fn popup_menu(
     ui: &Ui,
     anchor: &Response,
     content: impl FnOnce(&mut lists::menu::Menu<'_>) -> Option<()>,
@@ -253,7 +253,19 @@ impl Mora {
                 }
                 None
             });
-            let devices = tab(ui, "Connect", icon::DEVICES, self.player.remote().is_some());
+            let target = self
+                .player
+                .remote()
+                .map(|r| format!("Connect · {}", r.device.name));
+            let devices = tab(
+                ui,
+                target.as_deref().unwrap_or("Connect"),
+                icon::DEVICES,
+                target.is_some(),
+            );
+            if devices.clicked() && self.sp.devices.is_empty() {
+                self.spotify_devices();
+            }
             popup_menu(ui, &devices, |ui| self.spotify_devices_menu(ui));
             let btn = row(ui, 36., 44.);
             if icon_button(
@@ -320,20 +332,15 @@ impl Mora {
             _ => None,
         };
         let import = may_import(view) && (!self.results.is_empty() || self.sp.cursor.is_some());
-        let artist = heading.as_deref().filter(|_| {
-            matches!(view, View::Open(uri) if uri.starts_with("spotify:artist:"))
-        });
         let create = *view == View::Playlists;
-        let has_action = import || artist.is_some() || create;
+        let has_action = import || create;
         let w = ui.available_width();
         let same_line = has_action && w > 440.;
         let r = row(ui, w, if same_line { 34. } else { 26. });
         bold(
             ui,
             r.left_center(),
-            heading
-                .as_deref()
-                .unwrap_or_else(|| title(view)),
+            heading.as_deref().unwrap_or_else(|| title(view)),
             16.,
             c.primary,
             if same_line { w - 196. } else { w },
@@ -348,8 +355,6 @@ impl Mora {
             let cancel = self.sp.importing.is_some();
             let (ico, name) = if create {
                 (icon::PLUS, "Создать плейлист")
-            } else if artist.is_some() {
-                (icon::DISC, "Найти треки")
             } else if cancel {
                 (icon::X, "Отменить импорт")
             } else {
@@ -366,9 +371,6 @@ impl Mora {
             ) {
                 if create {
                     self.choose_spotify_playlist(None);
-                } else if let Some(name) = artist {
-                    let query = format!("artist:\"{}\"", name.replace('"', " "));
-                    self.browse_spotify(View::Search(Kind::Track, query), false, true);
                 } else if cancel {
                     self.sp.importing = None;
                     self.pending = None;
@@ -382,7 +384,17 @@ impl Mora {
     }
 
     pub(super) fn spotify_catalog(&mut self, ui: &mut Ui) {
-        self.spotify_navigation(ui);
+        let artist = self.sp.current.artist_uri().is_some();
+        if artist {
+            if self.spotify_artist_detail(ui) {
+                return;
+            }
+        } else {
+            self.spotify_navigation(ui);
+            if self.sp.current.artist_uri().is_some() {
+                return;
+            }
+        }
         ui.add_space(16.);
         if let Some(sp) = self
             .player
@@ -417,13 +429,25 @@ impl Mora {
         if (self.sp.current.home() || overview) && !self.sp.collections.is_empty() {
             self.spotify_shelves(ui);
         }
-        if !overview && (!self.sp.current.home() || !self.results.is_empty()) {
+        if artist {
+            if !self.results.is_empty() {
+                ui.heading("Треки");
+                ui.add_space(8.);
+                self.provider_tracks(ui);
+            }
+            if !self.sp.collections.is_empty() {
+                ui.add_space(20.);
+                ui.heading("Дискография");
+                ui.add_space(12.);
+                self.spotify_collections(ui);
+            }
+        } else if !overview && (!self.sp.current.home() || !self.results.is_empty()) {
             self.spotify_results_header(ui);
             if !self.sp.current.home() {
                 self.spotify_collections(ui);
             }
         }
-        if !overview && !self.results.is_empty() {
+        if !artist && !overview && !self.results.is_empty() {
             self.provider_tracks(ui);
         }
         let wait = self
@@ -469,6 +493,9 @@ impl Mora {
                     });
                 });
             if retry {
+                if let Some(sp) = &self.player.spotify {
+                    sp.api.retry_sections();
+                }
                 self.browse_spotify(self.sp.current.clone(), false, false);
             }
         }
@@ -617,7 +644,7 @@ mod search_tests {
     }
 
     #[tokio::test]
-    async fn spotify_artist_card_opens_releases_then_finds_tracks_with_one_click() {
+    async fn spotify_artist_card_shows_matching_tracks_and_releases_then_restores_search() {
         let mut m = app();
         let ctx = Context::default();
         install_theme(&ctx);
@@ -625,37 +652,114 @@ mod search_tests {
         let (account, server) = spotify::Spotify::mock(vec![
             (200, json!({"artists":{"items":[{"name":"Sample Band","uri":artist}]}})),
             (200, json!({"items":[{"name":"Record","uri":"spotify:album:0123456789012345678901"}]})),
-            (200, json!({"tracks":{"items":[{"name":"Song","uri":"spotify:track:0123456789012345678901","duration_ms":90000}]}})),
+            (200, json!({"tracks":{"items":[
+                {"name":"Song","uri":"spotify:track:0123456789012345678901","duration_ms":90000,"artists":[{"name":"Sample Band","uri":artist}]},
+                {"name":"Wrong","uri":"spotify:track:aaaaaaaaaaaaaaaaaaaaaa","duration_ms":90000,"artists":[{"name":"Sample Band","uri":"spotify:artist:aaaaaaaaaaaaaaaaaaaaaa"}]}
+            ]}})),
         ]).await;
         m.player.spotify = Some(account);
         m.select_source(Channel::Spotify);
         m.search_music();
-        m.browse_spotify(View::Search(Kind::Artist, "Sample".into()), false, true);
+        let initial = View::Search(Kind::Artist, "Sample".into());
+        m.browse_spotify(initial.clone(), false, true);
         poll(&mut m).await;
-        for (t, label) in [(0., "Sample Band"), (2., "Найти треки")] {
-            frame(&mut m, &ctx, t, vec![]);
-            let out = frame(&mut m, &ctx, t + 0.6, vec![]);
-            let pos = label_position(&out, label);
-            let press = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            frame(&mut m, &ctx, t + 0.7, vec![Event::PointerMoved(pos), press(true)]);
-            frame(&mut m, &ctx, t + 0.8, vec![press(false)]);
-            poll(&mut m).await;
-            if t == 0. {
-                assert_eq!(m.sp.current, View::Open(artist.into()));
-                assert_eq!(m.sp.collections[0].name, "Record");
-            }
-        }
-        assert_eq!(m.sp.current, View::Search(Kind::Track, "artist:\"Sample Band\"".into()));
+        frame(&mut m, &ctx, 0., vec![]);
+        let out = frame(&mut m, &ctx, 0.6, vec![]);
+        let pos = label_position(&out, "Sample Band");
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut m,
+            &ctx,
+            0.7,
+            vec![Event::PointerMoved(pos), press(true)],
+        );
+        frame(&mut m, &ctx, 0.8, vec![press(false)]);
+        poll(&mut m).await;
+        assert_eq!(m.sp.current, View::Open(artist.into()));
+        assert_eq!(m.sp.collections[0].name, "Record");
+        assert_eq!(m.results.len(), 1);
         assert_eq!(m.results[0].title, "Song");
+        frame(&mut m, &ctx, 1., vec![]);
+        let out = frame(&mut m, &ctx, 1.3, vec![]);
+        for label in [
+            "Поиск",
+            "Исполнитель",
+            "Sample Band",
+            "Треки",
+            "Дискография",
+            "Слушать",
+            "Record",
+        ] {
+            label_position(&out, label);
+        }
+        m.spotify_artist_back();
+        poll(&mut m).await;
+        assert_eq!(m.sp.current, initial);
+        assert_eq!(m.query, "Sample");
+        assert_eq!(m.sp.collections[0].name, "Sample Band");
         let log = server.await.unwrap();
         assert_eq!(log.len(), 3);
-        assert!(log[1].contains("/albums?"));
+        assert!(log[1].contains("/albums?limit=10 "));
         assert!(log[2].contains("q=artist%3A%22Sample+Band%22"));
+    }
+
+    #[tokio::test]
+    async fn spotify_current_artist_survives_bad_release_response_and_search_shortcut() {
+        let mut m = app();
+        let artist = "spotify:artist:0123456789012345678901";
+        let (account, server)=spotify::Spotify::mock(vec![
+            (400,json!({"error":{"status":400}})),
+            (200,json!({"tracks":{"items":[{"name":"Song","uri":"spotify:track:0123456789012345678901","duration_ms":90000,"artists":[{"name":"Second","uri":artist}]}]}})),
+        ]).await;
+        m.player.spotify = Some(account);
+        let mut t = spotify::reference("0123456789012345678901").unwrap();
+        t.artist = "First, Second".into();
+        t.artist_links = vec![
+            (
+                "First".into(),
+                "spotify:artist:aaaaaaaaaaaaaaaaaaaaaa".into(),
+            ),
+            ("Second".into(), artist.into()),
+        ];
+        m.player.queue.push(t.clone());
+        m.open_track_artist(&t, "Second");
+        poll(&mut m).await;
+        assert_eq!(m.page, Page::Spotify);
+        assert_eq!(m.sp.current, View::Open(artist.into()));
+        assert_eq!(m.results[0].title, "Song");
+        assert!(m.status.contains("400"));
+        m.search_music();
+        assert_eq!(m.sp.current, View::Find);
+        assert!(m.sp.artist.is_none() && m.results.is_empty() && m.pending.is_none());
+        assert_eq!(m.player.queue[0].id, t.id);
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].starts_with("GET /v1/artists/0123456789012345678901/albums?limit=10 "));
+        assert!(calls[1].contains("q=artist%3A%22Second%22"));
+    }
+
+    #[tokio::test]
+    async fn spotify_artist_link_reads_album_credits_and_keeps_releases_on_rate_limit() {
+        let mut m = app();
+        let artist = "spotify:artist:0123456789012345678901";
+        let (account, server)=spotify::Spotify::mock(vec![
+            (200,json!({"items":[{"name":"Record","uri":"spotify:album:0123456789012345678901","artists":[{"name":"Second","uri":artist}]}]})),
+            (429,json!({"error":{"status":429}})),
+        ]).await;
+        m.player.spotify = Some(account);
+        m.switch_page(Page::Spotify);
+        m.query = "https://open.spotify.com/artist/0123456789012345678901?si=fake".into();
+        m.request();
+        poll(&mut m).await;
+        assert_eq!(m.sp.artist.as_ref().unwrap().name, "Second");
+        assert_eq!(m.sp.collections[0].name, "Record");
+        assert!(m.results.is_empty() && m.status.contains("429"));
+        assert_eq!(server.await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -669,8 +773,7 @@ mod search_tests {
         let uri = "spotify:track:0123456789012345678901";
         let data = json!({"tracks":{"items":[{"name":"Song","uri":uri,"duration_ms":90000,
             "artists":[{"name":"Artist"}]}]}});
-        let (mut account, server) = spotify::Spotify::mock(vec![(200, data)]).await;
-        account.notice = "Spotify offline".into();
+        let (account, server) = spotify::Spotify::mock(vec![(200, data), (503, json!({}))]).await;
         m.player.spotify = Some(account);
         m.select_source(Channel::Spotify);
         m.search_music();
@@ -688,8 +791,21 @@ mod search_tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        frame(&mut m, &ctx, 1.1, vec![Event::PointerMoved(pos), press(true)]);
+        frame(
+            &mut m,
+            &ctx,
+            1.1,
+            vec![Event::PointerMoved(pos), press(true)],
+        );
         frame(&mut m, &ctx, 1.2, vec![press(false)]);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while m.player.loading() {
+                m.poll_spotify();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         for _ in 0..5 {
             m.refill_wave();
             m.player.tick(&m.store, &mut m.tracks);
@@ -697,8 +813,10 @@ mod search_tests {
         assert!(m.player.streaming());
         assert_eq!(m.player.queue.len(), 1);
         assert!(m.player.dormant && m.player.paused);
-        assert_eq!(m.player.error, "Spotify offline");
-        assert_eq!(server.await.unwrap().len(), 1);
+        assert!(m.player.error.contains("недоступен"));
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].starts_with("GET /v1/me/player/devices "));
     }
 
     #[tokio::test]

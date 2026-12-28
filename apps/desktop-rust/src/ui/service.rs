@@ -132,6 +132,22 @@ impl Mora {
         let local = self.player.native().is_some_and(|s| s.connected());
         let streaming = self.player.streaming();
         let playing = streaming && !self.player.paused;
+        let retry = streaming && (self.player.dormant || self.player.loading());
+        if !local
+            && self.player.native().is_none()
+            && self.player.remote().is_none()
+            && !self.player.loading()
+            && m.choice("Встроенный плеер MORA", false)
+        {
+            self.player
+                .spotify
+                .as_mut()?
+                .connect_player(self.player.volume, self.player.sound.quality);
+            if retry {
+                self.player.toggle();
+            }
+            return Some(());
+        }
         if local && m.choice("MORA · этот компьютер", self.player.remote().is_none())
         {
             if let Err(e) = self.player.native().unwrap().take_over() {
@@ -145,7 +161,12 @@ impl Mora {
         for d in &self.sp.devices {
             let on = sp.remote.as_ref().is_some_and(|r| r.device.id == d.id);
             if m.choice(&d.name, on) {
-                sp.remote = Some(Remote::select(sp.api.clone(), d.clone(), playing));
+                if retry {
+                    self.play_on_device(d.clone());
+                } else {
+                    sp.notice.clear();
+                    sp.remote = Some(Remote::select(sp.api.clone(), d.clone(), playing));
+                }
                 return Some(());
             }
         }

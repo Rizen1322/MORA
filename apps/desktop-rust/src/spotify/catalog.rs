@@ -137,6 +137,13 @@ pub enum View {
     Open(String),
 }
 impl View {
+    pub fn artist_uri(&self) -> Option<&str> {
+        match self {
+            Self::Open(uri) if matches!(link(uri), Some((Kind::Artist, _))) => Some(uri),
+            _ => None,
+        }
+    }
+
     pub fn home(&self) -> bool {
         matches!(self, Self::Home | Self::Music | Self::Podcasts)
     }
@@ -173,6 +180,8 @@ pub struct Cursor {
 }
 #[derive(Clone, Default)]
 pub struct Page {
+    pub(super) artist: Option<Collection>,
+    pub(super) partial: Option<String>,
     pub tracks: Vec<Track>,
     pub collections: Vec<Collection>,
     pub next: Option<Cursor>,
@@ -344,8 +353,16 @@ fn page(data: &Value, kind: Kind, parent: Option<Collection>) -> Result<Page> {
 // Per-account, in-memory only. A search never waits on the Home feed or an
 // unrelated query. Sharing the slot coalesces identical in-flight reads.
 type SearchSlot = std::sync::Arc<tokio::sync::Mutex<Option<(std::time::Instant, Page)>>>;
+#[derive(Clone, Copy)]
+enum Probe {
+    Denied(&'static str),
+    ProfileOk,
+    Blocked(Access),
+}
+
 #[derive(Default)]
 pub(super) struct Sections {
+    probe: std::sync::Mutex<Option<(std::time::Instant, Probe)>>,
     searches: std::sync::Mutex<std::collections::VecDeque<(View, SearchSlot)>>,
     pages: tokio::sync::Mutex<
         std::collections::HashMap<(&'static str, &'static str), (std::time::Instant, Page)>,
@@ -353,6 +370,18 @@ pub(super) struct Sections {
 }
 
 impl Sections {
+    fn probe(&self) -> Option<Probe> {
+        self.probe
+            .lock()
+            .unwrap()
+            .filter(|(at, _)| at.elapsed().as_secs() < 120)
+            .map(|(_, probe)| probe)
+    }
+
+    fn remember(&self, probe: Probe) {
+        *self.probe.lock().unwrap() = Some((std::time::Instant::now(), probe));
+    }
+
     fn search_slot(&self, view: &View) -> SearchSlot {
         let mut recent = self.searches.lock().unwrap();
         let slot = recent
@@ -369,6 +398,7 @@ impl Sections {
     pub(super) async fn clear(&self) {
         self.searches.lock().unwrap().clear();
         self.pages.lock().await.clear();
+        *self.probe.lock().unwrap() = None;
     }
 }
 
@@ -385,6 +415,32 @@ impl Api {
     pub(super) async fn expire_sections(&self) {
         for (at, _) in self.sections.pages.lock().await.values_mut() {
             *at -= std::time::Duration::from_secs(121);
+        }
+    }
+
+    pub(crate) fn profile_blocked(&self) -> bool {
+        matches!(self.sections.probe(), Some(Probe::Blocked(_)))
+    }
+
+    pub(crate) fn retry_sections(&self) {
+        *self.sections.probe.lock().unwrap() = None;
+    }
+
+    pub(super) async fn check_profile(&self) -> Result<()> {
+        // Discard profile data. The diagnostic only needs the result.
+        match self.get("me", &[]).await {
+            Ok(_) => {
+                self.sections.remember(Probe::ProfileOk);
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(reason @ (Access::ProfileDenied | Access::NotRegistered(_))) =
+                    error.downcast_ref::<Access>()
+                {
+                    self.sections.remember(Probe::Blocked(*reason));
+                }
+                Err(error)
+            }
         }
     }
 
@@ -412,7 +468,7 @@ impl Api {
                             shelf.clone_from(&cached.tracks);
                         }
                     }
-                    if self.cooldown().is_some() || feed.error.is_none() {
+                    if self.profile_blocked() || self.cooldown().is_some() || feed.error.is_none() {
                         feed.error = Some(error.to_string());
                     }
                     if !matches!(
@@ -508,7 +564,28 @@ impl Api {
         {
             return Ok(items.clone());
         }
-        let body = self.get(path, &[("limit", limit)]).await?;
+        if let Some(Probe::Blocked(reason)) = self.sections.probe() {
+            bail!(reason);
+        }
+        let body = match self.get(path, &[("limit", limit)]).await {
+            Ok(body) => body,
+            Err(error) => {
+                match error.downcast_ref::<Access>() {
+                    Some(reason @ Access::NotRegistered(_)) => {
+                        self.sections.remember(Probe::Blocked(*reason))
+                    }
+                    Some(Access::Forbidden { .. }) => match self.sections.probe() {
+                        // Only probe after denials on two distinct shelves. The
+                        // existing shelf lock coalesces Home, catalog and Wave.
+                        Some(Probe::Denied(other)) if other != path => self.check_profile().await?,
+                        None => self.sections.remember(Probe::Denied(path)),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                return Err(error);
+            }
+        };
         let items = page(&body, kind, None)?;
         pages.insert(key, (std::time::Instant::now(), items.clone()));
         Ok(items)
@@ -586,6 +663,57 @@ impl Api {
             return Ok(items);
         }
         self.read_page(view, cursor).await
+    }
+
+    // The Personal API no longer exposes artist top tracks. A name search
+    // returns namesakes too, so require this exact Spotify artist in the credits.
+    pub(super) async fn artist_detail(
+        &self,
+        view: &View,
+        hint: Option<Collection>,
+    ) -> Result<Page> {
+        let uri = view
+            .artist_uri()
+            .context("Неверная ссылка исполнителя Spotify")?;
+        let mut releases = match self.browse(view, None).await {
+            Ok(items) => items,
+            Err(e) if hint.is_some() && e.downcast_ref::<Access>().is_none() => Page {
+                partial: Some(format!("Дискография · {e}")),
+                ..Default::default()
+            },
+            Err(e) => return Err(e),
+        };
+        if let Some(known) = hint.filter(|artist| artist.uri == uri) {
+            releases.artist = Some(known);
+        }
+        // An artist link can have no releases or only compilations with
+        // incomplete credits. Only then do we need a separate artist lookup.
+        if releases.artist.is_none() {
+            let (_, id) = link(uri).context("Неверная ссылка исполнителя Spotify")?;
+            match self.get(&format!("artists/{id}"), &[]).await {
+                Ok(data) => releases.artist = collection(&data).filter(|a| a.uri == uri),
+                Err(e) if releases.collections.is_empty() => return Err(e),
+                Err(e) => releases.partial = Some(format!("Исполнитель · {e}")),
+            }
+        }
+        if let Some(artist) = releases
+            .artist
+            .as_ref()
+            .filter(|a| !a.name.trim().is_empty())
+        {
+            let q = format!("artist:\"{}\"", artist.name.replace('"', " "));
+            match self.browse(&View::Search(Kind::Track, q), None).await {
+                Ok(mut found) => {
+                    found
+                        .tracks
+                        .retain(|t| t.artist_links.iter().any(|(_, id)| id == uri));
+                    releases.tracks = found.tracks;
+                }
+                Err(e) if releases.collections.is_empty() => return Err(e),
+                Err(e) => releases.partial = Some(format!("Треки · {e}")),
+            }
+        }
+        Ok(releases)
     }
 
     async fn read_page(&self, view: &View, cursor: Option<Cursor>) -> Result<Page> {
@@ -674,12 +802,20 @@ impl Api {
                         return page(&data, Kind::Track, None);
                     }
                     Kind::Artist => {
-                        // Personal Web API removed artist top-tracks in February 2026.
-                        return page(
-                            &self.get(&format!("{path}/albums"), limited).await?,
-                            Kind::Album,
-                            None,
-                        );
+                        // Personal API caps this endpoint at 10, unlike library pages.
+                        let data = self
+                            .get(&format!("{path}/albums"), &[("limit", "10")])
+                            .await?;
+                        let mut releases = page(&data, Kind::Album, None)?;
+                        releases.artist = data["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|album| album["artists"].as_array())
+                            .flatten()
+                            .find(|a| a["uri"] == uri.as_str())
+                            .and_then(collection);
+                        return Ok(releases);
                     }
                     _ => {}
                 }

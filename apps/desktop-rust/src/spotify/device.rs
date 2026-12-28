@@ -228,13 +228,23 @@ impl Drop for Remote {
 }
 impl Remote {
     pub fn select(api: Api, device: Device, play: bool) -> Self {
+        Self::spawn(api, device, Some(play))
+    }
+
+    /// The first Load targets the device directly. Transferring beforehand
+    /// would briefly resume its old session and race the selected song.
+    pub fn for_playback(api: Api, device: Device) -> Self {
+        Self::spawn(api, device, None)
+    }
+
+    fn spawn(api: Api, device: Device, transfer: Option<bool>) -> Self {
         let (tx, rx) = channel::unbounded_channel();
         let (out, events) = mpsc::channel();
         let target = device.clone();
         let generation = Arc::new(AtomicU64::new(0));
         let latest = generation.clone();
         let task = tokio::spawn(async move {
-            if let Err(e) = monitor(&api, target, play, rx, &out, &latest).await {
+            if let Err(e) = monitor(&api, target, transfer, rx, &out, &latest).await {
                 let _ = out.send((
                     latest.load(Ordering::Acquire),
                     Err(Failure::Disconnected(e.to_string())),
@@ -288,12 +298,14 @@ impl Remote {
 async fn monitor(
     api: &Api,
     device: Device,
-    play: bool,
+    transfer: Option<bool>,
     mut rx: channel::UnboundedReceiver<Request>,
     out: &mpsc::Sender<Event>,
     latest: &AtomicU64,
 ) -> Result<()> {
-    if !device.active {
+    if let Some(play) = transfer
+        && !device.active
+    {
         api.transfer(&device, play).await?;
     }
     let mut timer = interval(Duration::from_secs(4));
@@ -302,7 +314,7 @@ async fn monitor(
     let mut delayed = None;
     let mut generation = 0;
     let mut expected: Option<String> = None;
-    let mut polling = true;
+    let mut polling = transfer.is_some();
     loop {
         // A slow read must never hold up a user's action. Writes remain serial
         // and are never automatically replayed after an uncertain result.
@@ -351,7 +363,10 @@ async fn monitor(
                                 polling = false;
                                 let _ = out.send((generation, Err(Failure::Command(e.to_string()))));
                             }
-                            Some(Access::Unavailable | Access::TimedOut) if missed < 2 => { missed += 1; }
+                            Some(Access::Unavailable | Access::TimedOut | Access::InvalidResponse(_)) if missed < 2 => {
+                                // A single malformed status update must not tear down audible playback.
+                                missed += 1;
+                            }
                             _ => return Err(e),
                         }
                     }
@@ -401,6 +416,9 @@ async fn monitor(
             }
             Err(e) => {
                 match e.downcast_ref::<Access>() {
+                    Some(Access::Missing) if load => bail!(
+                        "Spotify Connect не нашёл устройство (404). Откройте Spotify и повторите запуск."
+                    ),
                     Some(Access::Unauthorized | Access::NotRegistered(_)) => return Err(e),
                     Some(Access::Quota(_)) => polling = false,
                     Some(Access::Limited(delay)) => {

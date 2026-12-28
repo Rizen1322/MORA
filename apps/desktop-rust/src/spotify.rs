@@ -15,8 +15,8 @@ use anyhow::{Context, Result, bail};
 pub use api::Api;
 pub(crate) use catalog::Personal;
 pub use catalog::{Collection, Cursor, KINDS, Kind, Links, Page, View, public_link, reference};
-pub use device::{Control, Device, Remote, Repeat};
 pub(crate) use device::Failure as RemoteFailure;
+pub use device::{Control, Device, Remote, Repeat};
 use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::{
     SpotifyUri,
@@ -37,6 +37,8 @@ pub struct Spotify {
     pub api: Api,
     pub native: Option<Native>,
     pub remote: Option<Remote>,
+    // Set only by a user playback request, never by login or browsing.
+    pending_device: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
     pub remembered: bool,
@@ -48,7 +50,7 @@ pub struct Spotify {
 
 impl Spotify {
     pub fn connecting(&self) -> bool {
-        self.connecting.is_some()
+        self.pending_device || self.connecting.is_some()
     }
 
     pub fn connect_player(&mut self, volume: f32, quality: Quality) {
@@ -95,6 +97,10 @@ impl Spotify {
                 index: index - start,
                 position_ms,
             });
+            return Ok(());
+        }
+        if self.native.is_none() && self.connecting.is_none() {
+            self.pending_device = true;
             return Ok(());
         }
         // Librespot fixes the bitrate when constructing the player. Rebuild
@@ -175,6 +181,7 @@ async fn login(
         api,
         native: None,
         remote: None,
+        pending_device: false,
         shuffle: false,
         repeat: Repeat::Off,
         remembered,

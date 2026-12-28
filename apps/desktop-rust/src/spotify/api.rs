@@ -7,8 +7,10 @@ use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Access {
+    ProfileDenied,
+    InvalidResponse(&'static str),
     Missing,
     NotRegistered(&'static str),
     Forbidden {
@@ -24,6 +26,7 @@ pub(super) enum Access {
 impl std::fmt::Display for Access {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Access::InvalidResponse(endpoint) => return write!(f, "Не удалось прочитать ответ Spotify · {endpoint}. Проверьте подключение и повторите запрос."),
             Access::Unavailable => "Spotify недоступен. Проверьте подключение.",
             Access::TimedOut => "Spotify не ответил вовремя. Проверьте сеть.",
             Access::Unauthorized => "Spotify отклонил обновлённый сеанс (401). Войдите заново.",
@@ -32,6 +35,7 @@ impl std::fmt::Display for Access {
                 return write!(f, "Лимит запросов Spotify (429). Пауза {seconds} с.");
             }
             Access::Missing => "Объект не найден в Spotify",
+            Access::ProfileDenied => "Spotify не открыл профиль (403 · /v1/me). Проверьте подключение к Web API и аккаунт приложения в Dashboard.",
             Access::NotRegistered(endpoint) => {
                 return write!(f, "Spotify отклонил запрос (403) · {endpoint}. Проверьте Client ID и аккаунт. Если это не владелец приложения, добавьте его точную почту в Dashboard → User Management.");
             }
@@ -84,6 +88,10 @@ fn route(url: &Url) -> &'static str {
         "/v1/me/player/pause" => "/v1/me/player/pause",
         "/v1/me/player/volume" => "/v1/me/player/volume",
         "/v1/me/player/seek" => "/v1/me/player/seek",
+        path if path.starts_with("/v1/artists/") && path.ends_with("/albums") => {
+            "/v1/artists/…/albums"
+        }
+        path if path.starts_with("/v1/artists/") => "/v1/artists/…",
         path if path.starts_with("/v1/me/player") => "/v1/me/player/…",
         _ => "/v1/…",
     }
@@ -125,6 +133,9 @@ fn forbidden(endpoint: &'static str, body: &Value) -> Access {
     let reason = body["error"]["reason"].as_str().unwrap_or_default();
     let message = body["error"]["message"]
         .as_str()
+        .or_else(|| body["message"].as_str())
+        .or_else(|| body["error_description"].as_str())
+        .or_else(|| body["error"].as_str())
         .or_else(|| body.as_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -140,10 +151,14 @@ fn forbidden(endpoint: &'static str, body: &Value) -> Access {
         "Проверьте аккаунт в Developer Dashboard → User Management для указанного Client ID."
     } else if matches!(reason, "RESTRICTION_VIOLATED" | "DEVICE_NOT_CONTROLLABLE") {
         "Команда недоступна на выбранном устройстве. Проверьте устройство Spotify Connect."
-    } else if endpoint.starts_with("/v1/me/player") && endpoint != "/v1/me/player/recently-played" {
+    } else if endpoint == "/v1/me" {
+        return Access::ProfileDenied;
+    } else if endpoint == "/v1/me/player/recently-played" {
+        "Нет доступа к разделу истории. Проверьте разрешения Spotify."
+    } else if endpoint.starts_with("/v1/me/player") {
         "Проверьте доступ к управлению Spotify Connect и выбранное устройство."
     } else {
-        "Проверьте доступ приложения к этому разделу и аккаунт в Developer Dashboard → User Management."
+        "Проверьте права на этот раздел и доступ к профилю в настройках Spotify."
     };
     Access::Forbidden { endpoint, hint }
 }
@@ -205,6 +220,11 @@ impl Api {
             "{error} MORA приостановила запросы. Ответ {} · {delay}",
             active.endpoint
         ))
+    }
+
+    pub(crate) async fn check_access(&self) -> Result<String> {
+        self.check_profile().await?;
+        Ok(self.token.lock().await.profile_summary())
     }
 
     pub async fn logout(&self) -> Result<()> {
@@ -346,10 +366,10 @@ impl Api {
                 );
                 bytes.extend_from_slice(&chunk);
             }
-            return if bytes.is_empty() {
+            return if bytes.iter().all(u8::is_ascii_whitespace) {
                 Ok(Value::Null)
             } else {
-                serde_json::from_slice(&bytes).context("Не удалось прочитать ответ Spotify")
+                serde_json::from_slice(&bytes).context(Access::InvalidResponse(endpoint))
             };
         }
         unreachable!()

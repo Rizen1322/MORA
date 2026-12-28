@@ -153,8 +153,12 @@ impl Mora {
             return;
         }
         ui.add_space(13.);
+        self.home_messages(ui);
         let home = &self.shell.home;
         let items = &home.mix;
+        if source == Channel::Spotify && items.is_empty() && home.service_error.is_some() {
+            return;
+        }
         if items.is_empty() {
             let (message, button) = if !home.connected {
                 (

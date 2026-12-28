@@ -222,8 +222,19 @@ impl Mora {
             settings.mode = wave::Mode::Mix;
         }
         let spotify = self.player.spotify.as_ref().map(|s| s.api.clone());
-        let queue = queue.to_vec();
-        let library = self.tracks.clone();
+        // Keep Spotify ranking, seeds and duplicate suppression scoped to the
+        // selected provider, even after a mixed queue or a restored session.
+        let providers = |items: &[Track]| {
+            items
+                .iter()
+                .filter(|t| {
+                    choice.channel != Channel::Spotify || matches!(t.source, Source::Spotify(_))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let queue = providers(queue);
+        let library = providers(&self.tracks);
         let cursor = self.history.first().map_or(0, |p| p.at as usize);
         let task = tokio::spawn(async move {
             let load = async {
@@ -231,7 +242,13 @@ impl Mora {
                     .iter()
                     .flat_map(|t| [t.id.clone(), online::identity(t)])
                     .collect();
-                let anchor = choice.seed.as_ref().or_else(|| queue.last());
+                let anchor = choice
+                    .seed
+                    .as_ref()
+                    .filter(|t| {
+                        choice.channel != Channel::Spotify || matches!(t.source, Source::Spotify(_))
+                    })
+                    .or_else(|| queue.last());
                 let taste = online::Taste {
                     library: &library,
                     settings: &settings,
@@ -315,14 +332,20 @@ impl Mora {
         });
         (rx, Some(task))
     }
+    pub(crate) fn selected_wave(&self) -> Option<&Session> {
+        self.player.radio.as_ref().filter(|r| {
+            !r.starting()
+                && r.choice.channel == self.choice.channel
+                && (r.choice.channel != Channel::Spotify || self.player.streaming())
+        })
+    }
+
     pub fn change_wave_filter(&mut self) {
-        let Some(radio) = self
-            .player
-            .radio
-            .as_mut()
-            .filter(|r| !r.starting() && r.choice.channel == self.choice.channel)
-        else {
+        if self.selected_wave().is_none() {
             self.preview();
+            return;
+        }
+        let Some(radio) = self.player.radio.as_mut() else {
             return;
         };
         // Drop the receiver too, so an older response cannot refill the new station.
@@ -345,12 +368,7 @@ impl Mora {
             self.tuning.fetch(&self.store.accounts);
         }
         self.results.clear();
-        if self
-            .player
-            .radio
-            .as_ref()
-            .is_some_and(|r| !r.starting() && r.choice.channel == self.choice.channel)
-        {
+        if self.selected_wave().is_some() {
             self.pending = None;
             self.status.clear();
             return;
@@ -408,7 +426,14 @@ impl Mora {
             focus: artist.then(|| t.artist.clone()),
             seed: Some(t.clone()),
         };
-        if self.player.current().is_some_and(|c| c.id == t.id) {
+        if self.player.current().is_some_and(|c| c.id == t.id)
+            && (channel != Channel::Spotify
+                || self
+                    .player
+                    .queue
+                    .iter()
+                    .all(|t| matches!(t.source, Source::Spotify(_))))
+        {
             let mut session = Session::new(choice);
             session.restart = true;
             session.replace_current = true;
@@ -443,6 +468,17 @@ impl Mora {
     }
     pub fn refill_wave(&mut self) {
         if self.player.current().is_none() || self.player.audition.is_some() {
+            return;
+        }
+        // A restored label cannot turn another provider's queue into Spotify.
+        if self
+            .player
+            .radio
+            .as_ref()
+            .is_some_and(|r| r.choice.channel == Channel::Spotify)
+            && !self.player.streaming()
+        {
+            self.player.radio = None;
             return;
         }
         let retuning = self.player.radio.as_ref().is_some_and(|r| r.restart);
@@ -568,13 +604,22 @@ impl Mora {
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("Запрос прерван".into())),
                 _ => None,
             };
-            if let Some(result) = received {
+            if let Some(mut result) = received {
                 radio.pending = None;
                 radio.origin = None;
+                if let Ok(items) = &mut result
+                    && radio.choice.channel == Channel::Spotify
+                {
+                    items.retain(|t| matches!(t.source, Source::Spotify(_)));
+                    self.apply_local_state(items);
+                    items.retain(|t| t.reaction >= 0);
+                }
                 match result {
                     Ok(mut items) if !items.is_empty() => {
-                        self.apply_local_state(&mut items);
-                        items.retain(|t| t.reaction >= 0);
+                        if radio.choice.channel != Channel::Spotify {
+                            self.apply_local_state(&mut items);
+                            items.retain(|t| t.reaction >= 0);
+                        }
                         radio.keep_reserve(&mut items, 0);
                         radio.restart = false;
                         if radio.replace_current {
@@ -836,6 +881,34 @@ mod tests {
         m.play_pause();
         assert!(m.player.streaming());
         assert_eq!(m.player.queue.len(), 1);
+    }
+
+    #[test]
+    fn spotify_wave_play_and_refill_ignore_previous_provider_and_repeat() {
+        let mut m = spotify_wave();
+        m.player.start(m.tracks.clone(), 0);
+        m.player.toggle();
+        m.player.repeat = crate::spotify::Repeat::All;
+        m.player.radio = Some(Session::new(Choice {
+            channel: Channel::Yandex,
+            ..Default::default()
+        }));
+        let uri = "spotify:track:0123456789012345678901".to_string();
+        let pick = Track::new(uri.clone(), Source::Spotify(uri), "Selected".into());
+        m.results = vec![pick];
+        m.play_pause();
+        assert_eq!(m.player.repeat, crate::spotify::Repeat::Off);
+        assert!(m.player.streaming() && m.selected_wave().is_some());
+        m.player.dormant = false;
+        m.player.paused = false;
+        let (tx, rx) = mpsc::channel();
+        m.player.radio.as_mut().unwrap().pending = Some(rx);
+        tx.send(Reply::Results(Ok(m.tracks.clone()))).unwrap();
+        m.refill_wave();
+        assert_eq!(m.player.queue.len(), 1);
+        assert!(m.player.radio.as_ref().unwrap().retry > Instant::now());
+        m.player.finish_track();
+        assert!(m.player.current().is_none());
     }
 
     #[test]

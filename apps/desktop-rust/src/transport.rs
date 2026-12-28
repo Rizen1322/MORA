@@ -136,6 +136,17 @@ impl Transport {
 
 impl Mora {
     pub fn play_pause(&mut self) {
+        // On the Spotify station page, Play must not resume a paused
+        // Yandex queue. A currently playing song can still be paused.
+        if self.page == crate::Page::Online(crate::catalog::Catalog::Wave)
+            && self.choice.channel == crate::radio::Channel::Spotify
+            && self.player.paused
+            && self.player.current().is_some()
+            && !self.player.streaming()
+        {
+            self.play_spotify_preview();
+            return;
+        }
         if self.player.current().is_some() {
             self.player.toggle()
         } else {

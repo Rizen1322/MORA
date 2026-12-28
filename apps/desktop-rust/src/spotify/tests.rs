@@ -121,6 +121,7 @@ fn account(api: Api) -> Spotify {
         api,
         native: None,
         remote: None,
+        pending_device: false,
         shuffle: false,
         repeat: Repeat::Off,
         remembered: false,
@@ -306,7 +307,11 @@ async fn mock_server(
                 calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(15)).await;
             }
-            let body = data.to_string();
+            let body = if data == "test-malformed-body" {
+                "<invalid>".into()
+            } else {
+                data.to_string()
+            };
             socket.write_all(format!("HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
         }
         lines
@@ -747,7 +752,7 @@ async fn spotify_403_names_the_request_without_leaking_server_text_or_retrying()
         ("me/player/play", "/v1/me/player/play", "Premium"),
         ("me/tracks", "/v1/me/tracks", "Недостаточно прав"),
         ("me/player/queue", "/v1/me/player/queue", "устройстве"),
-        ("playlists/private-list", "/v1/…", "User Management"),
+        ("playlists/private-list", "/v1/…", "доступ к профилю"),
         (
             "me/player/recently-played",
             "/v1/me/player/recently-played",
@@ -1087,4 +1092,175 @@ async fn connect_manual_next_after_denial_does_not_skip_on_a_foreign_queue() {
     let log = server.await.unwrap();
     assert!(log[1].starts_with("PUT /v1/me/player/play?device_id=desk "));
     assert!(log[1].contains(SECOND) && !log[1].contains(FIRST));
+}
+
+async fn auto_app(pages: Vec<(u16, Value)>) -> (crate::Mora, tokio::task::JoinHandle<Vec<String>>) {
+    let (sp, server) = Spotify::mock(pages).await;
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    m.player.spotify = Some(sp);
+    m.poll_spotify();
+    assert!(m.sp.fetching.is_none());
+    m.player.start(vec![test_item(FIRST), test_item(SECOND)], 0);
+    assert!(m.player.loading());
+    m.poll_spotify();
+    (m, server)
+}
+
+async fn finish_discovery(m: &mut crate::Mora) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while m.sp.fetching.is_some() {
+            tokio::task::yield_now().await;
+            m.poll_spotify();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn spotify_connect_default_discovers_once_and_plays_latest_selection() {
+    let (mut m,server)=auto_app(vec![
+        (200,json!({"devices":[{"id":"local","is_active":true},{"id":"a"},{"id":"desk","is_active":true}]})),
+        (204,Value::Null),(200,remote_state(SECOND)),
+        (204,Value::Null),(200,remote_state(FIRST)),
+    ]).await;
+    m.player.jump(1);
+    finish_discovery(&mut m).await;
+    assert!(m.player.native().is_none());
+    assert_eq!(m.player.remote().unwrap().device.id, "desk");
+    tick_until(&mut m, |m| {
+        m.player.pos >= 3. && m.player.volume == 0.7 && m.player.index == 1
+    })
+    .await;
+    m.player.jump(0);
+    tick_until(&mut m, |m| m.player.pos >= 3. && m.player.index == 0).await;
+    let calls = server.await.unwrap();
+    assert_eq!(calls.len(), 5);
+    assert!(calls[0].starts_with("GET /v1/me/player/devices "));
+    for (i, uri) in [(1, SECOND), (3, FIRST)] {
+        assert!(calls[i].starts_with("PUT /v1/me/player/play?device_id=desk "));
+        let payload: Value =
+            serde_json::from_str(calls[i].split_once("HTTP/1.1").unwrap().1).unwrap();
+        assert_eq!(payload["uris"][0], uri);
+    }
+}
+
+#[tokio::test]
+async fn spotify_connect_single_idle_device_plays_without_transfer() {
+    let (mut m, server) = auto_app(vec![
+        (
+            200,
+            json!({"devices":[{"id":"x","is_restricted":true},{"id":"desk"}]}),
+        ),
+        (204, Value::Null),
+        (200, remote_state(FIRST)),
+    ])
+    .await;
+    finish_discovery(&mut m).await;
+    tick_until(&mut m, |m| m.player.pos >= 3. && m.player.volume == 0.7).await;
+    assert!(server.await.unwrap()[1].starts_with("PUT /v1/me/player/play?device_id=desk "));
+}
+
+#[tokio::test]
+async fn spotify_connect_ambiguous_devices_wait_for_choice_and_retry_exact_track() {
+    let (mut m, server) = auto_app(vec![
+        (
+            200,
+            json!({"devices":[{"id":"a"},{"id":"desk","name":"Desktop"}]}),
+        ),
+        (204, Value::Null),
+        (200, remote_state(SECOND)),
+    ])
+    .await;
+    m.player.jump(1);
+    finish_discovery(&mut m).await;
+    assert!(m.player.paused && m.player.dormant && m.player.remote().is_none());
+    assert!(m.player.error.contains("Выберите устройство"));
+    m.play_on_device(m.sp.devices[1].clone());
+    tick_until(&mut m, |m| m.player.pos >= 3. && m.player.volume == 0.7).await;
+    assert!(m.player.error.is_empty());
+    assert_eq!(m.player.index, 1);
+    let log = server.await.unwrap();
+    assert!(log[1].starts_with("PUT /v1/me/player/play?device_id=desk "));
+    assert!(log[1].contains(SECOND) && !log[1].contains(FIRST));
+}
+
+#[tokio::test]
+async fn spotify_connect_discovery_never_starts_after_pause_or_yandex_selection() {
+    for pause in [true, false] {
+        let (mut m, server) = auto_app(vec![(200, json!({"devices":[{"id":"desk"}]}))]).await;
+        server.await.unwrap();
+        if pause {
+            m.player.toggle();
+        } else {
+            let other = crate::catalog::Catalog::Yandex
+                .track("4:2", "Other")
+                .unwrap();
+            m.player.start(vec![other], 0);
+        }
+        m.poll_spotify();
+        assert!(m.player.remote().is_none() && m.player.error.is_empty());
+        assert_eq!(m.player.streaming(), pause);
+        assert_eq!(m.player.dormant, pause);
+    }
+}
+
+#[tokio::test]
+async fn spotify_connect_no_device_or_forbidden_keeps_queue_stopped() {
+    for (status, body, expected) in [
+        (200, json!({"devices":[]}), "Откройте Spotify"),
+        (403, json!({}), "403"),
+        (429, json!({"error":{"reason":"QUOTA_EXCEEDED"}}), "квот"),
+    ] {
+        let (mut m, server) = auto_app(vec![(status, body)]).await;
+        finish_discovery(&mut m).await;
+        for _ in 0..15 {
+            m.poll_spotify();
+        }
+        assert!(m.player.error.contains(expected), "{}", m.player.error);
+        assert!(m.player.dormant && m.player.paused && m.player.remote().is_none());
+        assert_eq!(m.player.index, 0);
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn spotify_connect_malformed_poll_recovers_without_resending_play() {
+    let (mut m, server) = auto_app(vec![
+        (200, json!({"devices":[{"id":"desk"}]})),
+        (204, Value::Null),
+        (200, json!("test-malformed-body")),
+        (200, remote_state(FIRST)),
+    ])
+    .await;
+    finish_discovery(&mut m).await;
+    tick_until(&mut m, |m| m.player.pos >= 3.0).await;
+    assert!(m.player.error.is_empty() && m.player.remote().is_some());
+    let calls = server.await.unwrap();
+    assert_eq!(calls.iter().filter(|l| l.starts_with("PUT")).count(), 1);
+}
+
+#[tokio::test]
+async fn spotify_connect_stale_device_refreshes_only_on_manual_retry() {
+    let (mut m, server) = auto_app(vec![
+        (200, json!({"devices":[{"id":"old"}]})),
+        (404, json!({})),
+        (200, json!({"devices":[{"id":"desk"}]})),
+        (204, Value::Null),
+        (200, remote_state(FIRST)),
+    ])
+    .await;
+    finish_discovery(&mut m).await;
+    tick_until(&mut m, |m| m.player.dormant).await;
+    assert!(m.player.error.contains("404") && m.player.remote().is_none());
+    m.player.toggle();
+    m.poll_spotify();
+    finish_discovery(&mut m).await;
+    tick_until(&mut m, |m| m.player.pos >= 3.).await;
+    let calls = server.await.unwrap();
+    for (i, d) in [(1, "old"), (3, "desk")] {
+        assert!(calls[i].starts_with(&format!("PUT /v1/me/player/play?device_id={d} ")));
+        assert!(calls[i].contains(FIRST));
+    }
 }

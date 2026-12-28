@@ -295,7 +295,7 @@ impl Mora {
     pub(super) fn home(&mut self, ui: &mut Ui) {
         self.refresh_home();
         ui.spacing_mut().item_spacing.y = 0.;
-        self.spotify_home_status(ui);
+        self.spotify_home(ui.ctx());
         let place = self.shell.appearance.home.clone();
         let keys = blocks(&place);
         let area = appearance::Area::Home;
@@ -358,6 +358,7 @@ impl Mora {
                 }
             }
         }
+        if !place.visible("forYou") { self.home_messages(ui); }
         if self.choice.channel == Channel::Own {
             self.home_rail(ui, Shelf::Newest);
             self.home_rail(ui, Shelf::Top);

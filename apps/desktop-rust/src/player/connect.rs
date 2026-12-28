@@ -133,7 +133,7 @@ impl Playback {
         self.native_mut().unwrap().stop();
         self.end_deferred = false;
         self.suspend_spotify();
-        self.error = "Spotify не смог воспроизвести трек. Проверьте подключение и Premium или выберите другое устройство Spotify Connect.".into();
+        self.error = "Spotify не смог воспроизвести трек в MORA. Откройте приложение Spotify и выберите устройство Connect.".into();
     }
 
     pub(super) fn spotify_tick(&mut self) -> bool {

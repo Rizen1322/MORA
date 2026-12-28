@@ -403,12 +403,15 @@ impl Mora {
         }
     }
     pub(crate) fn start_wave(&mut self, index: usize) {
-        if index >= self.results.len() {
+        self.start_wave_items(self.results.clone(), index);
+    }
+
+    pub(super) fn start_wave_items(&mut self, mut items: Vec<Track>, index: usize) {
+        if index >= items.len() {
             return;
         }
         if self.choice.channel == Channel::Spotify
-            && self
-                .results
+            && items
                 .iter()
                 .any(|t| !matches!(t.source, Source::Spotify(_)))
         {
@@ -416,7 +419,6 @@ impl Mora {
             return;
         }
         let mut radio = radio::Session::new(self.choice.clone());
-        let mut items = self.results.clone();
         radio.keep_reserve(&mut items, index);
         self.player.start(items, index);
         self.player.radio = Some(radio);

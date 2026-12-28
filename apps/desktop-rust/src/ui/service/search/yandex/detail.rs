@@ -73,7 +73,32 @@ pub(in crate::ui::service::search) fn link(
 }
 
 impl Mora {
+    pub(in crate::ui::service) fn spotify_artist_detail(&mut self, ui: &mut Ui) -> bool {
+        let Some(uri) = self.sp.current.artist_uri() else {
+            return false;
+        };
+        let artist = self.sp.artist.as_ref().filter(|a| a.uri == uri);
+        let card = Card {
+            kind: Kind::Artist,
+            title: artist.map_or_else(|| "Артист Spotify".into(), |a| a.name.clone()),
+            caption: "Исполнитель".into(),
+            image: artist.and_then(|a| a.cover.clone()),
+            url: uri.into(),
+        };
+        match self.detail_card(ui, &card) {
+            Some(Open::Back) => self.spotify_artist_back(),
+            Some(Open::Search) => self.search_music(),
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn ya_detail(&mut self, ui: &mut Ui, card: &Card) -> Option<Open> {
+        self.detail_card(ui, card)
+    }
+
+    fn detail_card(&mut self, ui: &mut Ui, card: &Card) -> Option<Open> {
+        let spotify = self.page == Page::Spotify;
         let c = palette(ui.ctx());
         let w = ui.available_width();
         let top = row(ui, w, 38.);
@@ -109,14 +134,43 @@ impl Mora {
         if resp.clicked() {
             return Some(Open::Search);
         }
-        label(
-            ui,
-            top.right_center() - vec2(89., 0.),
-            "Яндекс Музыка",
-            12.,
-            c.muted,
-            89.,
-        );
+        if spotify {
+            let width = (w - 140.).clamp(72., 260.);
+            let area = rect(top.right_top() - vec2(width, 0.), width, 38.);
+            let name = self
+                .player
+                .remote()
+                .map(|r| format!("Connect · {}", r.device.name));
+            let btn = hit(ui, area, "artist-connect", "Spotify Connect");
+            glyph(
+                ui,
+                area.left_center() + vec2(12., 0.),
+                icon::DEVICES,
+                16.,
+                c.soft,
+            );
+            medium(
+                ui,
+                area.left_center() + vec2(27., 0.),
+                name.as_deref().unwrap_or("Spotify Connect"),
+                13.,
+                c.text,
+                width - 27.,
+            );
+            if btn.clicked() && self.sp.devices.is_empty() {
+                self.spotify_devices();
+            }
+            crate::ui::service::storefront::popup_menu(ui, &btn, |m| self.spotify_devices_menu(m));
+        } else {
+            label(
+                ui,
+                top.right_center() - vec2(89., 0.),
+                "Яндекс Музыка",
+                12.,
+                c.muted,
+                89.,
+            );
+        }
         ui.add_space(26.);
         let narrow = w < 790.;
         let pad = if narrow { 20. } else { 34. };
@@ -149,7 +203,10 @@ impl Mora {
         ];
         let mut offset = vec2(left, if narrow { 182. } else { 234. });
         let buttons = controls.map(|(ico, text)| {
-            if self.results.is_empty() || (ico == icon::RADIO && !artist) {
+            if self.results.is_empty()
+                || (ico == icon::RADIO && !artist)
+                || (spotify && (ico == icon::RADIO || ico == icon::HEART))
+            {
                 return None;
             }
             let width = if text.is_empty() {

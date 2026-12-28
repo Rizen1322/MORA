@@ -128,6 +128,14 @@ impl Mora {
                         .and_then(|l| l.parent.as_deref()),
                 };
                 if let Some(uri) = link {
+                    if let Some(name) = artist {
+                        self.sp.artist = Some(spotify::Collection {
+                            uri: uri.into(),
+                            name: name.into(),
+                            description:"Исполнитель".into(),
+                            cover:None,
+                        });
+                    }
                     self.browse_spotify(spotify::View::Open(uri.into()), false, same);
                 } else if !resolved {
                     missing = Some(uri.clone());
