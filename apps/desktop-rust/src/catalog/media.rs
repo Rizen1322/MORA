@@ -96,19 +96,25 @@ impl Media {
             return self.append(&bytes);
         }
         let bytes = tokio::runtime::Handle::current().block_on(async {
+            let chunk = self.response.chunk();
+            tokio::pin!(chunk);
+            let mut ticker = tokio::time::interval(Duration::from_millis(250));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 if self.stop.load(Ordering::Relaxed) {
                     return Err(io::Error::other("cancelled"));
                 }
-                if let Ok(result) =
-                    tokio::time::timeout(Duration::from_millis(250), self.response.chunk()).await
-                {
-                    return result.map_err(|_| {
-                        io::Error::other(crate::i18n::tr(
-                            "Источник прервал передачу",
-                            "Source interrupted the transfer",
-                        ))
-                    });
+                tokio::select! {
+                    biased;
+                    result = &mut chunk => {
+                        return result.map_err(|_| {
+                            io::Error::other(crate::i18n::tr(
+                                "Источник прервал передачу",
+                                "Source interrupted the transfer",
+                            ))
+                        });
+                    }
+                    _ = ticker.tick() => {}
                 }
             }
         })?;

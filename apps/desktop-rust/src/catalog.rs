@@ -7,7 +7,7 @@ pub(crate) use media::Media;
 mod public;
 pub mod soundcloud;
 pub mod yandex;
-mod youtube;
+pub mod youtube;
 
 use crate::audio::sound::Quality;
 use crate::library::{Source, Track};
@@ -348,15 +348,19 @@ pub async fn related(kind: Catalog, id: &str, accounts: &Accounts) -> Result<Vec
     }
 }
 
-async fn media_with_ua(
+async fn media_with_options(
     client: &Client,
     kind: Catalog,
     mut url: Url,
     ua: Option<&str>,
+    http3: bool,
 ) -> Result<Response> {
     for _ in 0..=3 {
         ensure!(allowed(&url, kind.hosts()), "{}", crate::i18n::tr("Неподдерживаемый адрес аудио", "Unsupported audio URL"));
         let mut req = client.get(url.clone());
+        if http3 {
+            req = req.version(reqwest::Version::HTTP_3);
+        }
         if let Some(ua) = ua {
             req = req.header(reqwest::header::USER_AGENT, ua);
         }
@@ -377,6 +381,15 @@ async fn media_with_ua(
         return Ok(resp);
     }
     bail!("{}", crate::i18n::tr("Слишком много перенаправлений", "Too many redirects"))
+}
+
+async fn media_with_ua(
+    client: &Client,
+    kind: Catalog,
+    url: Url,
+    ua: Option<&str>,
+) -> Result<Response> {
+    media_with_options(client, kind, url, ua, false).await
 }
 
 async fn media(client: &Client, kind: Catalog, url: Url) -> Result<Response> {

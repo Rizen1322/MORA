@@ -400,4 +400,154 @@ impl Mora {
             self.player.start(self.shell.home.ya_chart.clone(), i);
         }
     }
+
+    pub(super) fn home_youtube_feed(&mut self, ui: &mut Ui) {
+        let Some(feed) = self.shell.home.yt_feed.clone() else {
+            return;
+        };
+        let c = palette(ui.ctx());
+        if !feed.chips.is_empty() {
+            ui.add_space(22.);
+            let mut toggled_mood: Option<Option<String>> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8., 8.);
+                for chip in &feed.chips {
+                    let active = self
+                        .shell
+                        .home
+                        .yt_mood
+                        .as_deref()
+                        .is_some_and(|p| p == chip.params);
+                    let font_id = font("medium", 13.);
+                    let text_w = ui
+                        .painter()
+                        .layout_no_wrap(chip.title.clone(), font_id.clone(), c.primary)
+                        .size()
+                        .x;
+                    let (rect_pill, resp) =
+                        ui.allocate_exact_size(vec2(text_w + 26., 32.), Sense::click());
+                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                    let hover = motion::hover(&resp);
+                    let bg = if active {
+                        c.accent
+                    } else {
+                        blend(c.card, c.tint(34), hover)
+                    };
+                    let fg = if active { c.on_accent } else { c.primary };
+                    ui.painter().rect(
+                        rect_pill,
+                        16,
+                        bg,
+                        Stroke::new(1_f32, if active { c.accent } else { c.line }),
+                        StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        rect_pill.center(),
+                        Align2::CENTER_CENTER,
+                        &chip.title,
+                        font_id,
+                        fg,
+                    );
+                    if resp.clicked() {
+                        toggled_mood = Some(if active {
+                            None
+                        } else {
+                            Some(chip.params.clone())
+                        });
+                    }
+                }
+            });
+            if let Some(next_mood) = toggled_mood {
+                self.shell.home.yt_mood = next_mood.clone();
+                self.shell.home.yt_failed = false;
+                let (tx, rx) = mpsc::channel();
+                let task = tokio::spawn(async move {
+                    let _ = tx.send(
+                        crate::catalog::youtube::home::fetch(next_mood)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    );
+                });
+                self.shell.home.discovery_task = Some(providers::Task(task));
+                self.shell.home.yt_pending = Some(rx);
+            }
+        }
+
+        let side = ((ui.available_width() - 64.) / 5.).clamp(107., 224.);
+        let mut clicked_playlist: Option<String> = None;
+        for (si, shelf) in feed.shelves.iter().take(4).enumerate() {
+            ui.add_space(25.);
+            section(ui, &shelf.title, "");
+            let len = shelf.cards.len();
+            ScrollArea::horizontal()
+                .id_salt(("yt_home_shelf", si, &shelf.title))
+                .auto_shrink(false)
+                .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_height(side + 90.)
+                .show(ui, |ui| {
+                    let bounds = row(ui, (side + 16.) * len as f32 - 16., side + 90.);
+                    for (i, card) in shelf.cards.iter().enumerate() {
+                        let p = bounds.min + vec2(i as f32 * (side + 16.), 18.);
+                        let area = rect(p, side, side + 62.);
+                        if !ui.is_rect_visible(area) {
+                            continue;
+                        }
+                        let response = hit(ui, area, ("yt_home_card", si, i), "");
+                        let progress = motion::arrive(
+                            ui.ctx(),
+                            response.id.with("enter"),
+                            i.min(4) as f32 * 0.036,
+                            0.42,
+                        );
+                        let mut cell =
+                            ui.new_child(UiBuilder::new().id_salt(response.id).max_rect(area));
+                        let ui = &mut cell;
+                        ui.multiply_opacity(progress);
+                        let p = p + vec2(0., 10. * (1. - progress));
+                        let art = rect(p, side, side);
+                        let hover = motion::toggle(
+                            ui.ctx(),
+                            response.id.with("hover"),
+                            response.hovered() || response.has_focus(),
+                            0.18,
+                        );
+                        ui.painter().add(
+                            Shadow {
+                                offset: [0, 7],
+                                blur: 15,
+                                spread: 0,
+                                color: Color32::from_black_alpha(38),
+                            }
+                            .as_shape(art, 12),
+                        );
+                        ui.painter()
+                            .rect_filled(art, 12, blend(c.card, c.accent, 0.14));
+                        glyph(ui, art.center(), icon::VINYL_RECORD, side * 0.31, c.soft);
+                        if let Some(uri) = &card.cover {
+                            artwork(ui, uri, art);
+                        }
+                        motion::spotlight(ui, art, response.id, 12, self.shell.tint);
+                        let heading = p + vec2(0., side + 31.);
+                        let credit = p + vec2(0., side + 52.);
+                        let color = blend(c.primary, c.soft, hover * 0.4);
+                        medium(ui, heading, &card.title, 14., color, side);
+                        label(ui, credit, &card.subtitle, 12., c.text, side);
+                        if response.clicked() {
+                            clicked_playlist = Some(card.playlist_id.clone());
+                        }
+                    }
+                });
+        }
+        if let Some(playlist_id) = clicked_playlist {
+            let (tx, rx) = mpsc::channel();
+            tokio::spawn(async move {
+                let _ = tx.send(
+                    crate::catalog::youtube::home::open_playlist(playlist_id)
+                        .await
+                        .map_err(|e| e.to_string()),
+                );
+            });
+            self.shell.home.yt_playlist_pending = Some(rx);
+        }
+    }
 }

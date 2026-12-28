@@ -2,6 +2,8 @@
 use super::*;
 use serde_json::json;
 use std::collections::HashSet;
+pub mod browse;
+pub mod home;
 mod playlist;
 
 async fn request(c: &Client, endpoint: &str, mut body: Value) -> Result<Value> {
@@ -74,7 +76,12 @@ fn row(v: &Value, kind: Catalog) -> Option<Track> {
             continue;
         };
         match run.pointer("/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType").and_then(Value::as_str){
-            Some("MUSIC_PAGE_TYPE_ARTIST"|"MUSIC_PAGE_TYPE_USER_CHANNEL")=>artists.push(name),
+            Some("MUSIC_PAGE_TYPE_ARTIST"|"MUSIC_PAGE_TYPE_USER_CHANNEL")=>{
+                artists.push(name);
+                if let Some(browse_id) = run.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str) {
+                    t.artist_links.push((name.to_owned(), browse_id.to_owned()));
+                }
+            }
             Some("MUSIC_PAGE_TYPE_ALBUM")=>t.album=name.into(),
             _=>{}
         }
@@ -251,7 +258,6 @@ fn audio_url(v: &Value, kind: Catalog, quality: Quality) -> Option<Url> {
         .map(|(_, _, u)| u)
 }
 
-const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 async fn player_direct(c: &Client, id: &str, client_info: Value, ua: &str) -> Result<Value> {
@@ -293,6 +299,23 @@ fn alternate_client() -> Result<Client> {
     Ok(client)
 }
 
+fn http3_client() -> Result<Client> {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = Client::builder()
+        .http3_prior_knowledge()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(4))
+        .read_timeout(Duration::from_secs(30))
+        .user_agent(concat!("MORA/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 fn alternate_cdn_url(url: &Url, kind: Catalog) -> Option<Url> {
     let mn = url.query_pairs().find(|(k, _)| k == "mn")?.1;
     let mut nodes = mn.split(',').filter(|s| !s.is_empty());
@@ -315,28 +338,82 @@ async fn open(
     ua: Option<&str>,
     stop: &Arc<AtomicBool>,
 ) -> Result<(Url, Media)> {
-    let attempt = async |c: &Client, target: &Url| {
-        let response = super::media_with_ua(c, kind, target.clone(), ua).await?;
+    static PREFER_HTTP3: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let attempt = async |c: &Client, target: &Url, http3: bool| {
+        let response = super::media_with_options(c, kind, target.clone(), ua, http3).await?;
         Media::new(response, stop.clone())?.prime().await
     };
-    let result = match tokio::time::timeout(Duration::from_secs(3), attempt(client, url)).await {
-        Ok(Ok(stream)) => return Ok((url.clone(), stream)),
-        Ok(Err(err)) if !retry_transport(&err) => Err(err),
-        _ => tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?, url))
+    let try_tcp = async |target: &Url| {
+        match tokio::time::timeout(Duration::from_millis(2500), attempt(client, target, false))
+            .await
+        {
+            Ok(Ok(stream)) => Ok(stream),
+            Ok(Err(err)) if !retry_transport(&err) => Err(err),
+            _ => tokio::time::timeout(
+                Duration::from_secs(4),
+                attempt(&alternate_client()?, target, false),
+            )
             .await
             .context(crate::i18n::tr(
                 "YouTube · сервер аудио не ответил вовремя (googlevideo.com)",
                 "YouTube · audio server timed out (googlevideo.com)",
             ))?,
+        }
     };
-    let err = match result {
+    let try_h3 = async |target: &Url| {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            attempt(&http3_client()?, target, true),
+        )
+        .await
+        .context(crate::i18n::tr(
+            "YouTube · сервер аудио не ответил по HTTP/3 (googlevideo.com)",
+            "YouTube · audio server timed out over HTTP/3 (googlevideo.com)",
+        ))?
+    };
+    let race = async |target: &Url| -> Result<Media> {
+        let prefer_h3 = PREFER_HTTP3.load(std::sync::atomic::Ordering::Relaxed);
+        let h3_fut = try_h3(target);
+        let tcp_fut = try_tcp(target);
+        tokio::pin!(h3_fut);
+        tokio::pin!(tcp_fut);
+        let _ = prefer_h3;
+        tokio::select! {
+            res = &mut h3_fut => {
+                match res {
+                    Ok(stream) => {
+                        PREFER_HTTP3.store(true, std::sync::atomic::Ordering::Relaxed);
+                        Ok(stream)
+                    }
+                    Err(err) if !retry_transport(&err) => Err(err),
+                    Err(_) => tcp_fut.await,
+                }
+            }
+            res = &mut tcp_fut => {
+                match res {
+                    Ok(stream) => {
+                        PREFER_HTTP3.store(false, std::sync::atomic::Ordering::Relaxed);
+                        Ok(stream)
+                    }
+                    Err(err) if !retry_transport(&err) => Err(err),
+                    Err(_) => {
+                        let h3_res = h3_fut.await;
+                        if h3_res.is_ok() {
+                            PREFER_HTTP3.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        h3_res
+                    }
+                }
+            }
+        }
+    };
+    let err = match race(url).await {
         Ok(stream) => return Ok((url.clone(), stream)),
         Err(err) => err,
     };
     if retry_transport(&err)
         && let Some(alt) = alternate_cdn_url(url, kind)
-        && let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_secs(5), attempt(&alternate_client()?, &alt)).await
+        && let Ok(stream) = race(&alt).await
     {
         return Ok((alt, stream));
     }
@@ -377,66 +454,47 @@ pub async fn audio(
         return Ok(stream);
     }
 
-    let [ios, android] = [
-        (
-            json!({
-                "clientName": "IOS",
-                "clientVersion": "20.10.4",
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.0.22D60",
-                "hl": crate::i18n::tr("ru", "en"),
-                "gl": "RU"
-            }),
-            IOS_UA,
-        ),
-        (
-            json!({
-                "clientName": "ANDROID_VR",
-                "clientVersion": "1.60.19",
-                "deviceMake": "Oculus",
-                "deviceModel": "Quest 3",
-                "osName": "Android",
-                "osVersion": "12L",
-                "androidSdkVersion": 32,
-                "hl": crate::i18n::tr("ru", "en"),
-                "gl": "RU"
-            }),
-            ANDROID_VR_UA,
-        ),
-    ];
+    let ios = (
+        json!({
+            "clientName": "IOS",
+            "clientVersion": "20.10.4",
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.0.22D60",
+            "hl": crate::i18n::tr("ru", "en"),
+            "gl": "RU"
+        }),
+        IOS_UA,
+    );
     // Bound the entire attempt (metadata, redirects and first bytes) so a
-    // stalled CDN cannot exhaust the time available to the other clients.
-    let try_client = async |client: Option<(Value, &'static str)>| {
+    // stalled CDN cannot exhaust the time available to the yt-dlp fallback.
+    let try_ios = async {
         let attempt = async {
-            let (v, ua) = match client {
-                Some((info, ua)) => (player_direct(&c, id, info, ua).await.ok()?, Some(ua)),
-                None => (
-                    request(&c, "player", json!({"videoId": id})).await.ok()?,
-                    None,
-                ),
-            };
+            let v = player_direct(&c, id, ios.0, ios.1).await.ok()?;
             let url = audio_url(&v, kind, quality)?;
-            let (working, stream) = open(&c, kind, &url, ua, &stop).await.ok()?;
-            public::remember(kind, id, quality, (working, ua.map(str::to_owned), Instant::now()));
+            let (working, stream) = open(&c, kind, &url, Some(ios.1), &stop).await.ok()?;
+            public::remember(
+                kind,
+                id,
+                quality,
+                (working, Some(ios.1.to_owned()), Instant::now()),
+            );
             Some(stream)
         };
-        tokio::time::timeout(Duration::from_secs(6), attempt)
+        tokio::time::timeout(Duration::from_secs(5), attempt)
             .await
             .ok()
             .flatten()
-            .ok_or(())
+            .ok_or_else(|| anyhow::anyhow!("IOS stream unavailable"))
     };
-    let other = fallback(try_client(Some(android)), try_client(None));
-    if let Ok(stream) = fallback(try_client(Some(ios)), other).await {
-        return Ok(stream);
-    }
-
-    let (url, ua) = public::youtube_stream(kind, id, quality).await?;
-    let (working, stream) = open(&c, kind, &url, ua.as_deref(), &stop).await?;
-    public::remember(kind, id, quality, (working, ua, Instant::now()));
-    Ok(stream)
+    let ytdlp_direct = async {
+        let (url, ua) = public::youtube_stream(kind, id, quality).await?;
+        let (working, stream) = open(&c, kind, &url, ua.as_deref(), &stop).await?;
+        public::remember(kind, id, quality, (working, ua, Instant::now()));
+        Ok(stream)
+    };
+    fallback(try_ios, ytdlp_direct).await
 }
 #[cfg(test)]
 mod tests {

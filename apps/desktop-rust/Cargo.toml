@@ -1,6 +1,6 @@
 [package]
 name = "mora-native"
-version = "0.6.22"
+version = "0.6.23"
 edition = "2024"
 publish = false
 
@@ -51,7 +51,7 @@ serde_json = "1"
 egui-phosphor = {version = "0.9", features = ["fill"]}
 ab_glyph = "0.2"
 egui_extras = {version="0.31", features=["file","image","http"]}
-reqwest = {version="0.12", default-features=false, features=["rustls-tls","json","http2","gzip","system-proxy","socks"]}
+reqwest = {version="0.12", default-features=false, features=["rustls-tls","json","http2","http3","gzip","system-proxy","socks"]}
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -83,6 +83,9 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 
 [profile.dev]
 debug = 0
+
+[profile.dev.package.image]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

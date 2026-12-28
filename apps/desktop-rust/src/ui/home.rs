@@ -121,6 +121,11 @@ pub(super) struct Home {
     ya_discovery_loaded: bool,
     ya_discovery_failed: bool,
     ya_chart_expanded: bool,
+    yt_feed: Option<crate::catalog::youtube::home::Feed>,
+    yt_mood: Option<String>,
+    yt_pending: Option<mpsc::Receiver<Result<crate::catalog::youtube::home::Feed, String>>>,
+    yt_failed: bool,
+    yt_playlist_pending: Option<mpsc::Receiver<Result<Vec<Track>, String>>>,
     total: usize,
     likes: usize,
 }
@@ -286,6 +291,11 @@ impl Mora {
                 next.ya_discovery_loaded = old.ya_discovery_loaded;
                 next.ya_discovery_failed = old.ya_discovery_failed;
                 next.ya_chart_expanded = old.ya_chart_expanded;
+                next.yt_feed = old.yt_feed.take();
+                next.yt_mood = old.yt_mood.take();
+                next.yt_pending = old.yt_pending.take();
+                next.yt_failed = old.yt_failed;
+                next.yt_playlist_pending = old.yt_playlist_pending.take();
             }
             self.shell.home = next;
             self.shell.home_stamp = Some(stamp);
@@ -368,6 +378,9 @@ impl Mora {
             self.home_yandex_discovery(ui.ctx());
             self.home_yandex_releases(ui);
             self.home_yandex_chart(ui);
+        } else if self.choice.channel == Channel::Online {
+            self.home_youtube_discovery(ui.ctx());
+            self.home_youtube_feed(ui);
         }
         self.widgets(ui, "home");
     }

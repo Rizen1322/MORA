@@ -101,6 +101,64 @@ impl Mora {
         self.shell.home.ya_discovery_pending = None;
     }
 
+    pub(super) fn home_youtube_discovery(&mut self, ctx: &Context) {
+        if let Some(rx) = self.shell.home.yt_playlist_pending.as_ref() {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+                Ok(Ok(mut tracks)) if !tracks.is_empty() => {
+                    self.shell.home.yt_playlist_pending = None;
+                    self.apply_local_state(&mut tracks);
+                    self.player.start(tracks, 0);
+                }
+                Ok(Err(err)) => {
+                    self.shell.home.yt_playlist_pending = None;
+                    self.player.error = err;
+                }
+                _ => {
+                    self.shell.home.yt_playlist_pending = None;
+                }
+            }
+        }
+        let home = &self.shell.home;
+        if home.channel != Channel::Online || home.yt_failed {
+            return;
+        }
+        if home.yt_feed.is_none() && home.yt_pending.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let mood = home.yt_mood.clone();
+            let task = tokio::spawn(async move {
+                let _ = tx.send(
+                    crate::catalog::youtube::home::fetch(mood)
+                        .await
+                        .map_err(|e| e.to_string()),
+                );
+            });
+            self.shell.home.discovery_task = Some(providers::Task(task));
+            self.shell.home.yt_pending = Some(rx);
+        }
+        let Some(rx) = self.shell.home.yt_pending.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+                return;
+            }
+            Ok(Ok(mut feed)) => {
+                if feed.chips.is_empty()
+                    && let Some(prev) = &self.shell.home.yt_feed
+                {
+                    feed.chips = prev.chips.clone();
+                }
+                self.shell.home.yt_feed = Some(feed);
+            }
+            _ => self.shell.home.yt_failed = true,
+        }
+        self.shell.home.yt_pending = None;
+    }
+
     pub(super) fn for_you(&mut self, ui: &mut Ui) {
         self.home_recommendations(ui.ctx());
         let c = palette(ui.ctx());

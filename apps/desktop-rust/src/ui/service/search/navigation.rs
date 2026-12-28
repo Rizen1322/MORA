@@ -150,7 +150,24 @@ impl Mora {
                     self.browse_spotify(spotify::View::Open(uri.clone()), false, same);
                 }
             }
+            Source::Remote(kind @ (Catalog::Music | Catalog::YouTube), id) => {
+                if let Some(name) = artist {
+                    let browse_id = artist_id(track, name).map(str::to_owned);
+                    self.open_youtube_artist(browse_id, name.to_owned());
+                    return;
+                }
+                self.shell.search.yt_detail.close();
+                self.shell.search.cancel();
+                self.results.clear();
+                self.query = if *kind == Catalog::Music {
+                    format!("https://music.youtube.com/watch?v={id}")
+                } else {
+                    format!("https://www.youtube.com/watch?v={id}")
+                };
+                self.request();
+            }
             Source::Remote(kind, id) => {
+                self.shell.search.yt_detail.close();
                 self.shell.search.cancel();
                 self.results.clear();
                 self.query = match (artist, kind) {

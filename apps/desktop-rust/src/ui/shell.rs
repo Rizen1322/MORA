@@ -231,6 +231,9 @@ impl Mora {
         } else if self.close_yandex_detail() {
             self.shell.search.scope = Scope::All;
             self.request_yandex();
+        } else if self.close_youtube_detail() {
+            self.shell.focus_search = true;
+            return;
         } else if !matches!(self.page, Page::Spotify | Page::Online(Catalog::Yandex)) {
             let page = match self.choice.channel {
                 Channel::Spotify if self.player.spotify.is_some() => Page::Spotify,

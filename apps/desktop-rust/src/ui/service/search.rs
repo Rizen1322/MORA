@@ -6,6 +6,7 @@ mod header;
 mod navigation;
 mod rows;
 mod yandex;
+mod youtube_detail;
 use catalog::yandex::catalogue::Kind;
 
 const SOURCES: [Catalog; 3] = [Catalog::Music, Catalog::YouTube, Catalog::SoundCloud];
@@ -74,6 +75,7 @@ pub(crate) struct Search {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     rx: Option<UnboundedReceiver<Batch>>,
     yandex: yandex::Board,
+    yt_detail: youtube_detail::Board,
     route: Option<navigation::Lookup>,
     catalog_tx: Option<channel::UnboundedSender<Batch>>,
     slots: Vec<(Page, Slot)>,
@@ -268,6 +270,7 @@ fn destination(query: &str) -> Option<Page> {
 impl Mora {
     fn run_search(&mut self, ctx: &Context) {
         let search = &mut self.shell.search;
+        search.yt_detail.close();
         search.cancel();
         let q = self.query.trim();
         if self.page != Page::Search {
@@ -421,10 +424,16 @@ impl Mora {
     }
 
     pub(in crate::ui) fn search_page(&mut self, ui: &mut Ui) {
-        if self.page != Page::Online(Catalog::Yandex) || !self.yandex_detail_open() {
+        let yt_detail = matches!(self.page, Page::Online(Catalog::Music | Catalog::YouTube))
+            && self.shell.search.yt_detail.is_open();
+        if (self.page != Page::Online(Catalog::Yandex) || !self.yandex_detail_open()) && !yt_detail
+        {
             self.search_header(ui);
         }
         self.shell.search.rows = 0;
+        if yt_detail {
+            return self.youtube_detail_view(ui);
+        }
         if self.page == Page::Online(Catalog::Yandex) {
             return self.yandex_results(ui);
         }

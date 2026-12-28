@@ -281,10 +281,10 @@ pub async fn soundcloud_formats(id: &str) -> Result<Value> {
 }
 
 pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
-    let key = if kind == Catalog::SoundCloud {
-        "scsearch"
+    let (key, count) = if kind == Catalog::SoundCloud {
+        ("scsearch", "10")
     } else {
-        "ytsearch"
+        ("ytsearch", "20")
     };
     let target = Url::parse(q)
         .ok()
@@ -294,7 +294,8 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
             u.set_fragment(None);
             String::from(u)
         })
-        .unwrap_or_else(|| format!("{key}20:{q}"));
+        .unwrap_or_else(|| format!("{key}{count}:{q}"));
+    let end = if kind == Catalog::SoundCloud { "10" } else { "100" };
     let result = resolve(
         kind,
         &[
@@ -302,7 +303,7 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
             "--print-json",
             "--skip-download",
             "--playlist-end",
-            "100",
+            end,
         ],
         &target,
     )
