@@ -84,7 +84,7 @@ fn slider(
     let resp = ui
         .interact(r, ui.id().with(("slider", name)), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Двойной щелчок — сбросить");
+        .on_hover_text(crate::i18n::tr("Двойной щелчок — сбросить", "Double-click to reset"));
     resp.widget_info(|| WidgetInfo::slider(ui.is_enabled(), *value, name));
     let before = *value;
     let (min, max) = (*range.start(), *range.end());
@@ -179,7 +179,7 @@ pub(super) fn bands(ui: &mut Ui, tone: &mut Tone) {
         let number = Rect::from_center_size(pos2(x, y + 19.5), vec2((stride - 2.).min(40.), 18.));
         tone.enabled |= edit_gain(&mut group, number, hz, db);
         let rail = rect(pos2(x - 11., y + 35.), 22., 132.);
-        tone.enabled |= slider(&group, rail, &format!("{hz} Гц"), db, -12.0..=12.0, 0.5, 0.);
+        tone.enabled |= slider(&group, rail, &crate::i18n::format_tr!("{hz} Гц", "{hz} Hz"), db, -12.0..=12.0, 0.5, 0.);
         group.painter().text(
             pos2(x, y + 181.),
             Align2::CENTER_CENTER,

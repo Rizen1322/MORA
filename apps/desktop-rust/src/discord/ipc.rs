@@ -132,7 +132,7 @@ async fn session(
     if reply["evt"] != "READY" {
         return Err(ErrorKind::InvalidData.into());
     }
-    status.send_replace(READY);
+    status.send_replace(crate::i18n::label(READY));
     let mut request = Value::Null;
     let mut changed = true;
     let mut due = Instant::now();
@@ -172,10 +172,10 @@ async fn session(
                         request["nonce"] = json!(uuid::Uuid::new_v4().to_string());
                         write(&mut w, 1, &request).await?;
                     } else {
-                        status.send_replace(REJECTED);
+                        status.send_replace(crate::i18n::label(REJECTED));
                     }
                 } else {
-                    status.send_replace(READY);
+                    status.send_replace(crate::i18n::label(READY));
                 }
             }
             _ => {}
@@ -192,7 +192,7 @@ pub(super) async fn run(mut rx: watch::Receiver<Value>, status: Status) {
             }
             delay = 1;
         }
-        status.send_replace(WAIT);
+        status.send_replace(crate::i18n::label(WAIT));
         let retry = sleep(Duration::from_secs(delay));
         tokio::pin!(retry);
         loop {

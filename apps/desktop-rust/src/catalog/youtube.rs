@@ -6,7 +6,7 @@ mod playlist;
 
 async fn request(c: &Client, endpoint: &str, mut body: Value) -> Result<Value> {
     let origin = "https://music.youtube.com";
-    body["context"] = json!({"client":{"clientName":"WEB_REMIX","clientVersion":"1.20260101.01.00","hl":"ru","gl":"RU"}});
+    body["context"] = json!({"client":{"clientName":"WEB_REMIX","clientVersion":"1.20260101.01.00","hl":crate::i18n::tr("ru", "en"),"gl":"RU"}});
     fetch(
         c.post(format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false"))
             .header("origin", origin)
@@ -159,7 +159,7 @@ async fn web_search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
                     "client": {
                         "clientName": "WEB",
                         "clientVersion": "2.20260101.01.00",
-                        "hl": "ru",
+                        "hl": crate::i18n::tr("ru", "en"),
                         "gl": "RU"
                     }
                 }
@@ -178,7 +178,7 @@ pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
         let d = &v["videoDetails"];
         let mut t = kind
             .track(&id, d["title"].as_str().unwrap_or_default())
-            .context("Запись недоступна")?;
+            .context(crate::i18n::tr("Запись недоступна", "Track unavailable"))?;
         t.artist = d["author"].as_str().unwrap_or_default().into();
         t.duration = d["lengthSeconds"]
             .as_str()
@@ -189,7 +189,11 @@ pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
     }
     ensure!(
         Url::parse(q).is_err(),
-        "Нужна ссылка на запись или плейлист YouTube"
+        "{}",
+        crate::i18n::tr(
+            "Нужна ссылка на запись или плейлист YouTube",
+            "Enter a YouTube video or playlist link"
+        )
     );
     let params = if kind == Catalog::Music {
         "EgWKAQIIAWoMEA4QChADEAQQCRAF"
@@ -271,49 +275,18 @@ pub async fn audio(
     quality: Quality,
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
-    use std::{
-        collections::HashMap,
-        sync::{Mutex, OnceLock},
-        time::Instant,
+    use std::time::Instant;
+    let open = async |url, ua| {
+        let response = super::media_with_ua(&c, kind, url, ua).await?;
+        Media::new(response, stop.clone())?.prime().await
     };
-    type CacheEntry = (Url, Option<&'static str>, Instant);
-    static CACHE: OnceLock<Mutex<HashMap<(String, u8), CacheEntry>>> = OnceLock::new();
-    let q_key = match quality {
-        Quality::Economy => 0,
-        Quality::High => 1,
-        Quality::Lossless => 2,
-    };
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let cached = cache.lock().ok().and_then(|mut map| {
-        let key = (id.to_owned(), q_key);
-        if let Some((url, ua, at)) = map.get(&key).cloned() {
-            if at.elapsed() < Duration::from_secs(600) {
-                return Some((url, ua));
-            }
-            map.remove(&key);
-        }
-        None
-    });
-    if let Some((url, ua)) = cached {
-        if let Ok(resp) = super::media_with_ua(&c, kind, url, ua).await {
-            return Media::new(resp, stop);
-        }
-        if let Ok(mut map) = cache.lock() {
-            map.remove(&(id.to_owned(), q_key));
-        }
+    if let Some(entry) = public::cached(kind, id, quality)
+        && let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_secs(4), open(entry.0.clone(), entry.1)).await
+    {
+        public::remember(kind, id, quality, entry);
+        return Ok(stream);
     }
-
-    let store_cache = |url: Url, ua: Option<&'static str>| {
-        if let Ok(mut map) = cache.lock() {
-            if map.len() >= 128 {
-                map.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(600));
-                if map.len() >= 128 {
-                    map.clear();
-                }
-            }
-            map.insert((id.to_owned(), q_key), (url, ua, Instant::now()));
-        }
-    };
 
     let clients = [
         (
@@ -325,7 +298,7 @@ pub async fn audio(
                 "osName": "Android",
                 "osVersion": "12L",
                 "androidSdkVersion": 32,
-                "hl": "ru",
+                "hl": crate::i18n::tr("ru", "en"),
                 "gl": "RU"
             }),
             ANDROID_VR_UA,
@@ -338,44 +311,37 @@ pub async fn audio(
                 "deviceModel": "iPhone16,2",
                 "osName": "iPhone",
                 "osVersion": "18.3.0.22D60",
-                "hl": "ru",
+                "hl": crate::i18n::tr("ru", "en"),
                 "gl": "RU"
             }),
             IOS_UA,
         ),
     ];
-    for (client_info, ua) in clients {
-        if let Ok(v) = player_direct(&c, id, client_info, ua).await
-            && let Some(url) = audio_url(&v, kind, quality)
-            && let Ok(resp) = super::media_with_ua(&c, kind, url.clone(), Some(ua)).await
-        {
-            store_cache(url, Some(ua));
-            return Media::new(resp, stop);
+    // Bound the entire attempt (metadata, redirects and first bytes) so a
+    // stalled CDN cannot exhaust the time available to the other clients.
+    for client in clients.into_iter().map(Some).chain([None]) {
+        let attempt = async {
+            let (v, ua) = match client {
+                Some((info, ua)) => (player_direct(&c, id, info, ua).await.ok()?, Some(ua)),
+                None => (
+                    request(&c, "player", json!({"videoId": id})).await.ok()?,
+                    None,
+                ),
+            };
+            let url = audio_url(&v, kind, quality)?;
+            let stream = open(url.clone(), ua).await.ok()?;
+            public::remember(kind, id, quality, (url, ua, Instant::now()));
+            Some(stream)
+        };
+        if let Ok(Some(stream)) = tokio::time::timeout(Duration::from_secs(6), attempt).await {
+            return Ok(stream);
         }
-    }
-    if let Ok(v) = request(&c, "player", json!({"videoId": id})).await
-        && let Some(url) = audio_url(&v, kind, quality)
-        && let Ok(resp) = super::media_with_ua(&c, kind, url.clone(), None).await
-    {
-        store_cache(url, None);
-        return Media::new(resp, stop);
     }
 
     let url = public::stream(kind, id, quality).await?;
-    let resp = match super::media_with_ua(&c, kind, url.clone(), None).await {
-        Ok(resp) => {
-            store_cache(url, None);
-            resp
-        }
-        Err(_) => {
-            public::invalidate(kind, id, quality);
-            let url = public::stream(kind, id, quality).await?;
-            let resp = super::media_with_ua(&c, kind, url.clone(), None).await?;
-            store_cache(url, None);
-            resp
-        }
-    };
-    Media::new(resp, stop)
+    let stream = open(url.clone(), None).await?;
+    public::remember(kind, id, quality, (url, None, Instant::now()));
+    Ok(stream)
 }
 #[cfg(test)]
 mod tests {

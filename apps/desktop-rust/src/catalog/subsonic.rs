@@ -48,7 +48,7 @@ fn client() -> Result<Client> {
 
 impl Server {
     fn validate(&self) -> Result<()> {
-        let u = Url::parse(self.url.trim()).context("Неверный адрес Subsonic")?;
+        let u = Url::parse(self.url.trim()).context(crate::i18n::tr("Неверный адрес Subsonic", "Invalid Subsonic URL"))?;
         ensure!(
             matches!(u.scheme(), "http" | "https")
                 && u.host().is_some()
@@ -56,11 +56,11 @@ impl Server {
                 && u.password().is_none()
                 && u.query().is_none()
                 && u.fragment().is_none(),
-            "Укажите адрес сервера без параметров и логина"
+            "{}", crate::i18n::tr("Укажите адрес сервера без параметров и логина", "Enter the server URL without parameters or credentials")
         );
         ensure!(
             !self.username.trim().is_empty() && !self.password.is_empty(),
-            "Введите имя пользователя и пароль"
+            "{}", crate::i18n::tr("Введите имя пользователя и пароль", "Enter your username and password")
         );
         Ok(())
     }
@@ -73,7 +73,7 @@ impl Server {
             accounts
                 .subsonic
                 .as_deref()
-                .context("Подключите сервер Subsonic")?,
+                .context(crate::i18n::tr("Подключите сервер Subsonic", "Connect a Subsonic server"))?,
         )?;
         server.validate()?;
         Ok(server)
@@ -93,7 +93,7 @@ impl Server {
         let scope = self.scope();
         ensure!(
             on_server(&scope, id),
-            "Запись принадлежит другому серверу Subsonic"
+            "{}", crate::i18n::tr("Запись принадлежит другому серверу Subsonic", "This track belongs to another Subsonic server")
         );
         // Legacy MORA stored the raw ID.
         Ok(id
@@ -150,7 +150,7 @@ pub(super) async fn search(accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
     let body = &v["subsonic-response"];
     ensure!(
         body["status"] == "ok",
-        "Subsonic отклонил запрос. Проверьте адрес и учётную запись"
+        "{}", crate::i18n::tr("Subsonic отклонил запрос. Проверьте адрес и учётную запись", "Subsonic rejected the request. Check the URL and account")
     );
     Ok(rows(&body[group]["song"])
         .iter()
@@ -198,7 +198,7 @@ pub(super) async fn audio(
             && !content.contains("json")
             && !content.contains("xml")
             && !content.starts_with("text/"),
-        "Сервер не предоставил трек. Проверьте права на загрузку"
+        "{}", crate::i18n::tr("Сервер не предоставил трек. Проверьте права на загрузку", "Server did not provide the track. Check download permissions")
     );
     Media::new(response, stop)
 }
@@ -212,16 +212,16 @@ pub async fn artwork(credentials: String, id: &str) -> Result<Vec<u8>> {
         .request("getCoverArt")?
         .query(&[("id", server.external_id(id)?), ("size", "480")]);
     let mut res = send(request).await?;
-    ensure!(res.status().is_success(), "Нет обложки");
+    ensure!(res.status().is_success(), "{}", crate::i18n::tr("Нет обложки", "No cover art"));
     let mut data = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())? {
         ensure!(
             data.len() + chunk.len() <= 8 * 1024 * 1024,
-            "Слишком большая обложка"
+            "{}", crate::i18n::tr("Слишком большая обложка", "Cover art too large")
         );
         data.extend_from_slice(&chunk);
     }
-    crate::library::cover_format(&data).context("Неизвестный формат обложки")?;
+    crate::library::cover_format(&data).context(crate::i18n::tr("Неизвестный формат обложки", "Unknown cover art format"))?;
     Ok(data)
 }
 

@@ -163,7 +163,7 @@ impl Store {
     pub fn set_recipe(&self, a: &Track, b: &Track, mut recipe: Value) -> Result<()> {
         let (id, x, y) = self
             .adjacent(a, b)?
-            .context("Эти треки уже не соседи в плейлисте")?;
+            .context(crate::i18n::tr("Эти треки уже не соседи в плейлисте", "These tracks are no longer adjacent"))?;
         if !recipe.is_null() {
             recipe["audioHashes"] = json!({"a":a.hash,"b":b.hash});
         }
@@ -179,8 +179,8 @@ impl Store {
         let db = if native {
             &self.db
         } else {
-            ensure!(!self.deleted_list(&list.id)?, "Плейлист удалён");
-            self.legacy.as_ref().context("База плейлиста недоступна")?
+            ensure!(!self.deleted_list(&list.id)?, "{}", crate::i18n::tr("Плейлист удалён", "Playlist deleted"));
+            self.legacy.as_ref().context(crate::i18n::tr("База плейлиста недоступна", "Playlist database unavailable"))?
         };
         let mut query=db.prepare(if native {
             "SELECT id,track_id,metadata FROM playlist_tracks WHERE playlist_id=? ORDER BY position,id"
@@ -244,7 +244,7 @@ impl Store {
                 id: if native {
                     item
                 } else {
-                    legacy_id(item).context("Неверный номер записи плейлиста")?
+                    legacy_id(item).context(crate::i18n::tr("Неверный номер записи плейлиста", "Invalid playlist entry number"))?
                 },
             });
             result.push(t);
@@ -264,7 +264,7 @@ impl Store {
                 item.entry = Some(Occurrence {
                     playlist: list.id.clone(),
                     // The two tables have independent, positive row IDs.
-                    id: legacy_id(row.get(0)?).context("Неверный номер трека Spotify")? + 1,
+                    id: legacy_id(row.get(0)?).context(crate::i18n::tr("Неверный номер трека Spotify", "Invalid Spotify track number"))? + 1,
                 });
                 result.push(item);
             }
@@ -307,11 +307,11 @@ impl Store {
                     "UPDATE playlists SET updated_at=? WHERE id=?",
                     params![now(), list.id]
                 )? == 1,
-                "Плейлист не найден"
+                "{}", crate::i18n::tr("Плейлист не найден", "Playlist not found")
             );
             list.id.clone()
         } else {
-            ensure!(!name.trim().is_empty(), "Введите название");
+            ensure!(!name.trim().is_empty(), "{}", crate::i18n::tr("Введите название", "Enter a name"));
             let id = format!("native:{}", uuid::Uuid::new_v4());
             tx.execute(
                 "INSERT INTO playlists VALUES(?,?,?)",
@@ -344,7 +344,7 @@ impl Store {
         self.copy_for_edit(list)?;
         match change {
             Change::Rename(name) => {
-                ensure!(!name.trim().is_empty(), "Введите название");
+                ensure!(!name.trim().is_empty(), "{}", crate::i18n::tr("Введите название", "Enter a name"));
                 tx.execute(
                     "UPDATE playlists SET name=? WHERE id=?",
                     params![name.trim(), list.id],

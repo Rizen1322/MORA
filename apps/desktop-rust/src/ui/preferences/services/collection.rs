@@ -27,7 +27,7 @@ impl Mora {
         };
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.status = "Загрузка плейлиста…".into();
+        self.status = crate::i18n::tr("Загрузка плейлиста…", "Loading playlist…").into();
         tokio::spawn(async move {
             let result = catalog::search(Catalog::Yandex, &url, &accounts).await;
             let _ = tx.send(crate::Reply::Results(result.map_err(|e| e.to_string())));
@@ -61,8 +61,8 @@ impl Mora {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.);
             for (view, ico, text) in [
-                (Preview::Likes, icon::HEART, "Любимые"),
-                (Preview::Playlists, icon::PLAYLIST, "Мои плейлисты"),
+                (Preview::Likes, icon::HEART, crate::i18n::tr("Любимые", "Liked tracks")),
+                (Preview::Playlists, icon::PLAYLIST, crate::i18n::tr("Мои плейлисты", "My playlists")),
             ] {
                 if yandex::button(ui, ico, text, preview.as_ref() == Some(&view), true) {
                     self.preview_yandex(view);
@@ -71,7 +71,7 @@ impl Mora {
             if yandex::button(
                 ui,
                 icon::DOWNLOAD_SIMPLE,
-                "Импортировать любимые в MORA",
+                crate::i18n::tr("Импортировать любимые в MORA", "Import liked tracks into MORA"),
                 false,
                 !self.yandex_sync.imports.disabled,
             ) {
@@ -113,35 +113,35 @@ impl Mora {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(8.);
                     if self.pending.is_some() {
-                        if button(ui, "Остановить загрузку", false, true) {
+                        if button(ui, crate::i18n::tr("Остановить загрузку", "Stop loading"), false, true) {
                             self.pending = None;
-                            self.status = format!("Загрузка остановлена · {}", self.results.len());
+                            self.status = crate::i18n::format_tr!("Загрузка остановлена · {}", "Loading stopped · {}", self.results.len());
                         }
                     } else if self.yandex_likes.as_ref().is_some_and(|l| l.more())
-                        && button(ui, "Загрузить ещё", false, true)
+                        && button(ui, crate::i18n::tr("Загрузить ещё", "Load more"), false, true)
                     {
                         self.load_yandex_likes(false);
                     }
                     if !self.results.is_empty()
-                        && button(ui, "Сохранить показанные в MORA", false, true)
+                        && button(ui, crate::i18n::tr("Сохранить показанные в MORA", "Save shown tracks to MORA"), false, true)
                     {
                         self.lists.new_playlist(self.results.clone());
                     }
-                    if button(ui, "Открыть каталог", false, true) {
+                    if button(ui, crate::i18n::tr("Открыть каталог", "Open catalog"), false, true) {
                         self.switch_page(Page::Online(Catalog::Yandex));
                         if let Preview::Tracks(title, url) = &preview {
                             self.open_yandex_card(Card {
                                 kind: Kind::Playlist,
                                 title: title.clone(),
                                 url: url.clone(),
-                                caption: "Мои плейлисты".into(),
+                                caption: crate::i18n::tr("Мои плейлисты", "My playlists").into(),
                                 image: None,
                             });
                         } else {
                             self.yandex_collection(preview == Preview::Playlists);
                         }
                     }
-                    if button(ui, "Закрыть", false, true) {
+                    if button(ui, crate::i18n::tr("Закрыть", "Close"), false, true) {
                         self.close_yandex_preview();
                     }
                 });

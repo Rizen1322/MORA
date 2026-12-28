@@ -33,11 +33,11 @@ impl Catalog {
     pub fn name(self) -> &'static str {
         match self {
             Self::Subsonic => "Navidrome / Subsonic",
-            Self::Yandex => "Яндекс Музыка",
+            Self::Yandex => crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
             Self::YouTube => "YouTube",
             Self::Music => "YouTube Music",
             Self::SoundCloud => "SoundCloud",
-            Self::Wave => "Моя волна",
+            Self::Wave => crate::i18n::tr("Моя волна", "My Wave"),
         }
     }
 
@@ -172,7 +172,7 @@ async fn send(request: RequestBuilder) -> Result<Response> {
         } else if let Some(req) = retryable.as_ref().and_then(|r| r.try_clone()) {
             req
         } else {
-            bail!("Источник не отвечает");
+            bail!("{}", crate::i18n::tr("Источник не отвечает", "Source is not responding"));
         };
         match current.send().await {
             Ok(r) if (r.status().is_server_error() || r.status().as_u16() == 429)
@@ -191,15 +191,15 @@ async fn send(request: RequestBuilder) -> Result<Response> {
                 continue;
             }
             Err(e) => {
-                return Err(e.without_url()).context("Источник не отвечает");
+                return Err(e.without_url()).context(crate::i18n::tr("Источник не отвечает", "Source is not responding"));
             }
         }
     };
     match resp.status().as_u16() {
         200..=399 => Ok(resp),
-        401 | 403 => bail!("Нет доступа. Проверьте вход и подписку"),
-        429 => bail!("Слишком много запросов. Попробуйте позже"),
-        status => bail!("Ошибка источника (HTTP {status})"),
+        401 | 403 => bail!("{}", crate::i18n::tr("Нет доступа. Проверьте вход и подписку", "Access denied. Check your sign-in and subscription")),
+        429 => bail!("{}", crate::i18n::tr("Слишком много запросов. Попробуйте позже", "Too many requests. Try again later")),
+        status => bail!("{}", crate::i18n::format_tr!("Ошибка источника (HTTP {status})", "Source error (HTTP {status})")),
     }
 }
 async fn fetch(r: RequestBuilder) -> Result<Value> {
@@ -208,17 +208,17 @@ async fn fetch(r: RequestBuilder) -> Result<Value> {
 pub(crate) async fn read_json(mut res: Response) -> Result<Value> {
     ensure!(
         res.status().is_success(),
-        "Источник запросил перенаправление"
+        "{}", crate::i18n::tr("Источник запросил перенаправление", "Source requested a redirect")
     );
     let mut body = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())? {
         ensure!(
             body.len() + chunk.len() <= 8 * 1024 * 1024,
-            "Слишком большой ответ каталога"
+            "{}", crate::i18n::tr("Слишком большой ответ каталога", "Catalog response too large")
         );
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).context("Неизвестный ответ каталога")
+    serde_json::from_slice(&body).context(crate::i18n::tr("Неизвестный ответ каталога", "Unknown catalog response"))
 }
 fn allowed(url: &Url, domains: &[&str]) -> bool {
     url.scheme() == "https"
@@ -248,7 +248,7 @@ pub async fn search(kind: Catalog, query: &str, accounts: &Accounts) -> Result<V
     let q: String = query.trim().chars().take(200).collect();
     ensure!(
         !q.is_empty() || matches!(kind, Catalog::Subsonic),
-        "Введите запрос"
+        "{}", crate::i18n::tr("Введите запрос", "Enter a search term")
     );
     let client = client()?;
     match kind {
@@ -256,21 +256,21 @@ pub async fn search(kind: Catalog, query: &str, accounts: &Accounts) -> Result<V
         Catalog::Subsonic => subsonic::search(accounts, &q).await,
         Catalog::SoundCloud => soundcloud::search(&client, accounts, &q).await,
         Catalog::Music | Catalog::YouTube => youtube::search(&client, kind, &q).await,
-        Catalog::Wave => bail!("Для волны нужен источник"),
+        Catalog::Wave => bail!("{}", crate::i18n::tr("Для волны нужен источник", "Choose a source for My Wave")),
     }
 }
 
 pub async fn related(kind: Catalog, id: &str, accounts: &Accounts) -> Result<Vec<Track>> {
-    ensure!(kind.valid_id(id), "Некорректный трек");
+    ensure!(kind.valid_id(id), "{}", crate::i18n::tr("Некорректный трек", "Invalid track"));
     let client = client()?;
     match kind {
         Catalog::Music | Catalog::YouTube => youtube::related(&client, kind, id).await,
         Catalog::SoundCloud => soundcloud::related(&client, accounts, id).await,
         Catalog::Yandex => yandex::related(&client, accounts, id).await,
         Catalog::Subsonic => {
-            bail!("Источник не поддерживает радио")
+            bail!("{}", crate::i18n::tr("Источник не поддерживает радио", "Source does not support radio"))
         }
-        Catalog::Wave => bail!("Для волны нужен источник"),
+        Catalog::Wave => bail!("{}", crate::i18n::tr("Для волны нужен источник", "Choose a source for My Wave")),
     }
 }
 
@@ -281,7 +281,7 @@ async fn media_with_ua(
     ua: Option<&str>,
 ) -> Result<Response> {
     for _ in 0..=3 {
-        ensure!(allowed(&url, kind.hosts()), "Неподдерживаемый адрес аудио");
+        ensure!(allowed(&url, kind.hosts()), "{}", crate::i18n::tr("Неподдерживаемый адрес аудио", "Unsupported audio URL"));
         let mut req = client.get(url.clone());
         if let Some(ua) = ua {
             req = req.header(reqwest::header::USER_AGENT, ua);
@@ -291,13 +291,13 @@ async fn media_with_ua(
             let location = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
-                .context("Нет адреса перенаправления")?;
+                .context(crate::i18n::tr("Нет адреса перенаправления", "Missing redirect URL"))?;
             url = url.join(location.to_str()?)?;
             continue;
         }
         return Ok(resp);
     }
-    bail!("Слишком много перенаправлений")
+    bail!("{}", crate::i18n::tr("Слишком много перенаправлений", "Too many redirects"))
 }
 
 async fn media(client: &Client, kind: Catalog, url: Url) -> Result<Response> {
@@ -313,7 +313,7 @@ pub async fn audio(
     data_dir: Option<&std::path::Path>,
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
-    ensure!(kind.valid_id(id), "Некорректный трек");
+    ensure!(kind.valid_id(id), "{}", crate::i18n::tr("Некорректный трек", "Invalid track"));
     let c = client()?;
     let url = match kind {
         Catalog::Yandex => {
@@ -327,7 +327,7 @@ pub async fn audio(
         Catalog::Subsonic => return subsonic::audio(accounts, id, quality, stop).await,
         Catalog::SoundCloud => return soundcloud::audio(c, accounts, id, quality, stop).await,
         Catalog::YouTube | Catalog::Music => return youtube::audio(c, kind, id, quality, stop).await,
-        Catalog::Wave => bail!("Не выбран источник"),
+        Catalog::Wave => bail!("{}", crate::i18n::tr("Не выбран источник", "No source selected")),
     };
     Media::new(media(&c, kind, url).await?, stop)
 }

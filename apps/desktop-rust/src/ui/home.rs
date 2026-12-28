@@ -522,7 +522,7 @@ impl Mora {
                     let ctx = ui.ctx().clone();
                     tokio::spawn(async move {
                         let folder = rfd::AsyncFileDialog::new()
-                            .set_title("Папка на диске")
+                            .set_title(crate::i18n::tr("Папка на диске", "Local folder"))
                             .pick_folder()
                             .await;
                         let _ = tx.send(folder.into_iter().map(|f| f.path().to_owned()).collect());

@@ -32,24 +32,24 @@ impl Review {
         let info = file.metadata()?;
         ensure!(
             info.is_file() && info.len() <= MAX_BYTES,
-            "Выберите файл резервной копии до 128 МБ"
+            "{}", crate::i18n::tr("Выберите файл резервной копии до 128 МБ", "Choose a backup file up to 128 MB")
         );
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         ensure!(
             bytes.len() as u64 <= MAX_BYTES,
-            "Резервная копия больше 128 МБ"
+            "{}", crate::i18n::tr("Резервная копия больше 128 МБ", "Backup exceeds 128 MB")
         );
         let mut data: Value = serde_json::from_slice(&bytes)?;
         let (archive, profile): (Archive, _) = if data["format"] == "mora-profile" {
             ensure!(
                 data["version"] == 1 && data["settings"].is_object(),
-                "Нужна резервная копия профиля MORA v1"
+                "{}", crate::i18n::tr("Нужна резервная копия профиля MORA v1", "A MORA v1 profile backup is required")
             );
             let archive = serde_json::from_value(data["playlists"].take())?;
             ensure!(
                 serde_json::to_vec(&data)?.len() <= 2 << 20,
-                "Параметры профиля больше 2 МБ"
+                "{}", crate::i18n::tr("Параметры профиля больше 2 МБ", "Profile settings exceed 2 MB")
             );
             (archive, Some(serde_json::from_value(data)?))
         } else {
@@ -93,7 +93,7 @@ fn save(path: &std::path::Path, archive: Archive, profile: Option<Profile>) -> R
     };
     ensure!(
         bytes.len() as u64 <= MAX_BYTES,
-        "Резервная копия больше 128 МБ"
+        "{}", crate::i18n::tr("Резервная копия больше 128 МБ", "Backup exceeds 128 MB")
     );
     let mut temporary = tempfile::NamedTempFile::new_in(
         path.parent().unwrap_or_else(|| std::path::Path::new(".")),
@@ -161,7 +161,7 @@ impl Mora {
         let result = match rx.try_recv() {
             Ok(event) => event,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err(anyhow::anyhow!("Перенос прерван")),
+            Err(_) => Err(anyhow::anyhow!("{}", crate::i18n::tr("Перенос прерван", "Transfer interrupted"))),
         };
         self.shell.prefs.transfer.task = None;
         self.finish_transfer(result);
@@ -170,7 +170,7 @@ impl Mora {
     fn finish_transfer(&mut self, result: Result<Outcome>) {
         self.shell.prefs.transfer.message = match result {
             Ok(Outcome::Cancelled) => String::new(),
-            Ok(Outcome::Saved) => "Резервная копия сохранена".into(),
+            Ok(Outcome::Saved) => crate::i18n::tr("Резервная копия сохранена", "Backup saved").into(),
             Ok(Outcome::Review(data)) => {
                 self.shell.prefs.transfer.review = Some(data);
                 String::new()
@@ -178,14 +178,13 @@ impl Mora {
             Ok(Outcome::Restored(ids, missing, profile)) => {
                 let mut summary = if let Some(profile) = profile {
                     profile.apply(self);
-                    "Настройки профиля применены. ".to_owned()
+                    crate::i18n::tr("Настройки профиля применены. ", "Profile settings applied. ").to_owned()
                 } else {
                     String::new()
                 };
-                summary.push_str(&format!("Добавлено плейлистов · {}", ids.len()));
+                summary.push_str(&crate::i18n::format_tr!("Добавлено плейлистов · {}", "Playlists added · {}", ids.len()));
                 if missing > 0 {
-                    summary.push_str(&format!(
-                        ". Не найдено файлов · {missing}. Их места в плейлистах сохранены."
+                    summary.push_str(&crate::i18n::format_tr!(". Не найдено файлов · {missing}. Их места в плейлистах сохранены.", ". Missing files · {missing}. Their places in playlists have been kept."
                     ));
                 }
                 match self.store.playlists() {
@@ -199,7 +198,7 @@ impl Mora {
                 self.save_settings();
                 summary
             }
-            Err(error) => format!("Не удалось завершить перенос. {error}"),
+            Err(error) => crate::i18n::format_tr!("Не удалось завершить перенос. {error}", "Could not complete the transfer. {error}"),
         }
     }
 
@@ -208,28 +207,28 @@ impl Mora {
         let busy = self.shell.prefs.transfer.task.is_some();
         let mut export = None;
         let mut confirm = false;
-        group(ui, "Резервная копия и перенос", |ui| {
+        group(ui, crate::i18n::tr("Резервная копия и перенос", "Backup and transfer"), |ui| {
             let state = &mut self.shell.prefs.transfer;
             Frame::NONE.inner_margin(16).show(ui,|ui|{
                 ui.set_width(ui.available_width());
-                note(ui,"Сохраните плейлисты, настройки, оформление, горячие клавиши и EQ-профили. Аудиофайлы и токены аккаунтов в копию не входят.",c.text);
+                note(ui,crate::i18n::tr("Сохраните плейлисты, настройки, оформление, горячие клавиши и EQ-профили. Аудиофайлы и токены аккаунтов в копию не входят.", "Save your playlists, settings, appearance, shortcuts and EQ profiles. Backups exclude audio files and account tokens."),c.text);
                 ui.add_space(16.);
                 if let Some(review)=&state.review {
-                    let profile=if review.profile.is_some(){" Будут применены оформление, клавиши, настройки звука и AutoMix."}else{""};
-                    let summary=format!("{} · плейлистов {}. Будут созданы отдельные копии. Ранее восстановленные версии останутся без изменений.{profile}",review.name,review.archive.count());
+                    let profile=if review.profile.is_some(){crate::i18n::tr(" Будут применены оформление, клавиши, настройки звука и AutoMix.", " This will apply appearance, shortcut, sound and AutoMix settings.")}else{""};
+                    let summary=crate::i18n::format_tr!("{} · плейлистов {}. Будут созданы отдельные копии. Ранее восстановленные версии останутся без изменений.{profile}", "{} · Playlists: {}. MORA will create separate copies and leave previously restored versions unchanged.{profile}",review.name,review.archive.count());
                     note(ui,&summary,c.primary);
                     ui.add_space(10.);
                     ui.horizontal_wrapped(|ui|{
                         ui.spacing_mut().item_spacing=Vec2::splat(10.);
-                        confirm=button(ui,"Восстановить",true,true);
-                        if button(ui,"Отмена",false,true){state.review=None;}
+                        confirm=button(ui,crate::i18n::tr("Восстановить", "Restore"),true,true);
+                        if button(ui,crate::i18n::tr("Отмена", "Cancel"),false,true){state.review=None;}
                     });
                 } else {
                     ui.horizontal_wrapped(|ui|{
                         ui.spacing_mut().item_spacing=Vec2::splat(10.);
-                        if button(ui,"Экспорт всего профиля",true,!busy) {export=Some(true);}
-                        if button(ui,"Только плейлисты",false,!busy) {export=Some(false);}
-                        if button(ui,"Восстановить из файла",false,!busy) {
+                        if button(ui,crate::i18n::tr("Экспорт всего профиля", "Export full profile"),true,!busy) {export=Some(true);}
+                        if button(ui,crate::i18n::tr("Только плейлисты", "Playlists only"),false,!busy) {export=Some(false);}
+                        if button(ui,crate::i18n::tr("Восстановить из файла", "Restore from file"),false,!busy) {
                             state.run(ui.ctx(),async {
                                 let Some(file)=rfd::AsyncFileDialog::new().add_filter("JSON",&["json"]).pick_file().await else{return Ok(Outcome::Cancelled);};
                                 let review=tokio::task::spawn_blocking(move||Review::read(file.path())).await??;
@@ -240,7 +239,7 @@ impl Mora {
                 }
                 if busy || !state.message.is_empty() {
                     ui.add_space(12.);
-                    note(ui,if busy{"Подготовка…"}else{&state.message},c.text);
+                    note(ui,if busy{crate::i18n::tr("Подготовка…", "Preparing…")}else{&state.message},c.text);
                 }
             });
         });

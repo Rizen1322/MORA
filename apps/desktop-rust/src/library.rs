@@ -439,7 +439,7 @@ pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option
         Source::File(path.clone()),
         path.file_stem()?.to_string_lossy().into(),
     );
-    t.artist = "Локальный файл".into();
+    t.artist = crate::i18n::tr("Локальный файл", "Local file").into();
     let Ok(info) = path.metadata() else {
         if let Some(old) = cached {
             t = old;

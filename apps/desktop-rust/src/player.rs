@@ -26,6 +26,7 @@ pub struct Playback {
     pub radio: Option<crate::radio::Session>,
     pub auto_radio_checked: bool,
     end_deferred: bool,
+    remote_failures: usize,
     pub repeat: crate::spotify::Repeat,
     pub shuffled: bool,
     undo: Option<Vec<Track>>,
@@ -57,6 +58,7 @@ impl Playback {
             radio: None,
             auto_radio_checked: false,
             end_deferred: false,
+            remote_failures: 0,
             repeat: Default::default(),
             shuffled: false,
             undo: None,
@@ -241,11 +243,12 @@ impl Playback {
         self.play_at_cursor();
     }
     pub(crate) fn play_at_cursor(&mut self) {
+        self.remote_failures = 0;
         self.dormant = false;
         self.paused = false;
         if self.streaming() {
             let result = match &mut self.spotify {
-                None => Err("Войдите в Spotify".to_string()),
+                None => Err(crate::i18n::tr("Войдите в Spotify", "Sign in to Spotify").to_string()),
                 Some(s) => s
                     .load(
                         &self.queue,
@@ -356,13 +359,36 @@ impl Playback {
             sp.control(Control::Volume((self.volume * 100.).round() as u8));
         }
     }
+    fn can_auto_advance(&self) -> bool {
+        self.remote_failures < 3
+    }
+
     pub fn unavailable(&mut self, index: usize, fallback: Vec<Track>) {
+        // A station can keep replenishing the queue with inaccessible tracks.
+        if matches!(self.queue[index].source, Source::Remote(..)) {
+            self.remote_failures += 1;
+        }
         self.undo = None;
         let current = index == self.index;
         if current {
             self.halt("unavailable");
+            if !self.can_auto_advance() {
+                self.dormant = true;
+                self.radio = None;
+                self.error.push_str(crate::i18n::tr(
+                    " · Несколько треков подряд недоступны. Нажмите «Воспроизвести», чтобы повторить.",
+                    " · Several tracks in a row are unavailable. Press Play to retry.",
+                ));
+                return;
+            }
         } else if let Some(session) = &mut self.local {
             session.discard_preload();
+        }
+        if !fallback.is_empty() {
+            self.error.push_str(crate::i18n::tr(
+                " · продолжаем локально",
+                " · continuing locally",
+            ));
         }
         if index < self.index {
             // Repeat-all wrapped around. Removing the failed preload moves the
@@ -382,7 +408,9 @@ impl Playback {
         if current {
             if index < self.queue.len() {
                 let message = std::mem::take(&mut self.error);
+                let failures = self.remote_failures;
                 self.select(index);
+                self.remote_failures = failures;
                 if self.error.is_empty() {
                     self.error = message;
                 }
@@ -413,6 +441,7 @@ impl Playback {
             ended = true;
         }
         if !self.streaming() && !ended {
+            let allow_preload = self.can_auto_advance();
             let session = self.local.get_or_insert_with(|| {
                 let mut session = audio::Session::new(
                     self.index,
@@ -430,15 +459,21 @@ impl Playback {
                 session.audition = self.audition.clone();
                 session
             });
-            let events =
-                match session.tick(&mut self.queue, store, self.paused, self.pos, self.repeat) {
-                    Ok(events) => events,
-                    Err(e) => {
-                        self.error = format!("Не удалось воспроизвести трек · {e}");
-                        self.stop();
-                        return None;
-                    }
-                };
+            let events = match session.tick(
+                &mut self.queue,
+                store,
+                self.paused,
+                self.pos,
+                self.repeat,
+                allow_preload,
+            ) {
+                Ok(events) => events,
+                Err(e) => {
+                    self.error = crate::i18n::format_tr!("Не удалось воспроизвести трек · {e}", "Could not play track · {e}");
+                    self.stop();
+                    return None;
+                }
+            };
             for event in events {
                 match event {
                     Event::Position(pos) => {
@@ -448,6 +483,7 @@ impl Playback {
                         }
                     }
                     Event::Swapped { index, skipped } => {
+                        self.remote_failures = 0;
                         self.auto_radio_checked = false;
                         self.undo = None;
                         self.record(if skipped { "skip" } else { "transition" });
@@ -512,4 +548,28 @@ fn start_at_sets_initial_position_for_one_selection_only() {
     assert_eq!(player.pos, 0.);
     player.start(vec![song], 0);
     assert_eq!(player.pos, 0.);
+}
+
+#[test]
+fn unavailable_preloads_leave_the_playing_track_alone_until_next() {
+    let mut player = Playback::new(&Value::Null);
+    let song = Track::new("1".into(), Source::File("test".into()), "test".into());
+    let remote = crate::catalog::Catalog::SoundCloud
+        .track("12345", "Unavailable")
+        .unwrap();
+    player.start(
+        vec![song.clone(), remote.clone(), remote.clone(), remote, song],
+        0,
+    );
+    player.pos = 10.;
+    for _ in 0..3 {
+        assert!(player.can_auto_advance());
+        player.unavailable(1, vec![]);
+    }
+    assert!(!player.can_auto_advance());
+    assert_eq!((player.index, player.pos), (0, 10.));
+    assert!(!player.paused && !player.dormant);
+    player.step(1);
+    assert_eq!(player.index, 1);
+    assert!(player.can_auto_advance());
 }

@@ -64,7 +64,7 @@ fn score(a: &Measured, b: &Measured) -> f64 {
 fn ordered(items: &[Measured], mode: Character) -> Result<Vec<usize>> {
     ensure!(
         items.len() <= 10_000,
-        "Для одного микса поддерживается до 10 000 позиций"
+        "{}", crate::i18n::tr("Для одного микса поддерживается до 10 000 позиций", "A mix supports up to 10,000 entries")
     );
     if items.len() < 3 {
         return Ok((0..items.len()).collect());
@@ -153,7 +153,7 @@ impl Mix {
         let Some(rx) = &mut self.pending else { return };
         match rx.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return,
-            Err(_) => self.error = "Подбор порядка прерван".into(),
+            Err(_) => self.error = crate::i18n::tr("Подбор порядка прерван", "Ordering interrupted").into(),
             Ok(Err(e)) => self.error = e.to_string(),
             Ok(Ok(order)) => self.order = order,
         }
@@ -184,7 +184,7 @@ impl Mora {
                     .and_then(|t| t.entry.as_ref())
                     .filter(|e| e.playlist == list.id)
                     .map(|e| e.id)
-                    .context("Состав плейлиста изменился")
+                    .context(crate::i18n::tr("Состав плейлиста изменился", "Playlist contents changed"))
             })
             .collect::<Result<Vec<_>>>()?;
         self.store.reorder_playlist(list, &ids)?;
@@ -228,22 +228,19 @@ impl Mora {
             display(
                 ui,
                 heading.left_center(),
-                "Собрать микс",
+                crate::i18n::tr("Собрать микс", "Create mix"),
                 21.,
                 c.primary,
                 width,
             );
             ui.add_space(8.);
-            let intro = concat!(
-                "Подберём порядок по измеренным BPM, тональности и энергии. ",
-                "Можно изменить порядок в плейлисте или сохранить копию."
-            );
+            let intro = crate::i18n::tr("Подберём порядок по измеренным BPM, тональности и энергии. Можно изменить порядок в плейлисте или сохранить копию.", "We’ll arrange tracks by measured BPM, key and energy. Reorder the playlist or save a copy.");
             ui.label(RichText::new(intro).size(13.).color(c.text));
             let modes = row(ui, width, 38.);
             for (mode, x, w, name) in [
-                (Character::Smooth, 0., 108., "Плавно"),
-                (Character::Build, 118., 183., "Нарастание энергии"),
-                (Character::Arc, 311., 131., "Дуга сета"),
+                (Character::Smooth, 0., 108., crate::i18n::tr("Плавно", "Smooth")),
+                (Character::Build, 118., 183., crate::i18n::tr("Нарастание энергии", "Rising energy")),
+                (Character::Arc, 311., 131., crate::i18n::tr("Дуга сета", "Set arc")),
             ] {
                 let r = rect(modes.min + vec2(x, 2.), w, 34.);
                 if solid_button(ui, r, name, "", name, mix.mode == mode, true) && mix.mode != mode {
@@ -251,8 +248,7 @@ impl Mora {
                     mix.plan(ctx, &self.results);
                 }
             }
-            ui.weak(format!(
-                "С анализом {analysed} из {n}. Первый трек остаётся на месте."
+            ui.weak(crate::i18n::format_tr!("С анализом {analysed} из {n}. Первый трек остаётся на месте.", "Analyzed {analysed} of {n}. The first track stays in place."
             ));
             if !mix.error.is_empty() {
                 ui.colored_label(rgb(0xfa887a), &mix.error);
@@ -260,7 +256,7 @@ impl Mora {
             if mix.pending.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Собираем порядок…");
+                    ui.label(crate::i18n::tr("Собираем порядок…", "Ordering tracks…"));
                 });
             } else {
                 ScrollArea::vertical()
@@ -289,7 +285,7 @@ impl Mora {
                                     }
                                     Some(value)
                                 })
-                                .unwrap_or_else(|| "Без анализа".into());
+                                .unwrap_or_else(|| crate::i18n::tr("Без анализа", "Not analyzed").into());
                             ui.painter().text(
                                 r.right_center() - vec2(8., 0.),
                                 Align2::RIGHT_CENTER,
@@ -299,15 +295,15 @@ impl Mora {
                             );
                         }
                         if n > 30 {
-                            ui.weak(format!("Ещё {} треков в миксе", n - 30));
+                            ui.weak(crate::i18n::format_tr!("Ещё {} треков в миксе", "{} more tracks in mix", n - 30));
                         }
                     });
             }
             let actions = row(ui, width, 42.);
             for (i, x, w, text) in [
-                (0, 0., 144., "Уложить в DJ-сет"),
-                (1, 151., 146., "Сохранить копию"),
-                (2, 304., 138., "Слушать микс"),
+                (0, 0., 144., crate::i18n::tr("Уложить в DJ-сет", "Arrange DJ set")),
+                (1, 151., 146., crate::i18n::tr("Сохранить копию", "Save copy")),
+                (2, 304., 138., crate::i18n::tr("Слушать микс", "Play mix")),
             ] {
                 if i == 0 && !list.native {
                     continue;
@@ -335,7 +331,7 @@ impl Mora {
                 let tracks: Vec<_> = mix.order.iter().map(|&i| self.results[i].clone()).collect();
                 if command == 1 {
                     self.store
-                        .append_playlist(None, &format!("{} · Микс", list.name), &tracks)
+                        .append_playlist(None, &crate::i18n::format_tr!("{} · Микс", "{} · Mix", list.name), &tracks)
                         .map(|id| self.open_list(&id))
                 } else {
                     self.player.start(tracks, 0);

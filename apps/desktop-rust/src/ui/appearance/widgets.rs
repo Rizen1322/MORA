@@ -35,10 +35,10 @@ impl Plugin {
             .as_str()
             .is_some_and(|s| !s.trim().is_empty())
         {
-            return Err("В этой версии поддерживаются виджеты без JavaScript");
+            return Err(crate::i18n::tr("В этой версии поддерживаются виджеты без JavaScript", "This version supports widgets without JavaScript"));
         }
         let mut p: Plugin =
-            serde_json::from_value(value).map_err(|_| "Проверьте id, name и widget в JSON")?;
+            serde_json::from_value(value).map_err(|_| crate::i18n::tr("Проверьте id, name и widget в JSON", "Check id, name and widget in the JSON"))?;
         if !(2..=41).contains(&p.id.len())
             || !p
                 .id
@@ -46,13 +46,13 @@ impl Plugin {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
             || p.name.trim().is_empty()
         {
-            return Err("Некорректное имя или идентификатор виджета");
+            return Err(crate::i18n::tr("Некорректное имя или идентификатор виджета", "Invalid widget name or ID"));
         }
         if !matches!(p.widget.slot.as_str(), "home" | "player" | "player-bar")
             || p.widget.template.trim().is_empty()
             || p.widget.template.len() > 4096
         {
-            return Err("Проверьте slot и template виджета");
+            return Err(crate::i18n::tr("Проверьте slot и template виджета", "Check widget slot and template"));
         }
         if p.version.is_empty() {
             p.version = "1.0.0".into();
@@ -226,13 +226,16 @@ impl Editor {
                 .button(crate::i18n::tr("Пример", "Example"))
                 .clicked()
             {
-                self.plugin=r#"{"id":"track-info","name":"Сейчас играет","widget":{"slot":"home","title":"Сейчас играет","template":"{{artist}} · {{title}} · {{time}} / {{duration}}"}}"#.into();
+                self.plugin = crate::i18n::tr(
+                    r#"{"id":"track-info","name":"Сейчас играет","widget":{"slot":"home","title":"Сейчас играет","template":"{{artist}} · {{title}} · {{time}} / {{duration}}"}}"#,
+                    r#"{"id":"track-info","name":"Now playing","widget":{"slot":"home","title":"Now playing","template":"{{artist}} · {{title}} · {{time}} / {{duration}}"}}"#,
+                ).into();
             }
             if ui
                 .button(crate::i18n::tr("Промпт для ИИ-виджета", "AI widget prompt"))
                 .clicked()
             {
-                ui.ctx().copy_text(AI_WIDGET_PROMPT.to_string());
+                ui.ctx().copy_text(crate::i18n::tr(AI_WIDGET_PROMPT, AI_WIDGET_PROMPT_EN).to_string());
                 self.plugin_status = crate::i18n::tr(
                     "Промпт для ИИ-виджета скопирован",
                     "AI widget prompt copied",
@@ -269,6 +272,20 @@ impl Editor {
         }
     }
 }
+
+const AI_WIDGET_PROMPT_EN: &str = r#"Create a JSON widget for the native MORA player. Return ONLY valid JSON without Markdown or explanations:
+{
+  "id": "my-widget",
+  "name": "Widget name",
+  "version": "1.0.0",
+  "widget": {
+    "slot": "home" | "player" | "dock",
+    "title": "Title",
+    "template": "Text with variables: {{title}}, {{artist}}, {{album}}, {{time}}, {{duration}}, {{state}}, {{queue_len}}, {{bpm}}"
+  }
+}
+USER REQUEST:
+"#;
 
 const AI_WIDGET_PROMPT: &str = r#"Создай JSON-виджет для нативного плеера MORA. Верни ТОЛЬКО валидный JSON без Markdown и пояснений:
 {

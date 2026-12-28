@@ -472,11 +472,11 @@ impl Editor {
                     true,
                     true,
                 ) {
-                    let mut prompt = String::from(AI_STYLE_PROMPT);
+                    let mut prompt = String::from(crate::i18n::tr(AI_STYLE_PROMPT, AI_STYLE_PROMPT_EN));
                     if self.include_profile_in_prompt
                         && let Ok(json) = serde_json::to_string_pretty(cfg)
                     {
-                        prompt.push_str("\n\nТЕКУЩИЙ ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ:\n");
+                        prompt.push_str(crate::i18n::tr("\n\nТЕКУЩИЙ ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ:\n", "\n\nCURRENT USER PROFILE:\n"));
                         prompt.push_str(&json);
                     }
                     ui.ctx().copy_text(prompt);
@@ -626,6 +626,38 @@ impl Editor {
     }
 }
 
+const AI_STYLE_PROMPT_EN: &str = r##"Design a theme for the native MORA desktop music player (Rust / egui, appearance editor V2).
+Follow the user's style request below. Return ONLY CSS or a MORA V2 JSON profile, with no explanation.
+
+CSS for colors, themes and corner radii
+- Selectors: :root, html, body, .app, .home-page, .full-player, .player, .sidebar, .dock, .wave-page, :root[data-theme="dark"], :root[data-theme="amoled"], :root[data-theme="light"], :root[data-theme="dynamic"].
+- Colors (#rgb/#rrggbb/#rrggbbaa, rgb(), rgba(), hsl(), hsla(), var(--...)):
+  --accent (primary accent), --accent-soft (soft text/accent), --on-accent (accent button text), --glow (glow/errors),
+  --bg (background, alias background-color), --line (borders, alias border-color),
+  --text (primary, alias color), --text-2 (secondary), --text-3 (muted, alias --muted),
+  --surface-1 (cards, alias --card), --surface-2 (panels, alias --panel), --surface-3 (controls), --surface-4 (hover).
+- Radii (px or rem, 0..36px): --mora-radius (cards/panels), --radius-art (covers).
+- The renderer ignores other selectors, gradients, shadows, fonts, @keyframes, url(), display, position and padding. Omit these.
+
+MORA V2 JSON profile for layouts, player backgrounds, fonts and blocks
+Required field "version": 2. Optional camelCase fields:
+- "preset": "studio" | "yandex-clean" | "vinyl-club" | "minimal" | "neon-studio" | "warm-analog"
+- "scrubberStyle": "bar" | "waveform" | "minimal"
+- "layout": {
+    "coverPosition": "left" | "right" | "center" | "ambient",
+    "coverRadius": 0..36,
+    "showCover": bool, "showVinyl": bool, "showAutomixPill": bool, "showBackdrop": bool,
+    "backdropStyle": "shader" | "cover" | "amoled" | "spectrum" | "aurora" | "gradient-ascii" | "neon-glyphs" | "pattern-waves" | "micro-slats",
+    "backdropReaction": 0..100, "showVolume": bool, "showControlPanel": bool,
+    "fontFamily": "inherit" | "system" | "grotesk" | "mono" | "serif",
+    "accent": "#rrggbb"
+  }
+- "app": { "fontFamily": "inherit"|"system"|"grotesk"|"mono"|"serif", "radius": 0..36, "glassBlur": 0..32, "ambientIntensity": 0..100 }
+- "customVars": { "--accent": "#...", ... }, "customCss": "...", "cssEnabled": true
+
+USER REQUEST:
+"##;
+
 const AI_STYLE_PROMPT: &str = r##"Ты дизайнер темы для нативного десктопного музыкального плеера MORA (Rust / egui, редактор оформления V2).
 Ниже пользователь опишет желаемый стиль. Верни ТОЛЬКО один готовый результат — либо чистый CSS, либо JSON-профиль MORA V2, без пояснений.
 
@@ -661,21 +693,21 @@ const AI_STYLE_PROMPT: &str = r##"Ты дизайнер темы для нати
 fn inspect_style(s: &str) -> Result<(usize, &'static str), &'static str> {
     let s = css::strip_code_fence(s);
     if s.len() > 256 * 1024 {
-        return Err("Профиль больше 256 КБ");
+        return Err(crate::i18n::tr("Профиль больше 256 КБ", "Profile exceeds 256 KB"));
     }
     if !s.starts_with('{') {
         let rules = css::Rules::parse(s);
         if rules.is_empty() {
-            return Err("Нет поддерживаемых цветов или радиусов CSS.");
+            return Err(crate::i18n::tr("Нет поддерживаемых цветов или радиусов CSS.", "No supported CSS colors or radii."));
         }
         return Ok((rules.skipped, "CSS"));
     }
-    let raw: serde_json::Value = serde_json::from_str(s).map_err(|_| "Проверьте синтаксис JSON")?;
+    let raw: serde_json::Value = serde_json::from_str(s).map_err(|_| crate::i18n::tr("Проверьте синтаксис JSON", "Check JSON syntax"))?;
     if raw["version"] != 2 {
-        return Err("Нужен профиль MORA версии 2");
+        return Err(crate::i18n::tr("Нужен профиль MORA версии 2", "A MORA v2 profile is required"));
     }
     let mut profile: Config =
-        serde_json::from_value(raw).map_err(|_| "Неизвестный параметр в профиле")?;
+        serde_json::from_value(raw).map_err(|_| crate::i18n::tr("Неизвестный параметр в профиле", "Unknown profile parameter"))?;
     profile.normalize();
     Ok((css::Rules::parse(&profile.custom_css).skipped, "JSON V2"))
 }
@@ -683,23 +715,23 @@ fn inspect_style(s: &str) -> Result<(usize, &'static str), &'static str> {
 fn import_style(s: &str, cfg: &mut Config) -> Result<usize, &'static str> {
     let s = css::strip_code_fence(s);
     if s.len() > 256 * 1024 {
-        return Err("Профиль больше 256 КБ");
+        return Err(crate::i18n::tr("Профиль больше 256 КБ", "Profile exceeds 256 KB"));
     }
     if !s.starts_with('{') {
         let rules = css::Rules::parse(s);
         if rules.is_empty() {
-            return Err("Нет поддерживаемых цветов или радиусов CSS. Текущий стиль сохранён.");
+            return Err(crate::i18n::tr("Нет поддерживаемых цветов или радиусов CSS. Текущий стиль сохранён.", "No supported CSS colors or radii. Current style kept."));
         }
         cfg.custom_css = s.into();
         cfg.css_enabled = true;
         return Ok(rules.skipped);
     }
-    let raw: serde_json::Value = serde_json::from_str(s).map_err(|_| "Проверьте синтаксис JSON")?;
+    let raw: serde_json::Value = serde_json::from_str(s).map_err(|_| crate::i18n::tr("Проверьте синтаксис JSON", "Check JSON syntax"))?;
     if raw["version"] != 2 {
-        return Err("Нужен профиль MORA версии 2");
+        return Err(crate::i18n::tr("Нужен профиль MORA версии 2", "A MORA v2 profile is required"));
     }
     let mut profile: Config =
-        serde_json::from_value(raw).map_err(|_| "Неизвестный параметр в профиле")?;
+        serde_json::from_value(raw).map_err(|_| crate::i18n::tr("Неизвестный параметр в профиле", "Unknown profile parameter"))?;
     profile.normalize();
     *cfg = profile;
     Ok(css::Rules::parse(&cfg.custom_css).skipped)

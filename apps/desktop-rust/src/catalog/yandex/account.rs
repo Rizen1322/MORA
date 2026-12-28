@@ -12,10 +12,10 @@ pub struct Profile {
 impl Profile {
     fn parse(status: &Value) -> Result<Self> {
         let account = &status["account"];
-        let uid = id_string(&account["uid"]).context("Нет профиля Яндекс Музыки")?;
+        let uid = id_string(&account["uid"]).context(crate::i18n::tr("Нет профиля Яндекс Музыки", "No Yandex Music profile"))?;
         ensure!(
             uid.len() <= 20 && links::number(&uid) && uid != "0",
-            "Неверный профиль"
+            "{}", crate::i18n::tr("Неверный профиль", "Invalid profile")
         );
         let text = |key: &str| {
             account[key]
@@ -35,7 +35,7 @@ impl Profile {
             .or_else(|| text("firstName"))
             .unwrap_or_else(|| {
                 if login.is_empty() {
-                    "Яндекс ID".into()
+                    crate::i18n::tr("Яндекс ID", "Yandex ID").into()
                 } else {
                     login.clone()
                 }
@@ -138,7 +138,7 @@ impl Authorization {
         } else if self.manual {
             let value = std::mem::take(&mut self.input);
             let Some(token) = manual_token(&value) else {
-                self.error = "Проверьте токен Яндекс Музыки или ссылку после входа.".into();
+                self.error = crate::i18n::tr("Проверьте токен Яндекс Музыки или ссылку после входа.", "Check your Yandex Music token or the link after sign-in.").into();
                 return;
             };
             Some(token)
@@ -190,9 +190,9 @@ impl Authorization {
                     Ok(Event::Done(Ok(auth))) => self.candidate = Some(auth),
                     _ => {
                         self.error = if self.verifying {
-                            "Не удалось проверить профиль Яндекс Музыки. Проверьте доступ и повторите вход."
+                            crate::i18n::tr("Не удалось проверить профиль Яндекс Музыки. Проверьте доступ и повторите вход.", "Could not verify your Yandex Music profile. Check access and sign in again.")
                         } else {
-                            "Вход не подтверждён или срок кода истёк. Получите новый код."
+                            crate::i18n::tr("Вход не подтверждён или срок кода истёк. Получите новый код.", "Sign-in was not confirmed or the code expired. Get a new code.")
                         }.into()
                     }
                 }
@@ -224,7 +224,7 @@ async fn authorize(token: Option<String>, tx: &mpsc::Sender<Event>) -> Result<Ve
                     }
                 })
                 .await
-                .map_err(|_| anyhow::anyhow!("Вход не подтверждён"))?;
+                .map_err(|_| anyhow::anyhow!("{}", crate::i18n::tr("Вход не подтверждён", "Sign-in not confirmed")))?;
             let _ = tx.send(Event::Checking);
             Renewal::from_grant(grant, None)?
         }

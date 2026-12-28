@@ -101,7 +101,7 @@ impl Tuning {
             }
             Ok(Err(e)) => self.error = Some(e.to_string()),
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.error = Some("Не удалось получить настройки Яндекса".into())
+                self.error = Some(crate::i18n::tr("Не удалось получить настройки Яндекса", "Could not get Yandex settings").into())
             }
             Err(mpsc::TryRecvError::Empty) => return,
         }

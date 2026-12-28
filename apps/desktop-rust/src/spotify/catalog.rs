@@ -80,7 +80,7 @@ pub fn reference(id: &str) -> Option<Track> {
     let mut t = Track::new(
         uri.clone(),
         Source::Spotify(uri),
-        format!("Трек Spotify · {id}"),
+        crate::i18n::format_tr!("Трек Spotify · {id}", "Spotify track · {id}"),
     );
     t.artist = "Spotify".into();
     Some(t)
@@ -307,10 +307,10 @@ fn collection(value: &Value) -> Option<Collection> {
     let (kind, _) = link(uri)?;
     let description = match kind {
         Kind::Album => artists(value),
-        Kind::Artist => "Артист".into(),
+        Kind::Artist => crate::i18n::tr("Артист", "Artist").into(),
         Kind::Playlist => value["owner"]["display_name"]
             .as_str()
-            .unwrap_or("Плейлист")
+            .unwrap_or(crate::i18n::tr("Плейлист", "Playlist"))
             .into(),
         Kind::Show => text(value, "publisher").into(),
         _ => return None,
@@ -328,7 +328,7 @@ fn page(data: &Value, kind: Kind, parent: Option<Collection>) -> Result<Page> {
     let items = data
         .as_array()
         .or_else(|| data["items"].as_array())
-        .context("В ответе Spotify нет списка")?;
+        .context(crate::i18n::tr("В ответе Spotify нет списка", "Missing list in Spotify response"))?;
     for item in items {
         let value = item
             .get("item")
@@ -495,14 +495,14 @@ impl Api {
     ) -> Result<Vec<Track>> {
         ensure!(
             ids.len() <= 50 && ids.iter().all(|id| reference(id).is_some()),
-            "Неверные ссылки Spotify"
+            "{}", crate::i18n::tr("Неверные ссылки Spotify", "Invalid Spotify links")
         );
         if *bulk {
             match self.get("tracks", &[("ids", &ids.join(","))]).await {
                 Ok(data) => {
                     let items = data["tracks"]
                         .as_array()
-                        .context("В ответе Spotify нет списка")?;
+                        .context(crate::i18n::tr("В ответе Spotify нет списка", "Missing list in Spotify response"))?;
                     return Ok(items.iter().filter_map(|v| track(v, None)).collect());
                 }
                 Err(e) if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) => {
@@ -529,7 +529,7 @@ impl Api {
         loop {
             ensure!(
                 visited.len() < 10 && visited.insert(cursor.path.clone()),
-                "Некорректная страница Spotify"
+                "{}", crate::i18n::tr("Некорректная страница Spotify", "Invalid Spotify page")
             );
             let mut page = self.browse(&View::Saved, Some(cursor)).await?;
             if page
@@ -674,11 +674,11 @@ impl Api {
     ) -> Result<Page> {
         let uri = view
             .artist_uri()
-            .context("Неверная ссылка исполнителя Spotify")?;
+            .context(crate::i18n::tr("Неверная ссылка исполнителя Spotify", "Invalid Spotify artist link"))?;
         let mut releases = match self.browse(view, None).await {
             Ok(items) => items,
             Err(e) if hint.is_some() && e.downcast_ref::<Access>().is_none() => Page {
-                partial: Some(format!("Дискография · {e}")),
+                partial: Some(crate::i18n::format_tr!("Дискография · {e}", "Discography · {e}")),
                 ..Default::default()
             },
             Err(e) => return Err(e),
@@ -689,11 +689,11 @@ impl Api {
         // An artist link can have no releases or only compilations with
         // incomplete credits. Only then do we need a separate artist lookup.
         if releases.artist.is_none() {
-            let (_, id) = link(uri).context("Неверная ссылка исполнителя Spotify")?;
+            let (_, id) = link(uri).context(crate::i18n::tr("Неверная ссылка исполнителя Spotify", "Invalid Spotify artist link"))?;
             match self.get(&format!("artists/{id}"), &[]).await {
                 Ok(data) => releases.artist = collection(&data).filter(|a| a.uri == uri),
                 Err(e) if releases.collections.is_empty() => return Err(e),
-                Err(e) => releases.partial = Some(format!("Исполнитель · {e}")),
+                Err(e) => releases.partial = Some(crate::i18n::format_tr!("Исполнитель · {e}", "Artist · {e}")),
             }
         }
         if let Some(artist) = releases
@@ -710,7 +710,7 @@ impl Api {
                     releases.tracks = found.tracks;
                 }
                 Err(e) if releases.collections.is_empty() => return Err(e),
-                Err(e) => releases.partial = Some(format!("Треки · {e}")),
+                Err(e) => releases.partial = Some(crate::i18n::format_tr!("Треки · {e}", "Tracks · {e}")),
             }
         }
         Ok(releases)
@@ -773,7 +773,7 @@ impl Api {
                     summary.tracks.extend(items.tracks);
                     summary.collections.extend(items.collections);
                 }
-                ensure!(found, "В ответе Spotify нет разделов поиска");
+                ensure!(found, "{}", crate::i18n::tr("В ответе Spotify нет разделов поиска", "Missing search sections in Spotify response"));
                 return Ok(summary);
             }
             View::Search(kind, q) => {
@@ -786,7 +786,7 @@ impl Api {
                 return page(&data[format!("{}s", kind.path())], *kind, None);
             }
             View::Open(uri) => {
-                let (kind, id) = link(uri).context("Неверная ссылка Spotify")?;
+                let (kind, id) = link(uri).context(crate::i18n::tr("Неверная ссылка Spotify", "Invalid Spotify link"))?;
                 let path = format!("{}s/{id}", kind.path());
                 match kind {
                     Kind::Playlist => {
@@ -821,7 +821,7 @@ impl Api {
                 }
                 let data = self.get(&path, &[]).await?;
                 if kind.playable() {
-                    let t = track(&data, None).context("Этот трек недоступен в Spotify")?;
+                    let t = track(&data, None).context(crate::i18n::tr("Этот трек недоступен в Spotify", "Track unavailable on Spotify"))?;
                     return Ok(Page {
                         tracks: vec![t],
                         ..Default::default()
@@ -842,7 +842,7 @@ impl Api {
     }
 
     pub async fn set_saved(&self, uri: &str, save: bool) -> Result<()> {
-        let (kind, id) = link(uri).context("Неверный объект Spotify")?;
+        let (kind, id) = link(uri).context(crate::i18n::tr("Неверный объект Spotify", "Invalid Spotify item"))?;
         let uri = format!("spotify:{}:{id}", kind.path());
         let method = if save { Method::PUT } else { Method::DELETE };
         let mut url = self.url("me/library")?;
@@ -870,7 +870,7 @@ impl Api {
         let name = name.trim();
         ensure!(
             (1..=100).contains(&name.chars().count()),
-            "Введите название плейлиста"
+            "{}", crate::i18n::tr("Введите название плейлиста", "Enter a playlist name")
         );
         let info = self
             .request(
@@ -881,21 +881,21 @@ impl Api {
             .await?;
         let uri = info["uri"]
             .as_str()
-            .context("Spotify не вернул созданный плейлист")?;
+            .context(crate::i18n::tr("Spotify не вернул созданный плейлист", "Spotify did not return the new playlist"))?;
         ensure!(
             matches!(link(uri), Some((Kind::Playlist, _))),
-            "Неверная ссылка на плейлист"
+            "{}", crate::i18n::tr("Неверная ссылка на плейлист", "Invalid playlist link")
         );
         Ok(uri.into())
     }
 
     pub async fn add_to_playlist(&self, list: &str, track: &str) -> Result<()> {
         let Some((Kind::Playlist, id)) = link(list) else {
-            bail!("Неверная ссылка на плейлист")
+            bail!("{}", crate::i18n::tr("Неверная ссылка на плейлист", "Invalid playlist link"))
         };
         let (kind, track_id) = link(track)
             .filter(|(k, _)| k.playable())
-            .context("Нужен трек или выпуск Spotify")?;
+            .context(crate::i18n::tr("Нужен трек или выпуск Spotify", "Choose a Spotify track or episode"))?;
         let body = json!({"uris":[format!("spotify:{}:{track_id}",kind.path())]});
         let url = self.url(&format!("playlists/{id}/items"))?;
         match self.request(Method::POST, url, Some(body.clone())).await {
@@ -916,11 +916,11 @@ impl Api {
 
     pub async fn remove_from_playlist(&self, list: &str, item: &str) -> Result<()> {
         let Some((Kind::Playlist, id)) = link(list) else {
-            bail!("Неверная ссылка на плейлист")
+            bail!("{}", crate::i18n::tr("Неверная ссылка на плейлист", "Invalid playlist link"))
         };
         let (kind, key) = link(item)
             .filter(|(k, _)| k.playable())
-            .context("Нужен трек или выпуск Spotify")?;
+            .context(crate::i18n::tr("Нужен трек или выпуск Spotify", "Choose a Spotify track or episode"))?;
         let uri = format!("spotify:{}:{key}", kind.path());
         let metadata = self
             .get(&format!("playlists/{id}"), &[("fields", "snapshot_id")])
@@ -928,7 +928,7 @@ impl Api {
         let snapshot = metadata["snapshot_id"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .context("Spotify не вернул версию плейлиста")?;
+            .context(crate::i18n::tr("Spotify не вернул версию плейлиста", "Spotify returned no playlist version"))?;
         let url = self.url(&format!("playlists/{id}/items"))?;
         let body = json!({"snapshot_id":snapshot,"items":[{"uri":uri}]});
         match self.request(Method::DELETE, url, Some(body)).await {
@@ -985,7 +985,7 @@ impl Api {
             if let Some(e) = last_error {
                 return Err(e);
             }
-            bail!("Spotify не вернул треки для волны");
+            bail!("{}", crate::i18n::tr("Spotify не вернул треки для волны", "Spotify returned no tracks for My Wave"));
         }
         Ok(pool)
     }

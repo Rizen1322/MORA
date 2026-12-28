@@ -68,7 +68,8 @@ fn api_redirect(base: &Url, location: &str) -> Result<Url> {
     let url = base.join(location)?;
     ensure!(
         allowed(&url, &["api.soundcloud.com"]) && url.host_str() == Some("api.soundcloud.com"),
-        "Неизвестный адрес SoundCloud"
+        "{}",
+        crate::i18n::tr("Неизвестный адрес SoundCloud", "Unknown SoundCloud URL")
     );
     Ok(url)
 }
@@ -81,12 +82,21 @@ async fn resolve(c: &Client, token: &str, q: &str) -> Result<Value> {
         let location = res
             .headers()
             .get(reqwest::header::LOCATION)
-            .context("Нет адреса SoundCloud")?
+            .context(crate::i18n::tr(
+                "Нет адреса SoundCloud",
+                "Missing SoundCloud URL",
+            ))?
             .to_str()?;
         let url = api_redirect(res.url(), location)?;
         res = send(c.get(url).header("Authorization", format!("OAuth {token}"))).await?;
     }
-    bail!("Слишком много перенаправлений SoundCloud")
+    bail!(
+        "{}",
+        crate::i18n::tr(
+            "Слишком много перенаправлений SoundCloud",
+            "Too many SoundCloud redirects"
+        )
+    )
 }
 pub async fn search(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
     let Some(token) = &accounts.soundcloud else {
@@ -97,10 +107,10 @@ pub async fn search(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Trac
         .tracks)
 }
 pub async fn related(c: &Client, accounts: &Accounts, id: &str) -> Result<Vec<Track>> {
-    let token = accounts
-        .soundcloud
-        .as_deref()
-        .context("Для рекомендаций нужен вход SoundCloud")?;
+    let token = accounts.soundcloud.as_deref().context(crate::i18n::tr(
+        "Для рекомендаций нужен вход SoundCloud",
+        "Sign in to SoundCloud for recommendations",
+    ))?;
     Ok(parse(
         &fetch(
             api(c, token, &format!("tracks/soundcloud:tracks:{id}/related"))
@@ -112,8 +122,8 @@ pub async fn related(c: &Client, accounts: &Accounts, id: &str) -> Result<Vec<Tr
     .filter(|t| t.duration >= 30.)
     .collect())
 }
-fn stream_url(v: &Value, quality: Quality) -> Option<(Url, bool)> {
-    [
+fn stream_urls(v: &Value, quality: Quality) -> Vec<(Url, bool)> {
+    let mut streams = [
         ("hls_aac_96_url", 96),
         ("hls_mp3_128_url", 128),
         ("progressive_mp3_128_url", 128),
@@ -126,9 +136,14 @@ fn stream_url(v: &Value, quality: Quality) -> Option<(Url, bool)> {
         let url = Url::parse(v[key].as_str()?).ok()?;
         allowed(&url, Catalog::SoundCloud.hosts()).then_some((url, key.starts_with("hls_"), rate))
     })
-    .max_by_key(|(_, hls, rate)| (quality.rank(rate * 1000), !hls))
-    .map(|(url, hls, _)| (url, hls))
+    .collect::<Vec<_>>();
+    streams.sort_by_key(|(_, hls, rate)| std::cmp::Reverse((quality.rank(rate * 1000), !hls)));
+    streams
+        .into_iter()
+        .map(|(url, hls, _)| (url, hls))
+        .collect()
 }
+
 pub async fn audio(
     c: Client,
     accounts: &Accounts,
@@ -136,20 +151,64 @@ pub async fn audio(
     quality: Quality,
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
-    let (url, playlist) = if let Some(token) = &accounts.soundcloud {
-        let streams = fetch(api(
-            &c,
-            token,
-            &format!("tracks/soundcloud:tracks:{id}/streams"),
-        ))
-        .await?;
-        stream_url(&streams, quality).context("SoundCloud не вернул доступный полный поток")?
-    } else {
-        (
-            public::stream(Catalog::SoundCloud, id, quality).await?,
-            false,
+    let kind = Catalog::SoundCloud;
+    let open = |url, playlist| open_stream(&c, accounts, url, playlist, quality, stop.clone());
+    if let Some(token) = &accounts.soundcloud {
+        let streams = tokio::time::timeout(
+            Duration::from_secs(10),
+            fetch(api(
+                &c,
+                token,
+                &format!("tracks/soundcloud:tracks:{id}/streams"),
+            )),
         )
-    };
+        .await
+        .context(crate::i18n::tr(
+            "SoundCloud не ответил вовремя",
+            "SoundCloud timed out",
+        ))??;
+        let mut last_error = None;
+        for (url, playlist) in stream_urls(&streams, quality) {
+            match tokio::time::timeout(Duration::from_secs(8), open(url, playlist)).await {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(error)) => last_error = Some(error),
+                Err(_) => {
+                    last_error = Some(anyhow::anyhow!(crate::i18n::tr(
+                        "SoundCloud не ответил вовремя",
+                        "SoundCloud timed out"
+                    )))
+                }
+            }
+        }
+        return Err(last_error.unwrap_or_else(|| {
+            anyhow::anyhow!(crate::i18n::tr(
+                "SoundCloud не вернул доступный полный поток",
+                "SoundCloud returned no accessible full stream"
+            ))
+        }));
+    }
+
+    if let Some(entry) = public::cached(kind, id, quality)
+        && let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_secs(4), open(entry.0.clone(), false)).await
+    {
+        public::remember(kind, id, quality, entry);
+        return Ok(stream);
+    }
+    let url = public::stream(kind, id, quality).await?;
+    let stream = open(url.clone(), false).await?;
+    public::remember(kind, id, quality, (url, None, std::time::Instant::now()));
+    Ok(stream)
+}
+
+async fn open_stream(
+    c: &Client,
+    accounts: &Accounts,
+    url: Url,
+    playlist: bool,
+    quality: Quality,
+    stop: Arc<AtomicBool>,
+) -> Result<Media> {
     let res = if url.host_str() == Some("api.soundcloud.com")
         && let Some(token) = &accounts.soundcloud
     {
@@ -159,30 +218,34 @@ pub async fn audio(
         )
         .await?;
         if res.status().is_redirection() {
-            let location = res
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .context("Нет адреса потока SoundCloud")?;
-            media(&c, Catalog::SoundCloud, url.join(location.to_str()?)?).await?
+            let location =
+                res.headers()
+                    .get(reqwest::header::LOCATION)
+                    .context(crate::i18n::tr(
+                        "Нет адреса потока SoundCloud",
+                        "Missing SoundCloud stream URL",
+                    ))?;
+            media(c, Catalog::SoundCloud, url.join(location.to_str()?)?).await?
         } else {
             res
         }
     } else {
-        media(&c, Catalog::SoundCloud, url).await?
+        media(c, Catalog::SoundCloud, url).await?
     };
     let content_type = res
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if playlist
+    let stream = if playlist
         || res.url().path().ends_with(".m3u8")
         || content_type.to_ascii_lowercase().contains("mpegurl")
     {
-        hls::open(c, res, quality, stop).await
+        hls::open(c.clone(), res, quality, stop).await?
     } else {
-        Media::new(res, stop)
-    }
+        Media::new(res, stop)?
+    };
+    stream.prime().await
 }
 
 #[cfg(test)]
@@ -201,23 +264,23 @@ mod tests {
             assert!(api_redirect(&api, path).is_err());
         }
         let mut v = json!({"preview_mp3_128_url":"https://a.sndcdn.com/preview","hls_mp3_128_url":"https://a.sndcdn.com/main"});
-        assert!(stream_url(&v, Quality::High).unwrap().1);
+        assert!(stream_urls(&v, Quality::High)[0].1);
         v["http_mp3_128_url"] = json!("https://a.sndcdn.com/full");
-        assert!(!stream_url(&v, Quality::High).unwrap().1);
+        let streams = stream_urls(&v, Quality::High);
+        assert_eq!(streams.len(), 2);
+        assert!(!streams[0].1);
+        assert!(streams[1].1);
         v["http_aac_160_url"] = json!("https://a.sndcdn.com/best");
         v["hls_aac_96_url"] = json!("https://a.sndcdn.com/budget");
-        assert_eq!(stream_url(&v, Quality::High).unwrap().0.path(), "/best");
-        assert_eq!(stream_url(&v, Quality::Lossless).unwrap().0.path(), "/best");
-        assert_eq!(
-            stream_url(&v, Quality::Economy).unwrap().0.path(),
-            "/budget"
-        );
+        assert_eq!(stream_urls(&v, Quality::High)[0].0.path(), "/best");
+        assert_eq!(stream_urls(&v, Quality::Lossless)[0].0.path(), "/best");
+        assert_eq!(stream_urls(&v, Quality::Economy)[0].0.path(), "/budget");
         assert!(
-            stream_url(
+            stream_urls(
                 &json!({"preview_mp3_128_url":"https://a.sndcdn.com/preview"}),
                 Quality::High
             )
-            .is_none()
+            .is_empty()
         );
     }
     #[test]

@@ -70,7 +70,7 @@ impl Mora {
             }
             Err(_) => (
                 spotify::Personal {
-                    error: Some("Загрузка Spotify прервана".into()),
+                    error: Some(crate::i18n::tr("Загрузка Spotify прервана", "Spotify loading interrupted").into()),
                     ..Default::default()
                 },
                 vec![],
@@ -133,14 +133,14 @@ impl Mora {
                 ui.horizontal_wrapped(|ui| {
                     if wait.is_some() {
                         ui.ctx().request_repaint_after(Duration::from_secs(1));
-                    } else if ui.button("Обновить Spotify").clicked() {
+                    } else if ui.button(crate::i18n::tr("Обновить Spotify", "Refresh Spotify")).clicked() {
                         if let Some(sp) = &self.player.spotify {
                             sp.api.retry_sections();
                         }
                         self.shell.home.loaded = false;
                         self.shell.home.service_error = None;
                     }
-                    if ui.button("Настройки Spotify").clicked() {
+                    if ui.button(crate::i18n::tr("Настройки Spotify", "Spotify settings")).clicked() {
                         self.connect_spotify();
                     }
                 });

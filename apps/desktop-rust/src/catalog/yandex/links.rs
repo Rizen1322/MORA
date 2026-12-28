@@ -35,7 +35,7 @@ fn parse(url: &Url) -> Result<Link> {
                 "music.yandex.ua"
             ]
         ),
-        "Нужна ссылка Яндекс Музыки"
+        "{}", crate::i18n::tr("Нужна ссылка Яндекс Музыки", "Enter a Yandex Music link")
     );
     let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
     Ok(match parts.as_slice() {
@@ -59,7 +59,7 @@ fn parse(url: &Url) -> Result<Link> {
         {
             Link::Playlist(format!("users/{owner}/playlists/{kind}"))
         }
-        _ => bail!("Нужна ссылка на трек, альбом, исполнителя или плейлист Яндекс Музыки"),
+        _ => bail!("{}", crate::i18n::tr("Нужна ссылка на трек, альбом, исполнителя или плейлист Яндекс Музыки", "Enter a Yandex Music track, album, artist or playlist link")),
     })
 }
 fn lookup<'a>(items: &'a HashMap<String, &'a Value>, id: &str) -> Option<Track> {
@@ -79,13 +79,13 @@ pub(super) fn ordered(ids: &[String], items: &[Value]) -> Vec<Track> {
     ids.iter().filter_map(|id| lookup(&by_id, id)).collect()
 }
 fn playlist_ids(v: &Value) -> Result<Vec<String>> {
-    let items = v["tracks"].as_array().context("Нет состава плейлиста")?;
+    let items = v["tracks"].as_array().context(crate::i18n::tr("Нет состава плейлиста", "Playlist contents unavailable"))?;
     ensure!(
         items.len() <= 10_000
             && v["trackCount"]
                 .as_u64()
                 .is_none_or(|n| n == items.len() as u64),
-        "Состав плейлиста получен не целиком"
+        "{}", crate::i18n::tr("Состав плейлиста получен не целиком", "Incomplete playlist contents")
     );
     Ok(items
         .iter()
@@ -137,8 +137,8 @@ pub(crate) fn artist_card(query: &str) -> Option<catalogue::Card> {
     Some(catalogue::Card {
         kind: catalogue::Kind::Artist,
         url: format!("https://music.yandex.ru/artist/{id}"),
-        title: "Исполнитель".into(),
-        caption: "Исполнитель".into(),
+        title: crate::i18n::tr("Исполнитель", "Artist").into(),
+        caption: crate::i18n::tr("Исполнитель", "Artist").into(),
         image: None,
     })
 }

@@ -124,7 +124,7 @@ pub async fn acquire(dir: &Path, paths: &[PathBuf]) -> io::Result<Option<Instanc
                 timeout(Duration::from_secs(3), forward(&socket, paths)).await,
                 Ok(Ok(()))
             ) {
-                eprintln!("Не удалось передать запрос уже запущенной MORA");
+                eprintln!("{}", crate::i18n::tr("Не удалось передать запрос уже запущенной MORA", "Could not forward request to the running MORA instance"));
             }
             return Ok(None);
         }

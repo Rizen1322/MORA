@@ -18,7 +18,7 @@ fn profile(ui: &mut Ui, account: &Profile) {
         w - 57.,
     );
     let subtitle = if account.login.is_empty() || account.login == account.name {
-        format!("Яндекс ID · {}", account.uid)
+        crate::i18n::format_tr!("Яндекс ID · {}", "Yandex ID · {}", account.uid)
     } else {
         format!("{} · ID {}", account.login, account.uid)
     };
@@ -69,7 +69,7 @@ impl Mora {
         if std::env::var("MORA_YANDEX_TOKEN").is_ok_and(|value| !value.trim().is_empty()) {
             paragraph(
                 ui,
-                "При запуске MORA использует MORA_YANDEX_TOKEN. Чтобы оставить выбранный аккаунт после перезапуска, уберите эту переменную окружения.",
+                crate::i18n::tr("При запуске MORA использует MORA_YANDEX_TOKEN. Чтобы оставить выбранный аккаунт после перезапуска, уберите эту переменную окружения.", "MORA uses MORA_YANDEX_TOKEN at startup. Remove this environment variable to keep your selected account after a restart."),
                 c.soft,
             );
             ui.add_space(10.);
@@ -195,16 +195,16 @@ impl Mora {
             {
                 paragraph(
                     ui,
-                    "Вы выбрали тот же аккаунт. Чтобы сменить его, получите новый код и выберите другой профиль.",
+                    crate::i18n::tr("Вы выбрали тот же аккаунт. Чтобы сменить его, получите новый код и выберите другой профиль.", "You chose the same account. Get a new code and select a different profile to switch accounts."),
                     c.soft,
                 );
             } else {
                 paragraph(
                     ui,
                     if connected {
-                        "Подключить этот профиль вместо текущего? Настройки синхронизации оценок будут сброшены."
+                        crate::i18n::tr("Подключить этот профиль вместо текущего? Настройки синхронизации оценок будут сброшены.", "Switch to this profile? Rating sync settings will be reset.")
                     } else {
-                        "Проверьте имя и Яндекс ID перед подключением."
+                        crate::i18n::tr("Проверьте имя и Яндекс ID перед подключением.", "Check the name and Yandex ID before connecting.")
                     },
                     c.text,
                 );
@@ -212,7 +212,7 @@ impl Mora {
             ui.add_space(8.);
             toggle(
                 ui,
-                "Запомнить вход на этом устройстве",
+                crate::i18n::tr("Запомнить вход на этом устройстве", "Remember me on this device"),
                 "",
                 &mut account.remember,
                 ready,
@@ -220,12 +220,12 @@ impl Mora {
             let mut confirm = false;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.);
-                confirm = button(ui, icon::CHECK, "Подтвердить", true, ready);
-                if button(ui, icon::USERS, "Другой аккаунт", false, ready) {
+                confirm = button(ui, icon::CHECK, crate::i18n::tr("Подтвердить", "Confirm"), true, ready);
+                if button(ui, icon::USERS, crate::i18n::tr("Другой аккаунт", "Another account"), false, ready) {
                     account.manual = false;
                     account.verify(None);
                 }
-                if button(ui, "", "Отмена", false, true) {
+                if button(ui, "", crate::i18n::tr("Отмена", "Cancel"), false, true) {
                     account.cancel()
                 }
             });
@@ -235,7 +235,7 @@ impl Mora {
         } else if let Some((link, code)) = account.code.clone() {
             paragraph(
                 ui,
-                "Выберите нужный профиль в Яндекс ID и введите код устройства MORA Desktop. До подтверждения в MORA аккаунт не изменится.",
+                crate::i18n::tr("Выберите нужный профиль в Яндекс ID и введите код устройства MORA Desktop. До подтверждения в MORA аккаунт не изменится.", "Select a profile in Yandex ID and enter the MORA Desktop device code. Your account will stay the same until you confirm in MORA."),
                 c.text,
             );
             ui.add_space(12.);
@@ -252,7 +252,7 @@ impl Mora {
             if icon_button(
                 ui,
                 r.right_center() - vec2(24., 0.),
-                "Скопировать код",
+                crate::i18n::tr("Скопировать код", "Copy code"),
                 icon::COPY,
                 19.,
                 false,
@@ -264,23 +264,23 @@ impl Mora {
             ui.add_space(12.);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.);
-                if button(ui, icon::ARROW_SQUARE_OUT, "Выбрать аккаунт", true, true) {
+                if button(ui, icon::ARROW_SQUARE_OUT, crate::i18n::tr("Выбрать аккаунт", "Choose account"), true, true) {
                     ui.ctx().open_url(OpenUrl::new_tab(picker(&link)))
                 }
-                if button(ui, icon::GLOBE, "Ввести код", false, true) {
+                if button(ui, icon::GLOBE, crate::i18n::tr("Ввести код", "Enter code"), false, true) {
                     ui.ctx().open_url(OpenUrl::new_tab(link.clone()))
                 }
-                if button(ui, icon::COPY, "Скопировать ссылку", false, true) {
+                if button(ui, icon::COPY, crate::i18n::tr("Скопировать ссылку", "Copy link"), false, true) {
                     ui.ctx().copy_text(link)
                 }
-                if button(ui, "", "Отмена", false, true) {
+                if button(ui, "", crate::i18n::tr("Отмена", "Cancel"), false, true) {
                     account.cancel()
                 }
             });
             ui.add_space(10.);
             paragraph(
                 ui,
-                "Если браузер автоматически входит в другой профиль, откройте ссылку в приватном окне или на телефоне.",
+                crate::i18n::tr("Если браузер автоматически входит в другой профиль, откройте ссылку в приватном окне или на телефоне.", "If your browser signs in to a different profile automatically, open the link in a private window or on your phone."),
                 c.muted,
             );
         } else if account.busy() {
@@ -288,11 +288,11 @@ impl Mora {
                 ui.spacing_mut().item_spacing = Vec2::splat(10.);
                 ui.spinner();
                 ui.label(if account.verifying {
-                    "Проверяем профиль…"
+                    crate::i18n::tr("Проверяем профиль…", "Checking profile…")
                 } else {
-                    "Получаем код устройства…"
+                    crate::i18n::tr("Получаем код устройства…", "Getting device code…")
                 });
-                if button(ui, "", "Отмена", false, true) {
+                if button(ui, "", crate::i18n::tr("Отмена", "Cancel"), false, true) {
                     account.cancel()
                 }
             });
@@ -303,11 +303,11 @@ impl Mora {
                 r,
                 "ya-method",
                 &mut account.manual,
-                &[(false, "Код устройства"), (true, "Токен")],
+                &[(false, crate::i18n::tr("Код устройства", "Device code")), (true, crate::i18n::tr("Токен", "Token"))],
             );
             ui.add_space(12.);
             if account.manual {
-                paragraph(ui, "Токен Яндекс Музыки или ссылка после входа", c.text);
+                paragraph(ui, crate::i18n::tr("Токен Яндекс Музыки или ссылка после входа", "Yandex Music token or link after sign-in"), c.text);
                 ui.add_space(7.);
                 ui.add(
                     TextEdit::singleline(&mut account.input)
@@ -319,7 +319,7 @@ impl Mora {
             } else {
                 paragraph(
                     ui,
-                    "Получите одноразовый код и выберите профиль в браузере. Перед подключением MORA покажет имя и Яндекс ID.",
+                    crate::i18n::tr("Получите одноразовый код и выберите профиль в браузере. Перед подключением MORA покажет имя и Яндекс ID.", "Get a one-time code and choose a profile in your browser. MORA will show the name and Yandex ID before connecting."),
                     c.text,
                 );
             }
@@ -330,16 +330,16 @@ impl Mora {
                     ui,
                     icon::ARROW_RIGHT,
                     if account.manual {
-                        "Проверить профиль"
+                        crate::i18n::tr("Проверить профиль", "Check profile")
                     } else {
-                        "Получить код"
+                        crate::i18n::tr("Получить код", "Get code")
                     },
                     true,
                     ready && (!account.manual || !account.input.trim().is_empty()),
                 ) {
                     account.verify(None)
                 }
-                if button(ui, "", "Отмена", false, true) {
+                if button(ui, "", crate::i18n::tr("Отмена", "Cancel"), false, true) {
                     account.cancel()
                 }
             });

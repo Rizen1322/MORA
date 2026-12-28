@@ -12,13 +12,13 @@ pub(super) fn read(path: &Path) -> Result<(String, Vec<Item>)> {
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= BYTES,
-        "Выберите файл плейлиста до 8 МиБ"
+        "{}", crate::i18n::tr("Выберите файл плейлиста до 8 МиБ", "Choose a playlist file up to 8 MiB")
     );
     let mut text = String::new();
     file.take(BYTES + 1)
         .read_to_string(&mut text)
-        .context("Нужен текстовый файл в UTF-8")?;
-    ensure!(text.len() <= BYTES as usize, "Файл больше 8 МиБ");
+        .context(crate::i18n::tr("Нужен текстовый файл в UTF-8", "Choose a UTF-8 text file"))?;
+    ensure!(text.len() <= BYTES as usize, "{}", crate::i18n::tr("Файл больше 8 МиБ", "File exceeds 8 MiB"));
     parse(path, &text)
 }
 
@@ -26,7 +26,7 @@ fn parse(path: &Path, text: &str) -> Result<(String, Vec<Item>)> {
     let mut name = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("Импорт")
+        .unwrap_or(crate::i18n::tr("Импорт", "Import"))
         .to_string();
     let ext = path
         .extension()
@@ -54,7 +54,7 @@ fn parse(path: &Path, text: &str) -> Result<(String, Vec<Item>)> {
     } else {
         csv(text)?
     };
-    ensure!(!rows.is_empty(), "В файле не нашлось треков");
+    ensure!(!rows.is_empty(), "{}", crate::i18n::tr("В файле не нашлось треков", "No tracks found in file"));
     Ok((name.chars().take(200).collect(), rows))
 }
 
@@ -126,7 +126,7 @@ fn m3u(text: &str, path: &Path, name: &mut String) -> Vec<Item> {
 
 fn json(text: &str, name: &mut String) -> Result<Vec<Item>> {
     let data: Value =
-        serde_json::from_str(text).context("Не удалось разобрать JSON-файл плейлиста")?;
+        serde_json::from_str(text).context(crate::i18n::tr("Не удалось разобрать JSON-файл плейлиста", "Could not parse playlist JSON"))?;
     if let Some(title) = data["name"].as_str().filter(|s| !s.trim().is_empty()) {
         *name = title.trim().into();
     }
@@ -138,14 +138,14 @@ fn json(text: &str, name: &mut String) -> Result<Vec<Item>> {
     ]
     .into_iter()
     .find_map(Value::as_array)
-    .context("Нужен массив треков в tracks или items")?;
+    .context(crate::i18n::tr("Нужен массив треков в tracks или items", "Expected a track array in tracks or items"))?;
     // In a MORA backup the track table is unique, but the playlist order
     // references its keys once per occurrence, including repeated tracks.
     let rows = if data["format"] == "mora-playlists" {
         let lists = data["playlists"]
             .as_array()
-            .context("Нет списка плейлистов")?;
-        ensure!(lists.len() == 1, "Выберите файл одного плейлиста MORA");
+            .context(crate::i18n::tr("Нет списка плейлистов", "Missing playlist list"))?;
+        ensure!(lists.len() == 1, "{}", crate::i18n::tr("Выберите файл одного плейлиста MORA", "Choose a single MORA playlist file"));
         let by_id: std::collections::HashMap<_, _> = entries
             .iter()
             .filter_map(|row| row["key"].as_str().map(|key| (key, row)))
@@ -155,13 +155,13 @@ fn json(text: &str, name: &mut String) -> Result<Vec<Item>> {
         }
         lists[0]["tracks"]
             .as_array()
-            .context("В плейлисте нет списка треков")?
+            .context(crate::i18n::tr("В плейлисте нет списка треков", "Missing track list in playlist"))?
             .iter()
             .take(LIMIT + 1)
             .map(|id| {
                 id.as_str()
                     .and_then(|id| by_id.get(id).copied())
-                    .context("В файле нет указанного трека")
+                    .context(crate::i18n::tr("В файле нет указанного трека", "Track missing from file"))
             })
             .collect::<Result<Vec<_>>>()?
     } else {
@@ -242,9 +242,10 @@ fn csv(text: &str) -> Result<Vec<Item>> {
         "название трека",
         "название",
         "трек",
+        "track",
         "name",
     ])
-    .context("В CSV нет колонки с названием трека")?;
+    .context(crate::i18n::tr("В CSV нет колонки с названием трека", "Missing track title column in CSV"))?;
     let artist = col(&[
         "artist name(s)",
         "artist name",

@@ -80,7 +80,7 @@ impl Service {
         }
         let (key, secret) = self.keys();
         if key.is_empty() || secret.is_empty() {
-            self.error = "Для входа укажите API-ключ и секрет приложения Last.fm.".into();
+            self.error = crate::i18n::tr("Для входа укажите API-ключ и секрет приложения Last.fm.", "Enter your Last.fm API key and app secret to sign in.").into();
             return;
         }
         self.error.clear();
@@ -98,11 +98,11 @@ impl Service {
             };
             ensure!(
                 !key.is_empty() && !secret.is_empty(),
-                "Укажите API-ключ и секрет Last.fm."
+                "{}", crate::i18n::tr("Укажите API-ключ и секрет Last.fm.", "Enter your Last.fm API key and secret.")
             );
             ensure!(
                 !session.is_empty(),
-                "Войдите в Last.fm или вставьте готовый ключ сессии."
+                "{}", crate::i18n::tr("Войдите в Last.fm или вставьте готовый ключ сессии.", "Sign in to Last.fm or paste a session key.")
             );
             Ok(Account::Lastfm {
                 key,
@@ -114,7 +114,7 @@ impl Service {
                 Some(Account::ListenBrainz { token }) => entry(&self.secret, token),
                 _ => self.secret.trim().into(),
             };
-            ensure!(!token.is_empty(), "Вставьте токен ListenBrainz.");
+            ensure!(!token.is_empty(), "{}", crate::i18n::tr("Вставьте токен ListenBrainz.", "Paste your ListenBrainz token."));
             Ok(Account::ListenBrainz { token })
         }
     }
@@ -130,9 +130,9 @@ impl Service {
             .any(|v| !v.trim().is_empty());
         if !edited && (save || !self.configured()) {
             self.notice = if self.configured() {
-                "Настройки сохранены"
+                crate::i18n::tr("Настройки сохранены", "Settings saved")
             } else {
-                "Нет данных для подключения"
+                crate::i18n::tr("Нет данных для подключения", "Missing connection details")
             }
             .into();
             return;

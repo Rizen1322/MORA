@@ -14,7 +14,7 @@ impl Editor {
     fn new(store: &store::Store, settings: &Value, a: Track, b: Track) -> anyhow::Result<Self> {
         anyhow::ensure!(
             a.duration > 0. && b.duration > 0.,
-            "Сначала дождитесь определения длительности обоих треков"
+            "{}", crate::i18n::tr("Сначала дождитесь определения длительности обоих треков", "Wait for both track durations to load")
         );
         let analysis_a = store.analysis(&a.hash)?.unwrap_or_default();
         let analysis_b = store.analysis(&b.hash)?.unwrap_or_default();
@@ -57,7 +57,7 @@ fn seconds(ui: &mut Ui, field: &mut Value, title: &str, min: f64, max: f64) {
         .add(
             Slider::new(&mut value, min..=max.max(min))
                 .step_by(0.01)
-                .suffix(" с")
+                .suffix(crate::i18n::tr(" с", " s"))
                 .text(title),
         )
         .changed()
@@ -107,11 +107,11 @@ impl Mora {
                 let width = (ctx.screen_rect().width() - 72.).clamp(280., 490.);
                 ui.set_width(width);
                 let top = row(ui, width, 34.);
-                bold(ui, top.left_center(), "Переход", 18., c.primary, width - 36.);
+                bold(ui, top.left_center(), crate::i18n::tr("Переход", "Transition"), 18., c.primary, width - 36.);
                 if icon_button(
                     ui,
                     top.right_center() - vec2(16., 0.),
-                    "Закрыть",
+                    crate::i18n::tr("Закрыть", "Close"),
                     icon::X,
                     18.,
                     false,
@@ -129,9 +129,9 @@ impl Mora {
                 let r = &mut editor.recipe;
                 ui.horizontal(|ui| {
                     for (id, name) in [
-                        ("bass_swap", "Смена баса"),
-                        ("drop_in", "Дроп"),
-                        ("tail_to_start", "Кроссфейд"),
+                        ("bass_swap", crate::i18n::tr("Смена баса", "Bass swap")),
+                        ("drop_in", crate::i18n::tr("Дроп", "Drop")),
+                        ("tail_to_start", crate::i18n::tr("Кроссфейд", "Crossfade")),
                     ] {
                         ui.selectable_value(&mut r["preset"], json!(id), name);
                     }
@@ -142,14 +142,14 @@ impl Mora {
                     .unwrap_or(6.);
                 ui.horizontal(|ui| {
                     if ui
-                        .selectable_label(r["timing"]["unit"] == "seconds", "Секунды")
+                        .selectable_label(r["timing"]["unit"] == "seconds", crate::i18n::tr("Секунды", "Seconds"))
                         .clicked()
                     {
                         r["timing"] = json!({"unit":"seconds","seconds":duration});
                     }
                     for bars in [4, 8, 16] {
                         if ui
-                            .selectable_label(r["timing"]["bars"] == bars, format!("{bars} такт."))
+                            .selectable_label(r["timing"]["bars"] == bars, crate::i18n::format_tr!("{bars} такт.", "{bars} bars"))
                             .clicked()
                         {
                             r["timing"] = json!({"unit":"bars","bars":bars});
@@ -158,47 +158,50 @@ impl Mora {
                 });
                 ui.spacing_mut().slider_width = 245.;
                 if r["timing"]["unit"] == "seconds" {
-                    seconds(ui, &mut r["timing"]["seconds"], "Длительность", 0.5, 64.);
+                    seconds(ui, &mut r["timing"]["seconds"], crate::i18n::tr("Длительность", "Duration"), 0.5, 64.);
                 }
-                seconds(ui, &mut r["aExit"], "Выход A", 0., editor.a.duration as f64);
-                seconds(ui, &mut r["bEntry"], "Вход B", 0., editor.b.duration as f64);
-                seconds(ui, &mut r["bDelay"], "Задержка B", 0., 64.);
-                seconds(ui, &mut r["handoff"], "Передача", 0., 64.);
-                if ui.button("Исходные точки").clicked() {
+                seconds(ui, &mut r["aExit"], crate::i18n::tr("Выход A", "Exit A"), 0., editor.a.duration as f64);
+                seconds(ui, &mut r["bEntry"], crate::i18n::tr("Вход B", "Entry B"), 0., editor.b.duration as f64);
+                seconds(ui, &mut r["bDelay"], crate::i18n::tr("Задержка B", "Delay B"), 0., 64.);
+                seconds(ui, &mut r["handoff"], crate::i18n::tr("Передача", "Handoff"), 0., 64.);
+                if ui.button(crate::i18n::tr("Исходные точки", "Original cues")).clicked() {
                     editor.recipe =
                         phrase_mix::create(&editor.base, &editor.analysis_a, &editor.analysis_b);
                 }
                 if self.player.mix["enabled"] != true {
-                    ui.weak("Сохранённые переходы применяются при включённом AutoMix.");
+                    ui.weak(crate::i18n::tr("Сохранённые переходы применяются при включённом AutoMix.", "Saved transitions apply when AutoMix is on."));
                 }
                 match editor.plan() {
                     Err(e) => {
-                        ui.colored_label(Color32::LIGHT_RED, e);
+                        let issues = e.split("; ")
+                            .map(crate::i18n::automix::reason)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.colored_label(Color32::LIGHT_RED, issues);
                     }
                     Ok(plan) => {
                         let mut recipe = editor.recipe.clone();
                         if recipe["timing"]["unit"] == "bars" {
                             recipe["timing"]["resolvedDuration"] = plan["duration"].clone();
                         }
-                        ui.label(format!(
-                            "Длительность перехода · {:.2} с",
+                        ui.label(crate::i18n::format_tr!("Длительность перехода · {:.2} с", "Transition length · {:.2} s",
                             plan["duration"].as_f64().unwrap_or_default()
                         ));
                         ui.horizontal(|ui| {
-                            if ui.button("Прослушать").clicked() {
+                            if ui.button(crate::i18n::tr("Прослушать", "Preview")).clicked() {
                                 audition = Some((
                                     recipe.clone(),
                                     (plan["aExit"].as_f64().unwrap_or_default() - 8.).max(0.)
                                         as f32,
                                 ));
                             }
-                            if ui.button("Сохранить").clicked() {
+                            if ui.button(crate::i18n::tr("Сохранить", "Save")).clicked() {
                                 save = Some(recipe);
                             }
                         });
                     }
                 }
-                if ui.button("Вернуть автоматический переход").clicked()
+                if ui.button(crate::i18n::tr("Вернуть автоматический переход", "Restore automatic transition")).clicked()
                 {
                     save = Some(Value::Null);
                 }

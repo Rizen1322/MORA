@@ -381,7 +381,7 @@ impl Mora {
                 if open {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(6.);
-                        for cap in ["поиск", "воспроизведение", "анализ", "AutoMix"]
+                        for cap in [crate::i18n::tr("поиск", "search"), crate::i18n::tr("воспроизведение", "playback"), crate::i18n::tr("анализ", "analysis"), "AutoMix"]
                         {
                             ui.label(
                                 RichText::new(format!("{} {cap}", icon::CHECK))
@@ -401,9 +401,9 @@ impl Mora {
                         "open-source",
                         icon::ARROW_UP_RIGHT,
                         if page == Page::Import {
-                            "Добавить музыку"
+                            crate::i18n::tr("Добавить музыку", "Add music")
                         } else {
-                            "Открыть каталог"
+                            crate::i18n::tr("Открыть каталог", "Open catalog")
                         },
                         false,
                         true,
@@ -431,7 +431,7 @@ impl Mora {
             medium(
                 ui,
                 r.left_center(),
-                "Запомнить вход",
+                crate::i18n::tr("Запомнить вход", "Remember sign-in"),
                 13.,
                 palette(ui.ctx()).text,
                 w - 54.,
@@ -458,7 +458,7 @@ impl Mora {
                 btn,
                 "source-signout",
                 icon::SIGN_OUT,
-                "Выйти",
+                crate::i18n::tr("Выйти", "Sign out"),
                 false,
                 true,
             ) {
@@ -478,9 +478,9 @@ impl Mora {
             "open-credentials",
             "",
             if open {
-                "Скрыть"
+                crate::i18n::tr("Скрыть", "Hide")
             } else {
-                "Подключить"
+                crate::i18n::tr("Подключить", "Connect")
             },
             !open,
             true,
@@ -510,9 +510,9 @@ impl Mora {
             kind.name(),
             icon::MAGNIFYING_GLASS,
             if open {
-                "Скрыть поиск"
+                crate::i18n::tr("Скрыть поиск", "Hide search")
             } else {
-                "Найти треки"
+                crate::i18n::tr("Найти треки", "Find tracks")
             },
             false,
             true,
@@ -554,7 +554,7 @@ impl Mora {
                 .char_limit(200)
                 .margin(Margin::symmetric(0, 12))
                 .font(FontId::proportional(14.))
-                .hint_text(format!("Поиск в {}", kind.name())),
+                .hint_text(crate::i18n::format_tr!("Поиск в {}", "Search in {}", kind.name())),
         );
         if response.changed() {
             ui.data_mut(|d| d.insert_temp(id.with("draft"), query.clone()));
@@ -566,7 +566,7 @@ impl Mora {
         let go = icon_button(
             ui,
             field.right_center() - vec2(23., 0.),
-            "Найти",
+            crate::i18n::tr("Найти", "Search"),
             icon::ARROW_RIGHT,
             18.,
             false,
@@ -577,11 +577,11 @@ impl Mora {
         let picks = matches!(kind, Catalog::Subsonic)
             || kind == Catalog::SoundCloud && self.store.accounts.soundcloud.is_some();
         let label = if picks {
-            "Показать подборку"
+            crate::i18n::tr("Показать подборку", "Show selection")
         } else if kind == Catalog::YouTube {
             "YouTube Music"
         } else {
-            "Открыть каталог"
+            crate::i18n::tr("Открыть каталог", "Open catalog")
         };
         let button = solid_button(ui, action, label, "", label, false, true);
         if go || entered || button {
@@ -646,7 +646,7 @@ async fn check_accounts(a: catalog::Accounts, spotify: Option<spotify::Api>) -> 
     );
     for (name, result) in [
         ("Spotify", sp),
-        ("Яндекс Музыка", ya),
+        (crate::i18n::tr("Яндекс Музыка", "Yandex Music"), ya),
         ("SoundCloud", sc),
         ("Navidrome / Subsonic", sub),
     ] {
@@ -658,11 +658,11 @@ async fn check_accounts(a: catalog::Accounts, spotify: Option<spotify::Api>) -> 
         }
     }
     if checked == 0 {
-        "Нет подключённых аккаунтов для проверки.".into()
+        crate::i18n::tr("Нет подключённых аккаунтов для проверки.", "No connected accounts to check.").into()
     } else if failed.is_empty() {
-        format!("Аккаунты проверены · {checked}")
+        crate::i18n::format_tr!("Аккаунты проверены · {checked}", "Accounts checked · {checked}")
     } else {
-        format!("Не удалось проверить подключение · {}", failed.join(", "))
+        crate::i18n::format_tr!("Не удалось проверить подключение · {}", "Could not verify connection · {}", failed.join(", "))
     }
 }
 

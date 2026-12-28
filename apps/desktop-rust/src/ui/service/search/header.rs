@@ -12,9 +12,9 @@ impl Mora {
             ui,
             title.left_center() + vec2(0., 1.),
             if ya {
-                "Яндекс Музыка"
+                crate::i18n::tr("Яндекс Музыка", "Yandex Music")
             } else {
-                "Поиск"
+                crate::i18n::tr("Поиск", "Search")
             },
             size * 0.985,
             c.primary,
@@ -29,7 +29,7 @@ impl Mora {
         };
         let has_menu = !ya && EXTRA.iter().any(|k| enabled(Page::Online(*k)));
         let mut standard = vec![
-            ("Все", 51_f32, Page::Search, Scope::All),
+            (crate::i18n::tr("Все", "All"), 51_f32, Page::Search, Scope::All),
             (
                 "YouTube Music",
                 126.,
@@ -44,19 +44,19 @@ impl Mora {
                 Scope::All,
             ),
             (
-                "Яндекс Музыка",
+                crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
                 136.,
                 Page::Online(Catalog::Yandex),
                 Scope::All,
             ),
-            ("Моя музыка", 112., Page::Search, Scope::Local),
-            ("По строке", 98., Page::Search, Scope::Lyrics),
+            (crate::i18n::tr("Моя музыка", "My music"), 112., Page::Search, Scope::Local),
+            (crate::i18n::tr("По строке", "By lyrics"), 98., Page::Search, Scope::Lyrics),
             ("Spotify", 78., Page::Spotify, Scope::All),
         ];
         standard.retain(|t| enabled(t.2));
         if has_menu {
             standard.push((
-                more.map_or("Ещё", Catalog::name),
+                more.map_or(crate::i18n::tr("Ещё", "More"), Catalog::name),
                 match more {
                     Some(Catalog::Subsonic) => 208.,
                     Some(_) => 110.,
@@ -67,13 +67,13 @@ impl Mora {
             ));
         }
         let yandex = [
-            ("Всё", 51., self.page, Scope::All),
-            ("Треки", 67., self.page, Scope::Yandex(Kind::Track)),
-            ("Исполнители", 117., self.page, Scope::Yandex(Kind::Artist)),
-            ("Альбомы", 90., self.page, Scope::Yandex(Kind::Album)),
-            ("Плейлисты", 103., self.page, Scope::Yandex(Kind::Playlist)),
-            ("Медиатека", 102., self.page, Scope::Local),
-            ("Другие источники", 170., Page::Search, Scope::All),
+            (crate::i18n::tr("Всё", "All"), 51., self.page, Scope::All),
+            (crate::i18n::tr("Треки", "Tracks"), 67., self.page, Scope::Yandex(Kind::Track)),
+            (crate::i18n::tr("Исполнители", "Artists"), 117., self.page, Scope::Yandex(Kind::Artist)),
+            (crate::i18n::tr("Альбомы", "Albums"), 90., self.page, Scope::Yandex(Kind::Album)),
+            (crate::i18n::tr("Плейлисты", "Playlists"), 103., self.page, Scope::Yandex(Kind::Playlist)),
+            (crate::i18n::tr("Медиатека", "Library"), 102., self.page, Scope::Local),
+            (crate::i18n::tr("Другие источники", "Other sources"), 170., Page::Search, Scope::All),
         ];
         let tabs = if ya {
             yandex.as_slice()
@@ -118,11 +118,11 @@ impl Mora {
         let mut input = field.shrink2(vec2(51., 18.));
         input.max.x = input.max.x.max(input.min.x + 8.);
         let hint = if ya {
-            "Трек, исполнитель или альбом"
+            crate::i18n::tr("Трек, исполнитель или альбом", "Track, artist or album")
         } else if self.shell.search.scope == Scope::Lyrics {
-            "Введите строчку песни"
+            crate::i18n::tr("Введите строчку песни", "Enter a line from a song")
         } else {
-            "Исполнитель, трек или ссылка"
+            crate::i18n::tr("Исполнитель, трек или ссылка", "Artist, track or link")
         };
         let resp = ui.new_child(UiBuilder::new().max_rect(field)).put(
             input,
@@ -141,7 +141,7 @@ impl Mora {
                 })
                 .margin(Margin::ZERO),
         );
-        let button = hit(ui, rect(field.min, 49., 56.), "submit-search", "Найти");
+        let button = hit(ui, rect(field.min, 49., 56.), "submit-search", crate::i18n::tr("Найти", "Search"));
         glyph(
             ui,
             field.left_center() + vec2(28., 0.),
@@ -153,7 +153,7 @@ impl Mora {
             && icon_button(
                 ui,
                 field.right_center() - vec2(28., 0.),
-                "Очистить запрос",
+                crate::i18n::tr("Очистить запрос", "Clear search"),
                 icon::X,
                 17.,
                 false,

@@ -303,7 +303,7 @@ pub(in crate::ui) fn track(
         if section != Section::Main {
             m.section(
                 icon::ARROW_LEFT,
-                "Назад",
+                crate::i18n::tr("Назад", "Back"),
                 if section == Section::RemoveSpotify {
                     Section::Manage
                 } else {
@@ -314,12 +314,12 @@ pub(in crate::ui) fn track(
         let mut action = None;
         match section {
             Section::Main => {
-                if t.available && m.item(icon::PLAY, "Слушать") {
+                if t.available && m.item(icon::PLAY, crate::i18n::tr("Слушать", "Play")) {
                     action = Some(Action::Play(index));
                 }
                 if (p.current().is_none() || p.can_edit())
                     && index.is_none_or(|i| i > p.index + 1)
-                    && m.item(icon::ARROW_BEND_DOWN_RIGHT, "Играть следующим")
+                    && m.item(icon::ARROW_BEND_DOWN_RIGHT, crate::i18n::tr("Играть следующим", "Play next"))
                 {
                     action = Some(index.map_or(Action::Enqueue(true), |i| {
                         Action::Queue(Edit::Move(i, p.index + 1))
@@ -330,36 +330,36 @@ pub(in crate::ui) fn track(
                     && m.item(
                         icon::LIST_PLUS,
                         if external {
-                            "В очередь Spotify Connect"
+                            crate::i18n::tr("В очередь Spotify Connect", "Queue on Spotify Connect")
                         } else {
-                            "Добавить в очередь"
+                            crate::i18n::tr("Добавить в очередь", "Add to queue")
                         },
                     )
                 {
                     action = Some(Action::Enqueue(false));
                 }
-                if m.item(icon::MUSIC_NOTES_PLUS, "Добавить в плейлист") {
+                if m.item(icon::MUSIC_NOTES_PLUS, crate::i18n::tr("Добавить в плейлист", "Add to playlist")) {
                     action = Some(Action::AddPlaylist);
                 }
-                if t.available && m.item(icon::ENVELOPE_SIMPLE, "Музыкальная открытка")
+                if t.available && m.item(icon::ENVELOPE_SIMPLE, crate::i18n::tr("Музыкальная открытка", "Music postcard"))
                 {
                     action = Some(Action::Postcard);
                 }
-                if m.item(icon::SWAP, "Заменить трек") {
+                if m.item(icon::SWAP, crate::i18n::tr("Заменить трек", "Replace track")) {
                     action = Some(Action::Replace);
                 }
                 m.separator();
-                m.section(icon::RADIO, "Найти похожее", Section::Discover);
-                m.section(icon::VINYL_RECORD, "Сведения о треке", Section::Info);
-                m.section(icon::PENCIL_SIMPLE, "Ещё действия", Section::Manage);
+                m.section(icon::RADIO, crate::i18n::tr("Найти похожее", "Find similar"), Section::Discover);
+                m.section(icon::VINYL_RECORD, crate::i18n::tr("Сведения о треке", "Track info"), Section::Info);
+                m.section(icon::PENCIL_SIMPLE, crate::i18n::tr("Ещё действия", "More actions"), Section::Manage);
                 let liked = t.reaction > 0;
                 let disliked = t.reaction < 0;
                 if m.button(
                     icon::HEART,
                     if liked {
-                        "Убрать из любимого"
+                        crate::i18n::tr("Убрать из любимого", "Remove from Favorites")
                     } else {
-                        "Нравится"
+                        crate::i18n::tr("Нравится", "Like")
                     },
                     liked,
                     false,
@@ -369,9 +369,9 @@ pub(in crate::ui) fn track(
                 if m.button(
                     icon::HEART_BREAK,
                     if disliked {
-                        "Снять дизлайк"
+                        crate::i18n::tr("Снять дизлайк", "Remove dislike")
                     } else {
-                        "Не нравится"
+                        crate::i18n::tr("Не нравится", "Dislike")
                     },
                     disliked,
                     false,
@@ -380,13 +380,13 @@ pub(in crate::ui) fn track(
                 }
             }
             Section::Discover => {
-                if m.item(icon::RADIO, "Похожее на этот трек") {
+                if m.item(icon::RADIO, crate::i18n::tr("Похожее на этот трек", "Similar to this track")) {
                     action = Some(Action::Station(false));
                 }
                 if !t.artist.is_empty()
                     && (t.yandex_artist.is_some()
                         || !matches!(t.source, Source::Remote(Catalog::Yandex, _)))
-                    && m.item(icon::RADIO, "Радио по исполнителю")
+                    && m.item(icon::RADIO, crate::i18n::tr("Радио по исполнителю", "Artist radio"))
                 {
                     action = Some(Action::Station(true));
                 }
@@ -395,32 +395,32 @@ pub(in crate::ui) fn track(
                 let spotify = t.spotify_links.as_ref().filter(|_| p.spotify.is_some());
                 if let Some(parent) = spotify.and_then(|s| s.parent.as_ref()) {
                     let title = if parent.starts_with("spotify:show:") {
-                        "Открыть подкаст"
+                        crate::i18n::tr("Открыть подкаст", "Open podcast")
                     } else {
-                        "К альбому"
+                        crate::i18n::tr("К альбому", "Go to album")
                     };
                     if m.item(icon::VINYL_RECORD, title) {
                         action = Some(Action::SpotifyOpen(parent.clone()));
                     }
                 } else if !t.album.is_empty()
                     && t.collected()
-                    && m.item(icon::VINYL_RECORD, "К альбому")
+                    && m.item(icon::VINYL_RECORD, crate::i18n::tr("К альбому", "Go to album"))
                 {
                     action = Some(Action::Album);
                 }
                 if let Some(artist) = spotify.and_then(|s| s.artist.as_ref()) {
-                    if m.item(icon::USER, "Открыть артиста") {
+                    if m.item(icon::USER, crate::i18n::tr("Открыть артиста", "Open artist")) {
                         action = Some(Action::SpotifyOpen(artist.clone()));
                     }
                 } else if let Some(id) = &t.soundcloud_artist {
-                    if m.item(icon::SOUNDCLOUD_LOGO, "Открыть артиста SoundCloud") {
+                    if m.item(icon::SOUNDCLOUD_LOGO, crate::i18n::tr("Открыть артиста SoundCloud", "Open SoundCloud artist")) {
                         action = Some(Action::SoundCloudArtist(id.clone()));
                     }
                 } else if !t.artist.is_empty() && t.collected() && m.item(icon::USER, &t.artist) {
                     action = Some(Action::Artist);
                 }
                 if let Some(url) = spotify::public_link(t)
-                    && m.item(icon::LINK, "Скопировать ссылку Spotify")
+                    && m.item(icon::LINK, crate::i18n::tr("Скопировать ссылку Spotify", "Copy Spotify link"))
                 {
                     copy = Some(url);
                 }
@@ -440,25 +440,25 @@ pub(in crate::ui) fn track(
                 );
             }
             Section::Manage => {
-                if m.item(icon::STACK, "В медиатеку") {
+                if m.item(icon::STACK, crate::i18n::tr("В медиатеку", "Add to library")) {
                     action = Some(Action::Save);
                 }
                 if let Some(i) = index.filter(|i| p.can_edit() && *i > p.index) {
-                    if i > p.index + 1 && m.item(icon::ARROW_UP, "Выше") {
+                    if i > p.index + 1 && m.item(icon::ARROW_UP, crate::i18n::tr("Выше", "Move up")) {
                         action = Some(Action::Queue(Edit::Move(i, i - 1)));
                     }
-                    if i + 1 < p.queue.len() && m.item(icon::ARROW_DOWN, "Ниже") {
+                    if i + 1 < p.queue.len() && m.item(icon::ARROW_DOWN, crate::i18n::tr("Ниже", "Move down")) {
                         action = Some(Action::Queue(Edit::Move(i, i + 1)));
                     }
-                    if m.item(icon::X, "Убрать из очереди") {
+                    if m.item(icon::X, crate::i18n::tr("Убрать из очереди", "Remove from queue")) {
                         action = Some(Action::Queue(Edit::Remove(i)));
                     }
                 }
                 if matches!(t.source, Source::Spotify(_)) {
                     for (title, cmd) in [
-                        ("Сохранить в Spotify", Action::SpotifySave(true)),
-                        ("В плейлист Spotify", Action::SpotifyPlaylist),
-                        ("Убрать из Spotify", Action::SpotifySave(false)),
+                        (crate::i18n::tr("Сохранить в Spotify", "Save to Spotify"), Action::SpotifySave(true)),
+                        (crate::i18n::tr("В плейлист Spotify", "Add to Spotify playlist"), Action::SpotifyPlaylist),
+                        (crate::i18n::tr("Убрать из Spotify", "Remove from Spotify"), Action::SpotifySave(false)),
                     ] {
                         if m.item(icon::SPOTIFY_LOGO, title) {
                             action = Some(cmd);
@@ -470,8 +470,8 @@ pub(in crate::ui) fn track(
                 }
             }
             Section::RemoveSpotify => {
-                m.note("Если трек повторяется, исчезнут все его копии в этом плейлисте Spotify.");
-                if m.item(icon::TRASH, "Убрать все вхождения") {
+                m.note(crate::i18n::tr("Если трек повторяется, исчезнут все его копии в этом плейлисте Spotify.", "All copies of this track will be removed from this Spotify playlist."));
+                if m.item(icon::TRASH, crate::i18n::tr("Убрать все вхождения", "Remove all copies")) {
                     action = Some(Action::SpotifyRemove);
                 }
             }

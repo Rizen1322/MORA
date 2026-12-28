@@ -100,14 +100,14 @@ impl Review {
                     area.left_top() + Vec2::splat(22.),
                     44.,
                     icon::X,
-                    "Закрыть",
+                    crate::i18n::tr("Закрыть", "Close"),
                     None,
                 );
                 if TIMING[scene] > 0. && !reduced {
                     let (ico, tip) = if self.pause.is_some() {
-                        (icon::PLAY, "Продолжить")
+                        (icon::PLAY, crate::i18n::tr("Продолжить", "Continue"))
                     } else {
-                        (icon::PAUSE, "Пауза")
+                        (icon::PAUSE, crate::i18n::tr("Пауза", "Pause"))
                     };
                     if button(ui, area.right_top() + vec2(-22., 22.), 44., ico, tip, None) {
                         if let Some(at) = self.pause.take() {
@@ -204,7 +204,7 @@ impl Review {
                                 p - vec2(62., 0.),
                                 44.,
                                 icon::CARET_LEFT,
-                                "Предыдущий год",
+                                crate::i18n::tr("Предыдущий год", "Previous year"),
                                 None,
                             )
                         {
@@ -220,14 +220,14 @@ impl Review {
                                 p + vec2(62., 0.),
                                 44.,
                                 icon::CARET_RIGHT,
-                                "Следующий год",
+                                crate::i18n::tr("Следующий год", "Next year"),
                                 None,
                             )
                         {
                             self.year = next;
                         }
                     }
-                    if year.plays > 0 && button(ui, center, 192., "Смотреть итоги", "", Some(ink))
+                    if year.plays > 0 && button(ui, center, 192., crate::i18n::tr("Смотреть итоги", "View recap"), "", Some(ink))
                     {
                         self.advance(1, now);
                     }
@@ -249,7 +249,7 @@ impl Review {
                             },
                             0.,
                         );
-                    if button(ui, origin, 44., icon::ARROW_LEFT, "Назад", None)
+                    if button(ui, origin, 44., icon::ARROW_LEFT, crate::i18n::tr("Назад", "Back"), None)
                         || ctx.input(|i| i.key_pressed(Key::ArrowLeft))
                     {
                         self.advance(scene - 1, now);
@@ -260,28 +260,28 @@ impl Review {
                             center + vec2(109., 0.),
                             44.,
                             icon::ARROW_RIGHT,
-                            "Дальше",
+                            crate::i18n::tr("Дальше", "Next"),
                             None,
                         ) || ctx.input(|i| i.key_pressed(Key::ArrowRight)))
                     {
                         self.advance(scene + 1, now);
                     }
                     let text = match self.save.as_ref().map(|save| save.get()) {
-                        Some(None) => "Сохранение…",
-                        Some(Some(Ok(true))) => "Сохранено",
+                        Some(None) => crate::i18n::tr("Сохранение…", "Saving…"),
+                        Some(Some(Ok(true))) => crate::i18n::tr("Сохранено", "Saved"),
                         Some(Some(Err(err))) => {
                             let message = ui.painter().text(
                                 center - vec2(0., 40.),
                                 Align2::CENTER_CENTER,
-                                "Не удалось сохранить карточку",
+                                crate::i18n::tr("Не удалось сохранить карточку", "Could not save card"),
                                 font("medium", 14.),
                                 WHITE,
                             );
                             ui.interact(message, Id::new("card-error"), Sense::hover())
                                 .on_hover_text(err);
-                            "Повторить"
+                            crate::i18n::tr("Повторить", "Retry")
                         }
-                        _ => "Сохранить",
+                        _ => crate::i18n::tr("Сохранить", "Save"),
                     };
                     if button(
                         ui,
@@ -300,7 +300,7 @@ impl Review {
                             ui,
                             origin + vec2(109., 0.),
                             146.,
-                            "Слушать топ",
+                            crate::i18n::tr("Слушать топ", "Play top tracks"),
                             "",
                             Some(ink),
                         )
@@ -335,57 +335,57 @@ impl Review {
             .and_then(|(id, n)| app.tracks.iter().find(|t| &t.id == id).map(|t| (t, *n)));
         let (title, feature, detail) = match scene {
             0 => (
-                "Итоги года",
+                crate::i18n::tr("Итоги года", "Year in review"),
                 self.year.to_string(),
                 if data.plays > 0 {
-                    "Ваш музыкальный год в MORA".to_owned()
+                    crate::i18n::tr("Ваш музыкальный год в MORA", "Your year in music on MORA").to_owned()
                 } else {
-                    "За этот год пока нет прослушиваний в MORA".to_owned()
+                    crate::i18n::tr("За этот год пока нет прослушиваний в MORA", "No plays on MORA this year yet").to_owned()
                 },
             ),
             1 => (
-                "Время с музыкой",
+                crate::i18n::tr("Время с музыкой", "Listening time"),
                 if data.ms >= 60_000 {
-                    format!("{} мин", data.ms / 60_000)
+                    crate::i18n::format_tr!("{} мин", "{} min", data.ms / 60_000)
                 } else if data.ms >= 1000 {
-                    format!("{} сек", data.ms / 1000)
+                    crate::i18n::format_tr!("{} сек", "{} sec", data.ms / 1000)
                 } else {
-                    "< 1 сек".to_owned()
+                    crate::i18n::tr("< 1 сек", "< 1 sec").to_owned()
                 },
-                format!("Прослушиваний · {}", data.plays),
+                crate::i18n::format_tr!("Прослушиваний · {}", "Plays · {}", data.plays),
             ),
             2 => {
                 if let Some((track, count)) = favorite {
                     (
-                        "Трек на повторе",
+                        crate::i18n::tr("Трек на повторе", "On repeat"),
                         track.title.clone(),
-                        format!("{} · {count} просл.", track.artist),
+                        crate::i18n::format_tr!("{} · {count} просл.", "{} · {count} plays", track.artist),
                     )
                 } else {
                     (
-                        "Трек на повторе",
+                        crate::i18n::tr("Трек на повторе", "On repeat"),
                         String::new(),
-                        "Нет треков из медиатеки".into(),
+                        crate::i18n::tr("Нет треков из медиатеки", "No tracks from your library").into(),
                     )
                 }
             }
-            3 => ("Топ треков", String::new(), String::new()),
+            3 => (crate::i18n::tr("Топ треков", "Top tracks"), String::new(), String::new()),
             4 => (
-                "Топ артистов",
+                crate::i18n::tr("Топ артистов", "Top artists"),
                 data.artists
                     .first()
                     .map_or_else(String::new, |v| v.0.clone()),
                 String::new(),
             ),
             5 => (
-                "Ритм года",
-                MONTHS[best].into(),
-                format!("Самый музыкальный месяц · {}", total(max)),
+                crate::i18n::tr("Ритм года", "Rhythm of the year"),
+                crate::i18n::label(MONTHS[best]).into(),
+                crate::i18n::format_tr!("Самый музыкальный месяц · {}", "Most active month · {}", total(max)),
             ),
             _ => (
-                "Ваш год в MORA",
+                crate::i18n::tr("Ваш год в MORA", "Your year on MORA"),
                 self.year.to_string(),
-                format!("Разных треков · {}", data.unique),
+                crate::i18n::format_tr!("Разных треков · {}", "Unique tracks · {}", data.unique),
             ),
         };
         let width = r.width();
@@ -412,7 +412,7 @@ impl Review {
             let counter;
             let value = if scene == 1 && data.ms >= 60_000 {
                 let progress = motion::arrive(ui.ctx(), ui.id().with("minutes"), 0.15, 0.9);
-                counter = format!("{:.0} мин", (data.ms / 60_000) as f32 * progress);
+                counter = crate::i18n::format_tr!("{:.0} мин", "{:.0} min", (data.ms / 60_000) as f32 * progress);
                 &counter
             } else {
                 &feature
@@ -449,7 +449,7 @@ impl Review {
                 ui.painter().text(
                     pos + vec2((width - 4.) / 2., 12.),
                     Align2::CENTER_CENTER,
-                    SHORT[i],
+                    crate::i18n::label(SHORT[i]),
                     FontId::proportional(10.),
                     MUTED,
                 );
@@ -474,7 +474,7 @@ impl Review {
                     if let Some(t) = app.tracks.iter().find(|t| t.id == *id) {
                         app.cover(ui, t, item + vec2(27., -19.), 38.);
                         let artist = if t.artist.is_empty() {
-                            "Неизвестный артист"
+                            crate::i18n::tr("Неизвестный артист", "Unknown artist")
                         } else {
                             t.artist.as_str()
                         };
@@ -505,14 +505,14 @@ impl Review {
                 lines.push(if scene == 3 {
                     name
                 } else {
-                    format!("{name} · {n} просл.")
+                    crate::i18n::format_tr!("{name} · {n} просл.", "{name} · {n} plays")
                 });
             }
         }
         if scene == 6 {
             for (i, (title, n)) in [
-                ("Дней с музыкой", data.active_days),
-                ("Дней подряд", data.streak),
+                (crate::i18n::tr("Дней с музыкой", "Listening days"), data.active_days),
+                (crate::i18n::tr("Дней подряд", "Day streak"), data.streak),
             ]
             .into_iter()
             .enumerate()
@@ -523,10 +523,10 @@ impl Review {
                 bold(ui, col + vec2(0., 25.), &n.to_string(), 24., WHITE, w - 4.);
             }
             lines = vec![
-                format!("Разных треков · {}", data.unique),
-                format!("Дней с музыкой · {}", data.active_days),
-                format!("Дней подряд · {}", data.streak),
-                format!("Время с музыкой · {}", total(data.ms)),
+                crate::i18n::format_tr!("Разных треков · {}", "Unique tracks · {}", data.unique),
+                crate::i18n::format_tr!("Дней с музыкой · {}", "Listening days · {}", data.active_days),
+                crate::i18n::format_tr!("Дней подряд · {}", "Day streak · {}", data.streak),
+                crate::i18n::format_tr!("Время с музыкой · {}", "Listening time · {}", total(data.ms)),
             ];
         }
         export::Card {

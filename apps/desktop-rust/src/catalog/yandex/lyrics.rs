@@ -12,7 +12,7 @@ fn file_request(c: &Client, url: &str) -> Result<RequestBuilder> {
     let url = Url::parse(url)?;
     ensure!(
         allowed(&url, Catalog::Yandex.hosts()),
-        "Неверный адрес текста Яндекс Музыки"
+        "{}", crate::i18n::tr("Неверный адрес текста Яндекс Музыки", "Invalid Yandex Music lyrics URL")
     );
     Ok(c.get(url).timeout(Duration::from_secs(5)))
 }
@@ -27,7 +27,7 @@ pub(crate) async fn lookup(external: &str, token: &str) -> Result<Option<Sheet>>
         let info = match api.track_lyrics(id, format).await {
             Ok(info) => info,
             Err(yamuse::Error::NotFound(_)) => continue,
-            Err(_) => bail!("Не удалось получить текст Яндекс Музыки"),
+            Err(_) => bail!("{}", crate::i18n::tr("Не удалось получить текст Яндекс Музыки", "Could not get lyrics from Yandex Music")),
         };
         let Some(url) = info.download_url else {
             continue;
@@ -41,7 +41,7 @@ pub(crate) async fn lookup(external: &str, token: &str) -> Result<Option<Sheet>>
         }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
-            ensure!(body.len() + chunk.len() <= 800_000, "Слишком большой текст");
+            ensure!(body.len() + chunk.len() <= 800_000, "{}", crate::i18n::tr("Слишком большой текст", "Lyrics too large"));
             body.extend_from_slice(&chunk);
         }
         if let Some(data) = parse(std::str::from_utf8(&body)?, "yandex") {

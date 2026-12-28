@@ -28,14 +28,14 @@ pub(super) fn controls(ui: &mut Ui, sound: &mut Sound, name: &mut Option<String>
     list.set_right(list.right() - if custom.is_some() { 88. } else { 44. });
     let options: Vec<_> = PRESETS
         .iter()
-        .map(|(name, _)| *name)
+        .map(|(name, _)| crate::i18n::label(name))
         .chain(sound.presets.iter().map(|p| p.name.as_str()))
         .enumerate()
         .collect();
     if let Some(i) = preferences::select_at(
         ui,
         list,
-        "Пресет",
+        crate::i18n::tr("Пресет", "Preset"),
         current.unwrap_or(usize::MAX),
         &options,
         true,
@@ -51,7 +51,7 @@ pub(super) fn controls(ui: &mut Ui, sound: &mut Sound, name: &mut Option<String>
     if icon_button(
         ui,
         list.right_center() + vec2(25., 0.),
-        "Сохранить пресет",
+        crate::i18n::tr("Сохранить пресет", "Save preset"),
         icon::FLOPPY_DISK,
         18.,
         false,
@@ -64,7 +64,7 @@ pub(super) fn controls(ui: &mut Ui, sound: &mut Sound, name: &mut Option<String>
         && icon_button(
             ui,
             area.right_center() - vec2(19., 0.),
-            "Удалить пресет",
+            crate::i18n::tr("Удалить пресет", "Delete preset"),
             icon::TRASH,
             18.,
             false,
@@ -95,11 +95,11 @@ pub(super) fn prompt(ctx: &Context, sound: &mut Sound, draft: &mut Option<String
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = 0.;
             let head = row(ui, w, 30.);
-            bold(ui, head.left_center(), "Новый пресет", 22., c.primary, w);
+            bold(ui, head.left_center(), crate::i18n::tr("Новый пресет", "New preset"), 22., c.primary, w);
             if icon_button(
                 ui,
                 head.right_center() - vec2(12., 0.),
-                "Закрыть",
+                crate::i18n::tr("Закрыть", "Close"),
                 icon::X,
                 19.,
                 false,
@@ -110,7 +110,7 @@ pub(super) fn prompt(ctx: &Context, sound: &mut Sound, draft: &mut Option<String
             }
             ui.add_space(16.);
             let title = row(ui, w, 25.);
-            medium(ui, title.left_center(), "Название", 13., c.text, w);
+            medium(ui, title.left_center(), crate::i18n::tr("Название", "Title"), 13., c.text, w);
             let field = ui.add_sized(
                 [w, 40.],
                 TextEdit::singleline(name)
@@ -122,10 +122,10 @@ pub(super) fn prompt(ctx: &Context, sound: &mut Sound, draft: &mut Option<String
                 field.request_focus();
             }
             let name = name.trim();
-            let issue = if PRESETS.iter().any(|(n, _)| *n == name) {
-                Some("Это название уже есть у встроенного пресета.")
+            let issue = if PRESETS.iter().any(|(n, _)| crate::i18n::label(n) == name) {
+                Some(crate::i18n::tr("Это название уже есть у встроенного пресета.", "A built-in preset already uses this name."))
             } else if sound.presets.len() >= 16 && !sound.presets.iter().any(|p| p.name == name) {
-                Some("Можно сохранить до 16 пресетов. Выберите имя для замены.")
+                Some(crate::i18n::tr("Можно сохранить до 16 пресетов. Выберите имя для замены.", "You can save up to 16 presets. Choose one to replace."))
             } else {
                 None
             };
@@ -137,11 +137,11 @@ pub(super) fn prompt(ctx: &Context, sound: &mut Sound, draft: &mut Option<String
             let valid = issue.is_none() && !name.is_empty();
             let actions = row(ui, w, 38.);
             let cancel = rect(actions.right_top() - vec2(222., 0.), 94., 38.);
-            if solid_button(ui, cancel, "cancel-preset", "", "Отмена", false, true) {
+            if solid_button(ui, cancel, "cancel-preset", "", crate::i18n::tr("Отмена", "Cancel"), false, true) {
                 return true;
             }
             let save = rect(actions.right_top() - vec2(120., 0.), 120., 38.);
-            if solid_button(ui, save, "save-preset", "", "Сохранить", true, valid)
+            if solid_button(ui, save, "save-preset", "", crate::i18n::tr("Сохранить", "Save"), true, valid)
                 || valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
             {
                 sound.presets.retain(|p| p.name != name);

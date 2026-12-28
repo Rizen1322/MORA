@@ -92,7 +92,7 @@ impl CustomBlock {
         }
         if let Some(link) = &self.href {
             let r = rect(at, w.min(135.), 22.);
-            if draw && hit(ui, r.intersect(bounds), &self.id, "Открыть раздел").clicked()
+            if draw && hit(ui, r.intersect(bounds), &self.id, crate::i18n::tr("Открыть раздел", "Open section")).clicked()
             {
                 ui.data_mut(|d| d.insert_temp(Id::new("custom-href"), link.clone()));
             }
@@ -100,7 +100,7 @@ impl CustomBlock {
                 medium(
                     ui,
                     r.left_center(),
-                    "Открыть раздел",
+                    crate::i18n::tr("Открыть раздел", "Open section"),
                     13.,
                     c.accent,
                     r.width(),
@@ -144,7 +144,7 @@ impl Mora {
                     self.select_list(lists::View::Playlist(list.clone()));
                 }
             }
-            _ => self.status = "Раздел недоступен в этой версии".into(),
+            _ => self.status = crate::i18n::tr("Раздел недоступен в этой версии", "Section unavailable in this version").into(),
         }
     }
 }

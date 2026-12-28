@@ -14,7 +14,7 @@ impl Mora {
         bold(
             ui,
             header.min + vec2(0., 14.),
-            "Собрано вами",
+            crate::i18n::tr("Собрано вами", "Made by you"),
             23.,
             colors.primary,
             w - 126.,
@@ -22,7 +22,7 @@ impl Mora {
         label(
             ui,
             header.min + vec2(0., 52.),
-            "Нажмите на булавку, чтобы закрепить плейлист на боковой панели.",
+            crate::i18n::tr("Нажмите на булавку, чтобы закрепить плейлист на боковой панели.", "Click the pin to keep this playlist in the sidebar."),
             13.,
             colors.muted,
             w - 126.,
@@ -32,7 +32,7 @@ impl Mora {
             rect(header.right_center() - vec2(126., 21.), 126., 42.),
             "new-playlist",
             icon::PLUS,
-            "Создать",
+            crate::i18n::tr("Создать", "Create"),
             true,
             true,
         ) {
@@ -70,7 +70,7 @@ impl Mora {
                 (item.name.as_str(), item.count, item.cover.as_deref())
             } else {
                 (
-                    "Любимое",
+                    crate::i18n::tr("Любимое", "Favorites"),
                     self.tracks
                         .iter()
                         .filter(|t| t.reaction > 0 && !self.shell.hidden.contains(&t.id))
@@ -132,9 +132,9 @@ impl Mora {
                     Rect::from_center_size(center, Vec2::splat(36.)),
                     ("pin", &item.id),
                     if pinned {
-                        "Открепить от боковой панели"
+                        crate::i18n::tr("Открепить от боковой панели", "Unpin from sidebar")
                     } else {
-                        "Закрепить на боковой панели"
+                        crate::i18n::tr("Закрепить на боковой панели", "Pin to sidebar")
                     },
                 );
                 let color = if pinned {
@@ -156,19 +156,19 @@ impl Mora {
                 resp.context_menu(|ui| {
                     menu::show::<()>(ui, &item.id, 270., |m| {
                         if m.page() == menu::Section::Main {
-                            if m.item(icon::ARROW_UP_RIGHT, "Открыть плейлист") {
+                            if m.item(icon::ARROW_UP_RIGHT, crate::i18n::tr("Открыть плейлист", "Open playlist")) {
                                 pick = Some(i);
                                 return Some(());
                             }
-                            if m.item(icon::PUSH_PIN, if pinned { "Открепить" } else { "Закрепить" }) {
+                            if m.item(icon::PUSH_PIN, if pinned { crate::i18n::tr("Открепить", "Unpin") } else { crate::i18n::tr("Закрепить", "Pin") }) {
                                 pin = Some(item.id.clone());
                                 return Some(());
                             }
                             m.section(icon::WAVEFORM, "AutoMix", menu::Section::Mix);
                         } else {
-                            m.section(icon::ARROW_LEFT, "Назад", menu::Section::Main);
+                            m.section(icon::ARROW_LEFT, crate::i18n::tr("Назад", "Back"), menu::Section::Main);
                             let active = self.scan.preparing(&item.id);
-                            if m.item(icon::WAVEFORM, if active { "Отменить подготовку" } else { "Подготовить плейлист" }) {
+                            if m.item(icon::WAVEFORM, if active { crate::i18n::tr("Отменить подготовку", "Cancel preparation") } else { crate::i18n::tr("Подготовить плейлист", "Prepare playlist") }) {
                                 if active {
                                     self.scan.cancel_playlist(&item.id);
                                 } else {
@@ -177,7 +177,7 @@ impl Mora {
                                             let all = tracks.iter().filter(|t| audio::Scan::eligible(t)).all(|t| t.features.is_some());
                                             self.scan.prepare_playlist(&item.id, &tracks, all);
                                         }
-                                        Ok(_) => self.player.error = "Для анализа нужны доступные на устройстве треки с поддержкой AutoMix.".into(),
+                                        Ok(_) => self.player.error = crate::i18n::tr("Для анализа нужны доступные на устройстве треки с поддержкой AutoMix.", "Analysis requires tracks available on this device that support AutoMix.").into(),
                                         Err(e) => self.player.error = e.to_string(),
                                     }
                                 }
@@ -204,7 +204,7 @@ impl Mora {
             label(
                 ui,
                 note.left_center() + vec2(26., 0.),
-                "Добавляйте музыку в плейлист через меню трека.",
+                crate::i18n::tr("Добавляйте музыку в плейлист через меню трека.", "Add music to this playlist from the track menu."),
                 12.,
                 colors.muted,
                 w - 26.,
@@ -257,14 +257,14 @@ fn create_card(ui: &Ui, bounds: Rect, resp: &Response) {
     ui.painter().text(
         center + vec2(0., 18.),
         Align2::CENTER_CENTER,
-        "Новый плейлист",
+        crate::i18n::tr("Новый плейлист", "New playlist"),
         font("medium", 15.),
         colors.text,
     );
     ui.painter().text(
         center + vec2(0., 48.),
         Align2::CENTER_CENTER,
-        "Создать плейлист",
+        crate::i18n::tr("Создать плейлист", "Create playlist"),
         FontId::proportional(12.),
         colors.muted,
     );

@@ -85,7 +85,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     start + vec2(30., 17.),
-                    "Поверх других окон",
+                    crate::i18n::tr("Поверх других окон", "Always on top"),
                     icon::PUSH_PIN,
                     18.,
                     self.shell.mini.on_top,
@@ -100,7 +100,7 @@ impl Mora {
                     || icon_button(
                         ui,
                         start + vec2(76., 17.),
-                        "Развернуть",
+                        crate::i18n::tr("Развернуть", "Expand"),
                         icon::ARROWS_OUT_SIMPLE,
                         17.,
                         false,
@@ -110,7 +110,7 @@ impl Mora {
                     if icon_button(
                         ui,
                         right + vec2(-60., 17.),
-                        "Свернуть",
+                        crate::i18n::tr("Свернуть", "Minimize"),
                         icon::MINUS,
                         15.,
                         false,
@@ -119,7 +119,7 @@ impl Mora {
                     {
                         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                     }
-                    if icon_button(ui, right + vec2(-20., 17.), "Закрыть", icon::X, 15., false)
+                    if icon_button(ui, right + vec2(-20., 17.), crate::i18n::tr("Закрыть", "Close"), icon::X, 15., false)
                         .clicked()
                     {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -211,9 +211,9 @@ impl Mora {
                     ui,
                     pos - vec2(w / 2. + 21., 0.),
                     if muted {
-                        "Включить звук"
+                        crate::i18n::tr("Включить звук", "Unmute")
                     } else {
-                        "Выключить звук"
+                        crate::i18n::tr("Выключить звук", "Mute")
                     },
                     speaker,
                     17.,
@@ -241,7 +241,7 @@ impl Mora {
             if icon_button(
                 ui,
                 row - vec2(142., 0.),
-                "Нравится",
+                crate::i18n::tr("Нравится", "Like"),
                 icon::HEART,
                 20.,
                 liked,
@@ -255,8 +255,8 @@ impl Mora {
             }
         }
         for (x, step, name, ico) in [
-            (96., -1, "Предыдущий", icon::SKIP_BACK),
-            (0., 1, "Следующий", icon::SKIP_FORWARD),
+            (96., -1, crate::i18n::tr("Предыдущий", "Previous"), icon::SKIP_BACK),
+            (0., 1, crate::i18n::tr("Следующий", "Next"), icon::SKIP_FORWARD),
         ] {
             let p = row - vec2(x, 0.);
             let resp = hit(ui, Rect::from_center_size(p, Vec2::splat(34.)), name, name);
@@ -280,9 +280,9 @@ impl Mora {
             Rect::from_center_size(p, Vec2::splat(44.)),
             "mini-play",
             if paused {
-                "Слушать"
+                crate::i18n::tr("Слушать", "Play")
             } else {
-                "Пауза"
+                crate::i18n::tr("Пауза", "Pause")
             },
         );
         let r = resp.rect.shrink(2. * motion::press(&resp));

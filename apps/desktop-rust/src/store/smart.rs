@@ -94,7 +94,7 @@ impl Smart {
         [
             (
                 "workout",
-                "Зал / Бег 135–175 BPM",
+                crate::i18n::tr("Зал / Бег 135–175 BPM", "Workout / Running 135–175 BPM"),
                 Rules {
                     bpm_min: Some(135.),
                     bpm_max: Some(175.),
@@ -104,7 +104,7 @@ impl Smart {
             ),
             (
                 "night-chill",
-                "Ночной чилл < 100 BPM",
+                crate::i18n::tr("Ночной чилл < 100 BPM", "Night chill < 100 BPM"),
                 Rules {
                     bpm_max: Some(100.),
                     energy_max: Some(0.55),
@@ -113,7 +113,7 @@ impl Smart {
             ),
             (
                 "forgotten-likes",
-                "Забытые лайки 60+ дней",
+                crate::i18n::tr("Забытые лайки 60+ дней", "Forgotten likes · 60+ days"),
                 Rules {
                     liked: Some(true),
                     not_played_days: Some(60),
@@ -122,7 +122,7 @@ impl Smart {
             ),
             (
                 "dj-ready",
-                "Готово к идеальному сведению",
+                crate::i18n::tr("Готово к идеальному сведению", "Ready for a perfect mix"),
                 Rules {
                     min_rhythm: Some(0.45),
                     bpm_min: Some(80.),
@@ -187,7 +187,7 @@ impl Store {
     pub fn remove_smart(&self, smart: &Smart) -> Result<()> {
         anyhow::ensure!(
             smart.list.native,
-            "Исходный плейлист доступен только для чтения"
+            "{}", crate::i18n::tr("Исходный плейлист доступен только для чтения", "Original playlist is read-only")
         );
         self.db
             .execute("DELETE FROM smart_playlists WHERE id=?", [&smart.list.id])?;

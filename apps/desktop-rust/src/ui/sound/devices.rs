@@ -47,7 +47,7 @@ impl Devices {
 
     pub(super) fn show(&mut self, ui: &mut Ui, sound: &mut Sound, fallback: bool) {
         self.refresh(ui.ctx());
-        let title = "Устройство вывода";
+        let title = crate::i18n::tr("Устройство вывода", "Output device");
         let target = sound.output_device.as_str();
         let unavailable = self.refreshed.is_some()
             && !target.is_empty()
@@ -57,12 +57,12 @@ impl Devices {
             ui.painter().text(
                 r.right_center(),
                 Align2::RIGHT_CENTER,
-                DEFAULT_DEVICE.replacen("Как", "как", 1),
+                crate::i18n::label(DEFAULT_DEVICE).replacen("Как", "как", 1),
                 FontId::proportional(13.),
                 palette(ui.ctx()).text,
             );
         } else {
-            let mut list = vec![("", DEFAULT_DEVICE)];
+            let mut list = vec![("", crate::i18n::label(DEFAULT_DEVICE))];
             list.extend(self.names.iter().map(|name| (name.as_str(), name.as_str())));
             if !target.is_empty() && !list.iter().any(|(id, _)| *id == target) {
                 list.push((target, target));
@@ -75,33 +75,33 @@ impl Devices {
                 self.message = sound
                     .device_profiles
                     .contains_key(&device)
-                    .then(|| (Instant::now(), "Применён профиль EQ для устройства."));
+                    .then(|| (Instant::now(), crate::i18n::tr("Применён профиль EQ для устройства.", "Device EQ profile applied.")));
             }
         }
         if fallback || unavailable {
             ui.add_space(6.);
-            caption(ui, "Устройство недоступно. MORA попробует системный выход.");
+            caption(ui, crate::i18n::tr("Устройство недоступно. MORA попробует системный выход.", "Device unavailable. MORA will try the system output."));
         }
         ui.add_space(14.);
         let active = sound.device_profiles.contains_key(&sound.output_device);
         let label = if active {
-            "Обновить EQ для устройства"
+            crate::i18n::tr("Обновить EQ для устройства", "Update device EQ")
         } else {
-            "Запомнить EQ для устройства"
+            crate::i18n::tr("Запомнить EQ для устройства", "Save EQ for this device")
         };
         let button = row(ui, 225., 34.);
         if ghost(ui, button, label) {
             sound
                 .device_profiles
                 .insert(sound.output_device.clone(), sound.tone.clone());
-            self.message = Some((Instant::now(), "Профиль EQ сохранён для устройства."));
+            self.message = Some((Instant::now(), crate::i18n::tr("Профиль EQ сохранён для устройства.", "EQ profile saved for this device.")));
         }
         if active {
             ui.add_space(8.);
             let remove = row(ui, 119., 34.);
-            if ghost(ui, remove, "Отвязать EQ") {
+            if ghost(ui, remove, crate::i18n::tr("Отвязать EQ", "Unlink EQ")) {
                 sound.device_profiles.remove(&sound.output_device);
-                self.message = Some((Instant::now(), "Привязка EQ к устройству удалена."));
+                self.message = Some((Instant::now(), crate::i18n::tr("Привязка EQ к устройству удалена.", "EQ unlinked from device.")));
             }
         }
         if let Some((at, text)) = self.message {

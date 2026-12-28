@@ -33,7 +33,7 @@ impl Mora {
                 };
                 tokio::task::spawn_blocking(move || {
                     let bytes = serde_json::to_vec(&Archive::one(&list, &tracks, &origin)?)?;
-                    ensure!(bytes.len() <= 128 << 20, "Резервная копия больше 128 МБ");
+                    ensure!(bytes.len() <= 128 << 20, "{}", crate::i18n::tr("Резервная копия больше 128 МБ", "Backup exceeds 128 MB"));
                     std::fs::write(file.path(), bytes)?;
                     Ok(())
                 })
@@ -52,7 +52,7 @@ impl Mora {
         };
         match rx.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return,
-            Err(_) => self.player.error = "Экспорт прерван".into(),
+            Err(_) => self.player.error = crate::i18n::tr("Экспорт прерван", "Export interrupted").into(),
             Ok(Err(e)) => self.player.error = e.to_string(),
             Ok(Ok(())) => {}
         }

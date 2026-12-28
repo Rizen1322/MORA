@@ -62,7 +62,7 @@ impl Api {
     pub async fn enqueue(&self, device: &str, uri: &str) -> Result<()> {
         anyhow::ensure!(
             !device.is_empty() && super::valid_playback_uri(uri),
-            "Нужен трек или выпуск Spotify"
+            "{}", crate::i18n::tr("Нужен трек или выпуск Spotify", "Choose a Spotify track or episode")
         );
         let mut url = self.url("me/player/queue")?;
         url.query_pairs_mut()
@@ -77,11 +77,11 @@ impl Api {
         // The API queue belongs to the active device and may already have changed.
         anyhow::ensure!(
             value["currently_playing"]["uri"] == current,
-            "Очередь Spotify изменилась"
+            "{}", crate::i18n::tr("Очередь Spotify изменилась", "Spotify queue changed")
         );
         Ok(value["queue"]
             .as_array()
-            .context("Нет очереди Spotify")?
+            .context(crate::i18n::tr("Нет очереди Spotify", "No Spotify queue"))?
             .iter()
             .filter_map(|v| track(v, None))
             .collect())
@@ -90,7 +90,7 @@ impl Api {
         let data = self.get("me/player/devices", &[]).await?;
         Ok(data["devices"]
             .as_array()
-            .context("Нет устройств Spotify")?
+            .context(crate::i18n::tr("Нет устройств Spotify", "No Spotify devices"))?
             .iter()
             .filter(|v| v["is_restricted"] != true)
             .filter_map(|v| {
@@ -125,10 +125,10 @@ impl Api {
                 let songs = uris
                     .get(index..)
                     .filter(|s| !s.is_empty())
-                    .context("Не выбран трек Spotify")?;
+                    .context(crate::i18n::tr("Не выбран трек Spotify", "No Spotify track selected"))?;
                 anyhow::ensure!(
                     songs.iter().all(|u| super::valid_playback_uri(u)),
-                    "Неверная ссылка Spotify"
+                    "{}", crate::i18n::tr("Неверная ссылка Spotify", "Invalid Spotify link")
                 );
                 (
                     "play",
@@ -348,13 +348,13 @@ async fn monitor(
                                 if missed >= 3 {
                                     polling = false;
                                     let _ = out.send((generation, Err(Failure::Start(
-                                        "Spotify Connect не подтвердил запуск выбранного трека. Проверьте устройство и повторите запуск.".into()
+                                        crate::i18n::tr("Spotify Connect не подтвердил запуск выбранного трека. Проверьте устройство и повторите запуск.", "Spotify Connect did not confirm playback. Check the device and try again.").into()
                                     ))));
                                 } else {
                                     timer.reset_after(Duration::from_secs(1));
                                 }
                             } else if missed >= 3 {
-                                bail!("Воспроизведение на выбранном устройстве завершено");
+                                bail!(crate::i18n::tr("Воспроизведение на выбранном устройстве завершено", "Playback ended on the selected device"));
                             }
                         }
                         Err(e) => match e.downcast_ref::<Access>() {
@@ -417,7 +417,7 @@ async fn monitor(
             Err(e) => {
                 match e.downcast_ref::<Access>() {
                     Some(Access::Missing) if load => bail!(
-                        "Spotify Connect не нашёл устройство (404). Откройте Spotify и повторите запуск."
+                        "{}", crate::i18n::tr("Spotify Connect не нашёл устройство (404). Откройте Spotify и повторите запуск.", "Spotify Connect could not find the device (404). Open Spotify and try again.")
                     ),
                     Some(Access::Unauthorized | Access::NotRegistered(_)) => return Err(e),
                     Some(Access::Quota(_)) => polling = false,

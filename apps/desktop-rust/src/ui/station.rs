@@ -8,8 +8,8 @@ mod tuning;
 
 fn source_title(source: Channel) -> &'static str {
     match source {
-        Channel::Own => "Моя коллекция",
-        Channel::Yandex => "Яндекс Музыка",
+        Channel::Own => crate::i18n::tr("Моя коллекция", "My collection"),
+        Channel::Yandex => crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
         _ => source.name(),
     }
 }
@@ -84,7 +84,7 @@ impl Mora {
         let top = row(ui, w, height);
         let y = top.bottom() - 23. - title_size * 0.5;
         let mut title = text::LayoutJob::simple_singleline(
-            "Моя волна".into(),
+            crate::i18n::tr("Моя волна", "My Wave").into(),
             font("display", title_size),
             c.primary,
         );
@@ -98,9 +98,9 @@ impl Mora {
             c.primary,
         );
         let link = rect(pos2(top.right() - 87., y - 17.), 87., 34.);
-        let response = hit(ui, link, "wave-library", "Коллекция");
+        let response = hit(ui, link, "wave-library", crate::i18n::tr("Коллекция", "Collection"));
         let fg = blend(c.text, c.soft, motion::hover(&response));
-        label(ui, link.left_center(), "Коллекция", 13., fg, 70.);
+        label(ui, link.left_center(), crate::i18n::tr("Коллекция", "Collection"), 13., fg, 70.);
         glyph(
             ui,
             link.right_center() - vec2(7., 0.),
@@ -352,7 +352,7 @@ impl Mora {
         bold(
             ui,
             head.left_center(),
-            "Источник",
+            crate::i18n::tr("Источник", "Source"),
             16.,
             c.primary,
             r.width(),
@@ -362,15 +362,15 @@ impl Mora {
             let narrow = r.width() < 240.;
             let width = if narrow { 89. } else { 149. };
             let add = rect(head.right_top() - vec2(width, 4.), width, 29.);
-            let action = hit(ui, add, "connect-wave", "Подключить источник");
+            let action = hit(ui, add, "connect-wave", crate::i18n::tr("Подключить источник", "Connect a source"));
             let color = blend(c.text, c.soft, motion::hover(&action));
             ui.painter().text(
                 add.right_center(),
                 Align2::RIGHT_CENTER,
                 if narrow {
-                    "Подключить"
+                    crate::i18n::tr("Подключить", "Connect")
                 } else {
-                    "Подключить источник"
+                    crate::i18n::tr("Подключить источник", "Connect a source")
                 },
                 FontId::proportional(12.),
                 color,
@@ -431,7 +431,7 @@ impl Mora {
                     ui,
                     Rect::from_center_size(p, Vec2::splat(30.)),
                     "wave-storefront",
-                    "Открыть Яндекс Музыку",
+                    crate::i18n::tr("Открыть Яндекс Музыку", "Open Yandex Music"),
                 );
                 glyph(
                     ui,
@@ -482,7 +482,7 @@ impl Mora {
             if icon_button(
                 ui,
                 pill.right_center() - vec2(18., 0.),
-                "Отменить и вернуться к «Моей волне»",
+                crate::i18n::tr("Отменить и вернуться к «Моей волне»", "Cancel and return to My Wave"),
                 icon::X,
                 15.,
                 false,
@@ -496,15 +496,15 @@ impl Mora {
         let active = self.active_channel() == Some(self.choice.channel);
         let playing = active && !self.player.paused;
         let name = if playing {
-            "Пауза"
+            crate::i18n::tr("Пауза", "Pause")
         } else if active {
-            "Продолжить"
+            crate::i18n::tr("Продолжить", "Continue")
         } else if self.pending.is_some() {
-            "Подбираю музыку…"
+            crate::i18n::tr("Подбираю музыку…", "Picking music…")
         } else if self.choice.channel == Channel::Online {
-            "Включить радио"
+            crate::i18n::tr("Включить радио", "Start radio")
         } else {
-            "Поймать волну"
+            crate::i18n::tr("Поймать волну", "Catch the Wave")
         };
         let width = (ui
             .painter()
@@ -565,7 +565,7 @@ impl Mora {
         label(
             ui,
             summary.left_center() + vec2(13., 0.),
-            "Как собирается подборка?",
+            crate::i18n::tr("Как собирается подборка?", "How are tracks picked?"),
             12.,
             c.text,
             r.width() - 15.,
@@ -580,13 +580,13 @@ impl Mora {
         let ui = &mut child;
         ui.spacing_mut().item_spacing.y = 8.;
         let text = match self.choice.channel {
-            Channel::Own => "Лайки, дослушивания и пропуски влияют на следующие треки.",
-            Channel::Yandex => "Яндекс Музыка использует рекомендации вашего аккаунта.",
+            Channel::Own => crate::i18n::tr("Лайки, дослушивания и пропуски влияют на следующие треки.", "Likes, full plays and skips influence what plays next."),
+            Channel::Yandex => crate::i18n::tr("Яндекс Музыка использует рекомендации вашего аккаунта.", "Yandex Music uses your account recommendations."),
             Channel::Online => {
-                "MORA ищет похожую музыку в YouTube Music и SoundCloud и учитывает ваши оценки."
+                crate::i18n::tr("MORA ищет похожую музыку в YouTube Music и SoundCloud и учитывает ваши оценки.", "MORA finds similar music on YouTube Music and SoundCloud and takes your ratings into account.")
             }
             Channel::Spotify => {
-                "Подборка из доступного каталога, вашей библиотеки, недавних и часто прослушиваемых треков Spotify."
+                crate::i18n::tr("Подборка из доступного каталога, вашей библиотеки, недавних и часто прослушиваемых треков Spotify.", "Picks from the Spotify catalog, your library and tracks you've played recently or often.")
             }
         };
         ui.label(RichText::new(text).size(12.).color(c.text));
@@ -595,20 +595,20 @@ impl Mora {
                 self.mix_items(m, lists::menu::Section::Main);
                 None
             });
-            lists::menu::dropdown::<()>(ui, "Радио", 280., |m| {
-                if m.toggle("Радио после очереди", &mut self.wave_settings.continue_radio) {
+            lists::menu::dropdown::<()>(ui, crate::i18n::tr("Радио", "Radio"), 280., |m| {
+                if m.toggle(crate::i18n::tr("Радио после очереди", "Radio after queue"), &mut self.wave_settings.continue_radio) {
                     self.save_settings();
                 }
                 if self.choice.channel == Channel::Spotify {
-                    m.note("Волна Spotify использует только треки Spotify. Для продолжения нужен доступ к сервису.");
+                    m.note(crate::i18n::tr("Волна Spotify использует только треки Spotify. Для продолжения нужен доступ к сервису.", "Spotify Wave only plays Spotify tracks. You need access to Spotify to continue."));
                 } else {
-                    m.note("Поиск по названию и исполнителю прослушанных треков. Без сети продолжит локальная волна.");
+                    m.note(crate::i18n::tr("Поиск по названию и исполнителю прослушанных треков. Без сети продолжит локальная волна.", "Searches for music using titles and artists you've played. Your local Wave takes over offline."));
                 }
                 None
             });
             if self.pending.is_none()
                 && self.active_channel() != Some(self.choice.channel)
-                && lists::menu::chip(ui, icon::ARROW_CLOCKWISE, "Обновить подборку", false).clicked()
+                && lists::menu::chip(ui, icon::ARROW_CLOCKWISE, crate::i18n::tr("Обновить подборку", "Refresh picks"), false).clicked()
             {
                 self.preview();
             }

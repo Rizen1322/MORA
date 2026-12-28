@@ -49,8 +49,8 @@ fn pick(ui: &Ui, c: &Collection, response: Response) -> Option<Pick> {
     response.context_menu(|ui| {
         lists::menu::show(ui, &c.uri, 264., |m| {
             for (icon, title, add) in [
-                (icon::PLUS_CIRCLE, "Сохранить в Spotify", true),
-                (icon::MINUS_CIRCLE, "Убрать из Spotify", false),
+                (icon::PLUS_CIRCLE, crate::i18n::tr("Сохранить в Spotify", "Save to Spotify"), true),
+                (icon::MINUS_CIRCLE, crate::i18n::tr("Убрать из Spotify", "Remove from Spotify"), false),
             ] {
                 if m.item(icon, title) {
                     out = Some(Pick::Save(c.uri.clone(), add));
@@ -58,7 +58,7 @@ fn pick(ui: &Ui, c: &Collection, response: Response) -> Option<Pick> {
                 }
             }
             if let Some(url) = collection_link(&c.uri)
-                && m.item(icon::LINK, "Скопировать ссылку Spotify")
+                && m.item(icon::LINK, crate::i18n::tr("Скопировать ссылку Spotify", "Copy Spotify link"))
             {
                 m.ui.ctx().copy_text(url);
                 return Some(());
@@ -122,7 +122,7 @@ fn playlists(ui: &mut Ui, lists: &[Collection]) -> Option<Pick> {
             if icon_button(
                 ui,
                 r.right_center() - vec2(29., 0.),
-                "Открыть в Spotify",
+                crate::i18n::tr("Открыть в Spotify", "Open in Spotify"),
                 icon::ARROW_SQUARE_OUT,
                 18.,
                 false,
@@ -237,7 +237,7 @@ impl Mora {
                 view
             };
             let name = title(&view);
-            if home::section(ui, name, "Показать все") {
+            if home::section(ui, name, crate::i18n::tr("Показать все", "Show all")) {
                 self.spotify_pick(Pick::Shelf(view));
                 return;
             }

@@ -227,8 +227,8 @@ pub async fn search(t: &Track, token: Option<&str>) -> Result<Option<Sheet>> {
     let title = clean(&t.title);
     let artist = lead_artist(&t.artist);
     ensure!(
-        !title.is_empty() && !artist.is_empty() && artist != "Локальный файл",
-        "Для поиска нужны название и исполнитель"
+        !title.is_empty() && !artist.is_empty() && !matches!(artist, "Локальный файл" | "Local file"),
+        "{}", crate::i18n::tr("Для поиска нужны название и исполнитель", "Search requires a title and artist")
     );
     let client = catalog::client()?;
     let query = [("track_name", title.as_str()), ("artist_name", artist)];
@@ -245,15 +245,15 @@ pub async fn search(t: &Track, token: Option<&str>) -> Result<Option<Sheet>> {
             .send()
             .await
             .map_err(|e| e.without_url())
-            .context("LRCLIB недоступен")?;
+            .context(crate::i18n::tr("LRCLIB недоступен", "LRCLIB unavailable"))?;
         if r.status() == 404 {
             return Ok(Value::Null);
         }
         ensure!(
             r.status().is_success(),
-            "LRCLIB недоступен (HTTP {})",
+            "{}", crate::i18n::format_tr!("LRCLIB недоступен (HTTP {})", "LRCLIB unavailable (HTTP {})",
             r.status().as_u16()
-        );
+        ));
         catalog::read_json(r).await
     };
     let match_row = |v: &Value| matched(v, &title, artist, t.duration);

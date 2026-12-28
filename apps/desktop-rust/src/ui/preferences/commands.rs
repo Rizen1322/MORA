@@ -161,7 +161,7 @@ impl Combo {
             Key::ArrowDown => "↓",
             Key::ArrowLeft => "←",
             Key::ArrowRight => "→",
-            Key::Space => "Пробел",
+            Key::Space => crate::i18n::tr("Пробел", "Space"),
             k => k.symbol_or_name(),
         };
         command_label(&format!(
@@ -510,11 +510,12 @@ impl Mora {
         let c = palette(ui.ctx());
         let keys = &mut self.shell.prefs.commands;
         let mut reset = false;
-        group(ui, "Клавиши", |ui| {
+        group(ui, crate::i18n::tr("Клавиши", "Keys"), |ui| {
             for (i, (_, _, name, _, _)) in HOTKEYS.iter().enumerate() {
+                let name = crate::i18n::label(name);
                 let active = keys.editing == Some(i);
                 let combo = if active {
-                    "Нажмите клавишу…".to_string()
+                    crate::i18n::tr("Нажмите клавишу…", "Press a key…").to_string()
                 } else {
                     keys.bindings[i].label()
                 };
@@ -526,7 +527,7 @@ impl Mora {
                     .x
                     + 20.;
                 let button = rect(r.left_center() + vec2(16., -15.), width, 30.);
-                let resp = hit(ui, button, ("binding", i), "Изменить");
+                let resp = hit(ui, button, ("binding", i), crate::i18n::tr("Изменить", "Edit"));
                 if resp.clicked() {
                     keys.editing = (!active).then_some(i);
                     resp.surrender_focus();
@@ -560,9 +561,9 @@ impl Mora {
             }
             reset = action(
                 ui,
-                "Настройки клавиш",
-                "Занятые сочетания поменяются местами.",
-                "Сбросить",
+                crate::i18n::tr("Настройки клавиш", "Keyboard settings"),
+                crate::i18n::tr("Занятые сочетания поменяются местами.", "Existing shortcuts will swap places."),
+                crate::i18n::tr("Сбросить", "Reset"),
                 true,
             );
         });
@@ -571,7 +572,7 @@ impl Mora {
             keys.editing = None;
             self.save_settings();
         }
-        let text = "Нажмите на клавишу и затем новую комбинацию с Shift или Alt. Esc отменяет назначение. Alt + ← и Alt + → заняты навигацией. Перемещение в очереди работает, когда выбран трек.";
+        let text = crate::i18n::tr("Нажмите на клавишу и затем новую комбинацию с Shift или Alt. Esc отменяет назначение. Alt + ← и Alt + → заняты навигацией. Перемещение в очереди работает, когда выбран трек.", "Click a key, then press a new combination with Shift or Alt. Esc cancels. Alt + ← and Alt + → are reserved for navigation. Select a track to move it in the queue.");
         let hint = wrapped(
             ui,
             text,

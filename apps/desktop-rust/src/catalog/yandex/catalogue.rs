@@ -94,10 +94,10 @@ fn card(v: &Value, kind: Kind) -> Option<Card> {
     let (path, caption) = match kind {
         Kind::Artist => (
             format!("artist/{}", number(&v["id"])?),
-            "Исполнитель".into(),
+            crate::i18n::tr("Исполнитель", "Artist").into(),
         ),
         Kind::Album => {
-            let artist = v["artists"][0]["name"].as_str().unwrap_or("Альбом");
+            let artist = v["artists"][0]["name"].as_str().unwrap_or(crate::i18n::tr("Альбом", "Album"));
             let caption = number(&v["year"])
                 .map_or_else(|| artist.to_string(), |year| format!("{artist} · {year}"));
             (format!("album/{}", number(&v["id"])?), caption)
@@ -107,7 +107,7 @@ fn card(v: &Value, kind: Kind) -> Option<Card> {
             let author = v["owner"]["name"]
                 .as_str()
                 .or_else(|| v["owner"]["login"].as_str())
-                .unwrap_or("Плейлист");
+                .unwrap_or(crate::i18n::tr("Плейлист", "Playlist"));
             (
                 format!("users/{uid}/playlists/{}", number(&v["kind"])?),
                 author.into(),
@@ -172,7 +172,7 @@ fn artist_id(item: &Card) -> Result<&str> {
         .rsplit('/')
         .next()
         .filter(|v| links::number(v))
-        .context("Некорректный ID исполнителя")
+        .context(crate::i18n::tr("Некорректный ID исполнителя", "Invalid artist ID"))
 }
 
 fn artist_page(data: &Value, kind: Kind, page: u32) -> Results {
@@ -352,7 +352,7 @@ pub async fn discovery(accounts: &Accounts) -> Result<Discovery> {
     let albums = albums.unwrap_or_default();
     let tracks = tracks.unwrap_or_default();
     if albums.is_empty() && tracks.is_empty() {
-        anyhow::bail!("Яндекс Музыка не вернула новинки и чарт");
+        anyhow::bail!("{}", crate::i18n::tr("Яндекс Музыка не вернула новинки и чарт", "Yandex Music returned no new releases or charts"));
     }
     Ok(Discovery { albums, tracks })
 }
@@ -405,7 +405,7 @@ pub async fn load(accounts: &Accounts, view: View, page: u32) -> Result<Results>
                         .as_u64()
                         .or_else(|| info["artist"]["listeners"].as_u64())
                     {
-                        artist.caption = format!("{listeners} слушателей в месяц");
+                        artist.caption = crate::i18n::format_tr!("{listeners} слушателей в месяц", "{listeners} monthly listeners");
                     }
                     if artist.image.is_none() {
                         artist.image = item.image;

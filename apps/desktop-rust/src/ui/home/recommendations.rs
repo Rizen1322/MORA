@@ -113,9 +113,9 @@ impl Mora {
             ui,
             heading.left_center(),
             if source == Channel::Spotify {
-                "Для тебя · подборка MORA"
+                crate::i18n::tr("Для тебя · подборка MORA", "For you · MORA picks")
             } else {
-                "Для тебя"
+                crate::i18n::tr("Для тебя", "For you")
             },
             16.,
             c.primary,
@@ -163,27 +163,27 @@ impl Mora {
             let (message, button) = if !home.connected {
                 (
                     if source == Channel::Spotify {
-                        "Подключите Spotify, чтобы увидеть рекомендации."
+                        crate::i18n::tr("Подключите Spotify, чтобы увидеть рекомендации.", "Connect Spotify to see recommendations.")
                     } else {
-                        "Подключите Яндекс Музыку, чтобы увидеть рекомендации."
+                        crate::i18n::tr("Подключите Яндекс Музыку, чтобы увидеть рекомендации.", "Connect Yandex Music to see recommendations.")
                     },
-                    "Подключить",
+                    crate::i18n::tr("Подключить", "Connect"),
                 )
             } else if home.personal.is_some() || home.pending.is_some() {
-                ("Подбираем музыку…", "")
+                (crate::i18n::tr("Подбираем музыку…", "Picking music…"), "")
             } else if source == Channel::Spotify {
-                ("Пока нет треков в доступных разделах Spotify.", "")
+                (crate::i18n::tr("Пока нет треков в доступных разделах Spotify.", "No tracks in the available Spotify sections yet."), "")
             } else if home.failed {
-                ("Не удалось загрузить рекомендации.", "Повторить")
+                (crate::i18n::tr("Не удалось загрузить рекомендации.", "Could not load recommendations."), crate::i18n::tr("Повторить", "Retry"))
             } else if source == Channel::Online {
                 (
-                    "Послушайте несколько треков, чтобы появились рекомендации.",
+                    crate::i18n::tr("Послушайте несколько треков, чтобы появились рекомендации.", "Play a few tracks to get recommendations."),
                     "",
                 )
             } else if home.total == 0 {
-                ("Добавьте музыку в медиатеку, чтобы получить подборку.", "")
+                (crate::i18n::tr("Добавьте музыку в медиатеку, чтобы получить подборку.", "Add music to your library to get recommendations."), "")
             } else {
-                ("Пока нет подходящих треков.", "")
+                (crate::i18n::tr("Пока нет подходящих треков.", "No matching tracks yet."), "")
             };
             let width = ui.available_width();
             let stacked = width < 300. && !button.is_empty();

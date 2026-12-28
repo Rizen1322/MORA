@@ -21,7 +21,7 @@ impl Report {
         bold(
             ui,
             top.left_center(),
-            &format!("{} · {} треков", self.source, self.rows.len()),
+            &crate::i18n::format_tr!("{} · {} треков", "{} · {} tracks", self.source, self.rows.len()),
             20.,
             c.primary,
             w - 44.,
@@ -29,7 +29,7 @@ impl Report {
         if icon_button(
             ui,
             top.right_center() - vec2(16., 0.),
-            "Закрыть отчёт",
+            crate::i18n::tr("Закрыть отчёт", "Close report"),
             icon::X,
             18.,
             false,
@@ -49,15 +49,15 @@ impl Report {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(c.soft, format!("Найдено {matched}"));
-            ui.colored_label(rgb(0xe4b663), format!("Проверьте {uncertain}"));
-            ui.weak(format!("Не найдено {missing}"));
+            ui.colored_label(c.soft, crate::i18n::format_tr!("Найдено {matched}", "Matched {matched}"));
+            ui.colored_label(rgb(0xe4b663), crate::i18n::format_tr!("Проверьте {uncertain}", "Review {uncertain}"));
+            ui.weak(crate::i18n::format_tr!("Не найдено {missing}", "Missing {missing}"));
         });
         if self.partial {
-            ui.label("Источник вернул часть списка или в нём больше 5000 позиций.");
+            ui.label(crate::i18n::tr("Источник вернул часть списка или в нём больше 5000 позиций.", "The source returned a partial list or the list exceeds 5,000 items."));
             ui.checkbox(
                 &mut self.confirm_partial,
-                "Создать из доступной части списка",
+                crate::i18n::tr("Создать из доступной части списка", "Use the available part of the list"),
             );
         }
         ui.add_space(12.);
@@ -84,12 +84,12 @@ impl Report {
             });
         if self.rows.len() > PAGE {
             ui.horizontal(|ui| {
-                if ui.add_enabled(first > 0, Button::new("Назад")).clicked() {
+                if ui.add_enabled(first > 0, Button::new(crate::i18n::tr("Назад", "Back"))).clicked() {
                     self.page -= 1;
                 }
-                ui.label(format!("{}–{} из {}", first + 1, end, self.rows.len()));
+                ui.label(crate::i18n::format_tr!("{}–{} из {}", "{}–{} of {}", first + 1, end, self.rows.len()));
                 if ui
-                    .add_enabled(end < self.rows.len(), Button::new("Дальше"))
+                    .add_enabled(end < self.rows.len(), Button::new(crate::i18n::tr("Дальше", "Next")))
                     .clicked()
                 {
                     self.page += 1;
@@ -101,21 +101,21 @@ impl Report {
         if uncertain > 0 {
             ui.checkbox(
                 &mut self.with_uncertain,
-                format!("Добавить и непроверенные ({uncertain})"),
+                crate::i18n::format_tr!("Добавить и непроверенные ({uncertain})", "Include unverified matches ({uncertain})"),
             );
         }
         if missing > 0 {
             ui.weak(
-                "Пропущенные позиции можно найти вручную. Порядок треков и повторы сохранятся.",
+                crate::i18n::tr("Пропущенные позиции можно найти вручную. Порядок треков и повторы сохранятся.", "You can find missing items manually. Track order and duplicates will be preserved."),
             );
         }
         ui.add_space(8.);
         let target = lists.iter().find(|p| self.target.as_ref() == Some(&p.id));
         ComboBox::from_id_salt("import-target")
-            .selected_text(target.map_or("Новый плейлист", |p| &p.name))
+            .selected_text(target.map_or(crate::i18n::tr("Новый плейлист", "New playlist"), |p| &p.name))
             .width(w.min(320.))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.target, None, "Новый плейлист");
+                ui.selectable_value(&mut self.target, None, crate::i18n::tr("Новый плейлист", "New playlist"));
                 for p in lists.iter().filter(|p| p.native) {
                     ui.selectable_value(&mut self.target, Some(p.id.clone()), &p.name);
                 }
@@ -123,12 +123,12 @@ impl Report {
         if self.target.is_none() {
             ui.add(
                 TextEdit::singleline(&mut self.name)
-                    .hint_text("Название плейлиста")
+                    .hint_text(crate::i18n::tr("Название плейлиста", "Playlist name"))
                     .char_limit(200)
                     .desired_width(w.min(360.)),
             );
         } else {
-            ui.weak("Записи, уже добавленные в этот плейлист, будут пропущены.");
+            ui.weak(crate::i18n::tr("Записи, уже добавленные в этот плейлист, будут пропущены.", "Tracks already added to this playlist will be skipped."));
         }
         let count = matched + if self.with_uncertain { uncertain } else { 0 };
         let can_save = enabled
@@ -139,9 +139,9 @@ impl Report {
         ui.add_space(12.);
         let submit = row(ui, 244_f32.min(w), 38.);
         let text = if self.target.is_none() {
-            format!("Создать плейлист · {count}")
+            crate::i18n::format_tr!("Создать плейлист · {count}", "Create playlist · {count}")
         } else {
-            "Добавить в плейлист".into()
+            crate::i18n::tr("Добавить в плейлист", "Add to playlist").into()
         };
         if solid_button(
             ui,
@@ -188,7 +188,7 @@ impl Report {
                 bold(
                     ui,
                     top.left_center(),
-                    "Найти в медиатеке",
+                    crate::i18n::tr("Найти в медиатеке", "Search library"),
                     18.,
                     c.primary,
                     width - 36.,
@@ -196,7 +196,7 @@ impl Report {
                 if icon_button(
                     ui,
                     top.right_center() - vec2(16., 0.),
-                    "Закрыть",
+                    crate::i18n::tr("Закрыть", "Close"),
                     icon::X,
                     18.,
                     false,
@@ -212,7 +212,7 @@ impl Report {
                 ));
                 ui.add(
                     TextEdit::singleline(&mut self.query)
-                        .hint_text("Название или исполнитель")
+                        .hint_text(crate::i18n::tr("Название или исполнитель", "Title or artist"))
                         .desired_width(f32::INFINITY),
                 );
                 let q = self.query.to_lowercase().replace('ё', "е");
@@ -227,7 +227,7 @@ impl Report {
                     .collect();
                 hits.sort_by_key(|t| (&t.title, &t.artist, &t.id));
                 if hits.is_empty() {
-                    ui.weak("Совпадений нет. Измените запрос или добавьте файлы в медиатеку.");
+                    ui.weak(crate::i18n::tr("Совпадений нет. Измените запрос или добавьте файлы в медиатеку.", "No matches. Change your search or add files to your library."));
                 }
                 ScrollArea::vertical().max_height(365.).show(ui, |ui| {
                     for t in hits.into_iter().take(80) {
@@ -274,14 +274,14 @@ impl Row {
             };
         if let Some(t) = self.track(library) {
             let caption = match self.choice {
-                Some(Choice::Source(_)) => "Из плейлиста".to_owned(),
-                Some(Choice::Manual(_)) => "Выбрано вами".to_owned(),
+                Some(Choice::Source(_)) => crate::i18n::tr("Из плейлиста", "From playlist").to_owned(),
+                Some(Choice::Manual(_)) => crate::i18n::tr("Выбрано вами", "Your choice").to_owned(),
                 Some(Choice::Local(_, score)) => format!(
                     "{} · {score}%",
                     if self.uncertain() {
-                        "Проверьте"
+                        crate::i18n::tr("Проверьте", "Review")
                     } else {
-                        "Найдено"
+                        crate::i18n::tr("Найдено", "Matched")
                     }
                 ),
                 None => unreachable!(),
@@ -301,14 +301,14 @@ impl Row {
                 cell,
             );
         } else {
-            label(ui, match_pos, "Не найдено", 13., c.muted, cell);
+            label(ui, match_pos, crate::i18n::tr("Не найдено", "Missing"), 13., c.muted, cell);
         }
         let p = r.right_center() - vec2(17., 0.);
         if self.uncertain()
             && icon_button(
                 ui,
                 p - vec2(64., 0.),
-                "Принять вариант",
+                crate::i18n::tr("Принять вариант", "Accept match"),
                 icon::CHECK,
                 17.,
                 true,
@@ -319,7 +319,7 @@ impl Row {
             self.choice = Some(Choice::Manual(id));
         }
         if matches!(self.choice, Some(Choice::Local(..) | Choice::Manual(_)))
-            && icon_button(ui, p, "Не добавлять", icon::X, 17., false).clicked()
+            && icon_button(ui, p, crate::i18n::tr("Не добавлять", "Skip"), icon::X, 17., false).clicked()
         {
             self.choice = None;
         }
@@ -330,7 +330,7 @@ impl Row {
         icon_button(
             ui,
             p - vec2(32., 0.),
-            "Найти вручную",
+            crate::i18n::tr("Найти вручную", "Find manually"),
             icon::MAGNIFYING_GLASS,
             17.,
             false,

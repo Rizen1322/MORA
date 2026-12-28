@@ -129,7 +129,7 @@ impl Dialog {
                         label(
                             ui,
                             r.left_center() + vec2(38., 0.),
-                            "Новый плейлист",
+                            crate::i18n::tr("Новый плейлист", "New playlist"),
                             14.,
                             ink,
                             w - 48.,
@@ -267,18 +267,19 @@ impl Mora {
         let Some(dialog) = &mut self.lists.dialog else {
             return;
         };
-        if dialog.glass.prepare(ctx, Id::new("playlist-glass"), 10) {
-            return;
-        }
         let pick = dialog.pick;
         let delete = matches!(&dialog.op, Operation::Delete(_));
         let (title, ok) = match &dialog.op {
-            Operation::Delete(_) => ("Удалить плейлист?", "Удалить"),
-            Operation::Rename(_) => ("Переименовать плейлист", "Сохранить"),
-            Operation::Add { .. } if pick => ("Добавить в плейлист", ""),
-            Operation::Add { .. } => ("Новый плейлист", "Создать"),
+            Operation::Delete(_) => (crate::i18n::tr("Удалить плейлист?", "Delete playlist?"), crate::i18n::tr("Удалить", "Delete")),
+            Operation::Rename(_) => (crate::i18n::tr("Переименовать плейлист", "Rename playlist"), crate::i18n::tr("Сохранить", "Save")),
+            Operation::Add { .. } if pick => (crate::i18n::tr("Добавить в плейлист", "Add to playlist"), ""),
+            Operation::Add { .. } => (crate::i18n::tr("Новый плейлист", "New playlist"), crate::i18n::tr("Создать", "Create")),
         };
         let id = Id::new(("playlist-dialog", title));
+        // A separate foreground layer would paint the blur over the modal.
+        if dialog.glass.prepare(ctx, id, 10) {
+            return;
+        }
         let c = palette(ctx);
         let mut cancel = false;
         let mut submit = false;
@@ -296,15 +297,14 @@ impl Mora {
                 submit = target.is_some();
             } else if delete {
                 ui.label(
-                    RichText::new(format!(
-                        "Плейлист «{}» будет удалён. Треки останутся в медиатеке.",
+                    RichText::new(crate::i18n::format_tr!("Плейлист «{}» будет удалён. Треки останутся в медиатеке.", "“{}” will be deleted. Tracks will stay in your library.",
                         dialog.name
                     ))
                     .color(c.text)
                     .line_height(Some(21.)),
                 );
             } else {
-                submit = name_field(ui, &mut dialog.name, &mut dialog.focus, 120, "Название");
+                submit = name_field(ui, &mut dialog.name, &mut dialog.focus, 120, crate::i18n::tr("Название", "Title"));
             }
             if !dialog.error.is_empty() {
                 ui.add_space(8.);
@@ -314,7 +314,7 @@ impl Mora {
             let actions = row(ui, w, 42.);
             let offset = if pick {
                 0.
-            } else if ok == "Сохранить" {
+            } else if ok == crate::i18n::tr("Сохранить", "Save") {
                 134.
             } else {
                 110.
@@ -331,9 +331,9 @@ impl Mora {
                 "cancel-list",
                 "",
                 if pick {
-                    "Закрыть"
+                    crate::i18n::tr("Закрыть", "Close")
                 } else {
-                    "Отмена"
+                    crate::i18n::tr("Отмена", "Cancel")
                 },
                 false,
                 true,

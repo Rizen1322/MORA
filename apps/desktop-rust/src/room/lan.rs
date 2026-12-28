@@ -59,7 +59,7 @@ impl Server {
             }
         }
         Self::listen(38765, extras)
-            .map_err(|_| "Порт локальной комнаты занят или недоступен.".into())
+            .map_err(|_| crate::i18n::tr("Порт локальной комнаты занят или недоступен.", "Local room port busy or unavailable.").into())
     }
 
     fn listen(port: u16, extras: impl IntoIterator<Item = Ipv4Addr>) -> std::io::Result<Self> {
@@ -149,10 +149,17 @@ async fn respond(
             .strip_prefix("/join/")
             .filter(|code| valid_code(code))
     {
+        let lang = crate::i18n::tr("ru", "en");
+        let room = crate::i18n::tr("Комната", "Room");
+        let title = crate::i18n::tr("Код комнаты", "Room code");
+        let hint = crate::i18n::tr(
+            "В MORA откройте «Совместное прослушивание» и выберите локальную сеть. Введите адрес сервера из приглашения и код комнаты.",
+            "In MORA, open Listen Together and choose Local network. Enter the server address from the invitation and the room code.",
+        );
         let html = format!(
-            r#"<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MORA · Комната</title>
+            r#"<!doctype html><html lang="{lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MORA · {room}</title>
 <style>body{{margin:12vh auto;padding:24px;max-width:28rem;background:#111418;color:#fafafa;font:18px/1.5 system-ui}}strong{{font-size:36px;letter-spacing:.1em;color:#cff4cc}}</style>
-<h1>MORA</h1><p>Код комнаты</p><strong>{code}</strong><p>В MORA откройте «Совместное прослушивание» и выберите локальную сеть. Введите адрес сервера из приглашения и код комнаты.</p></html>"#
+<h1>MORA</h1><p>{title}</p><strong>{code}</strong><p>{hint}</p></html>"#
         );
         return Ok(Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")

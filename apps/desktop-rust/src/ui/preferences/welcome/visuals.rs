@@ -65,7 +65,47 @@ fn clock(ui: &Ui) -> f32 {
     ui.input(|i| i.time as f32)
 }
 
-pub(super) fn backdrop(ui: &Ui, r: Rect, opening: bool) {
+// Use the web guide's album art when the library is still empty.
+const INTRO_ART: [&str; 8] = [
+    "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/886443919266.jpg/400x400bb.jpg",
+    "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/98/f3/dd/98f3dd8f-b5b4-d6a1-849c-795130748b81/cover.jpg/400x400bb.jpg",
+    "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/6f/bc/e6/6fbce6c4-c38c-72d8-4fd0-66cfff32f679/20UMGIM12176.rgb.jpg/400x400bb.jpg",
+    "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/22/c2/4c/22c24c22-5e2f-cbe6-8d6a-bc17941f5db1/cover.jpg/400x400bb.jpg",
+    "https://is1-ssl.mzstatic.com/image/thumb/Music128/v4/39/25/2d/39252d65-2d50-b991-0962-f7a98a761271/00602517483507.rgb.jpg/400x400bb.jpg",
+    "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/47/14/05/471405de-eaac-2aec-7572-bd2dc493ad69/cover.jpg/400x400bb.jpg",
+    "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/a8/2e/b4/a82eb490-f30a-a321-461a-0383c88fec95/15UMGIM23316.rgb.jpg/400x400bb.jpg",
+    "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/9c/db/3e/9cdb3e26-0251-7fd0-87d5-59036d8bc8b8/3617382019741.png/400x400bb.jpg",
+];
+
+fn cover(
+    painter: &Painter,
+    uri: &str,
+    center: Pos2,
+    size: f32,
+    tilt: emath::Rot2,
+    tint: Color32,
+) -> bool {
+    let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
+    let Ok(load::TexturePoll::Ready { texture }) =
+        painter
+            .ctx()
+            .try_load_texture(uri, options, Default::default())
+    else {
+        return false;
+    };
+    let crop = Vec2::splat(texture.size.min_elem()) / texture.size;
+    let mut mesh = Mesh::with_texture(texture.id);
+    mesh.add_rect_with_uv(
+        Rect::from_center_size(center, Vec2::splat(size)),
+        Rect::from_center_size(pos2(0.5, 0.5), crop),
+        tint,
+    );
+    mesh.rotate(tilt, center);
+    painter.add(Shape::mesh(mesh));
+    true
+}
+
+pub(super) fn backdrop(ui: &Ui, r: Rect, opening: bool, app: &Mora) {
     let t = clock(ui);
     let mut mesh = Mesh::default();
     for y in 0..=16 {
@@ -97,13 +137,39 @@ pub(super) fn backdrop(ui: &Ui, r: Rect, opening: bool) {
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(body));
     let size = (w * 0.31).clamp(124., 154.);
     let stride = size + 13.;
+    let mut covers = Vec::new();
+    for track in app.tracks.iter().take(128) {
+        if let Some(uri) = app.cover_uri(ui, track)
+            && !covers.contains(&uri)
+        {
+            covers.push(uri);
+            if covers.len() == 12 {
+                break;
+            }
+        }
+    }
+    if covers.is_empty() {
+        covers.extend(INTRO_ART.map(std::borrow::Cow::Borrowed));
+    }
     for i in -2..=2 {
-        let shift = (t * (14. + 2. * i as f32)).rem_euclid(stride);
+        let scroll = t * (14. + 2. * i as f32) / stride;
+        let shift = scroll.fract() * stride;
         for j in -3..=3 {
             let d = vec2(i as f32 * stride, j as f32 * stride + shift);
             let tilt = emath::Rot2::from_angle(-0.15);
             let p = body.center() + tilt * d;
             let alpha = (1. - (p - body.center()).length() / w).clamp(0., 1.);
+            let index = (i * 3 + j - scroll.floor() as i32).rem_euclid(covers.len() as i32);
+            if cover(
+                &painter,
+                &covers[index as usize],
+                p,
+                size,
+                tilt,
+                wash((210. * alpha) as u8),
+            ) {
+                continue;
+            }
             let point = |u: f32, v: f32| p + tilt * vec2((u - 0.5) * size, (v - 0.5) * size);
             painter.add(Shape::convex_polygon(
                 vec![point(0., 0.), point(1., 0.), point(1., 1.), point(0., 1.)],
@@ -124,7 +190,15 @@ pub(super) fn backdrop(ui: &Ui, r: Rect, opening: bool) {
     }
 }
 
-pub(super) fn record(ui: &Ui, p: Pos2, size: f32, i: usize, selected: bool, hover: f32) {
+pub(super) fn record(
+    ui: &Ui,
+    p: Pos2,
+    size: f32,
+    i: usize,
+    selected: bool,
+    hover: f32,
+    uri: Option<&str>,
+) {
     let angle = [-0.16, -0.05, 0.055, 0.16][i % 4] * (1. - hover);
     let center = p + vec2(
         size * 0.5,
@@ -145,23 +219,25 @@ pub(super) fn record(ui: &Ui, p: Pos2, size: f32, i: usize, selected: bool, hove
             },
         ),
     ));
-    painter.circle_filled(center, size * 0.37, rgb(0x111111));
-    for n in 0..=5 {
-        painter.circle_stroke(
-            center,
-            size * (0.37 - n as f32 * 0.044),
-            Stroke::new(0.75_f32, wash(if n == 0 { 86 } else { 36 })),
+    if !uri.is_some_and(|uri| cover(painter, uri, center, size - 2., tilt, Color32::WHITE)) {
+        painter.circle_filled(center, size * 0.37, rgb(0x111111));
+        for n in 0..=5 {
+            painter.circle_stroke(
+                center,
+                size * (0.37 - n as f32 * 0.044),
+                Stroke::new(0.75_f32, wash(if n == 0 { 86 } else { 36 })),
+            );
+        }
+        painter.circle_filled(center, size * 0.116, rgb(0xc3c3c3));
+        painter.text(
+            at(0., -0.02),
+            Align2::CENTER_CENTER,
+            "MORA",
+            font("display", size * 0.041),
+            Color32::BLACK,
         );
+        painter.circle_filled(at(0., 0.035), 1., Color32::BLACK);
     }
-    painter.circle_filled(center, size * 0.116, rgb(0xc3c3c3));
-    painter.text(
-        at(0., -0.02),
-        Align2::CENTER_CENTER,
-        "MORA",
-        font("display", size * 0.041),
-        Color32::BLACK,
-    );
-    painter.circle_filled(at(0., 0.035), 1., Color32::BLACK);
     let heart = at(0.355, 0.355);
     painter.circle_filled(
         heart,
@@ -192,10 +268,15 @@ pub(super) fn themes(ui: &mut Ui, current: &mut Mode) {
     let size = (w - 36.) / 4.;
     let r = row(ui, w, 141.);
     for (i, (mode, name, bg, ink)) in [
-        (Mode::Dark, "Тёмная", 0x202020, 0x444444),
+        (Mode::Dark, tr("Тёмная", "Dark"), 0x202020, 0x444444),
         (Mode::Amoled, "AMOLED", 0x000000, 0x111111),
-        (Mode::Dynamic, "По обложке", 0x323232, 0x555555),
-        (Mode::Light, "Светлая", 0xededed, 0xcacaca),
+        (
+            Mode::Dynamic,
+            tr("По обложке", "Cover colors"),
+            0x323232,
+            0x555555,
+        ),
+        (Mode::Light, tr("Светлая", "Light"), 0xededed, 0xcacaca),
     ]
     .into_iter()
     .enumerate()
@@ -291,9 +372,9 @@ pub(super) fn diagram(ui: &Ui, p: Pos2, w: f32, mode: usize) {
     for i in 0..2 {
         let c = if i == 0 { wash(150) } else { wash(171) };
         let caption = if i == 0 {
-            "Текущий трек"
+            tr("Текущий трек", "Current track")
         } else {
-            "Следующий трек"
+            tr("Следующий трек", "Next track")
         };
         painter.text(
             p + vec2(i as f32 * w, -82.),
@@ -319,9 +400,18 @@ pub(super) fn diagram(ui: &Ui, p: Pos2, w: f32, mode: usize) {
         }
     }
     let text = [
-        "MORA подбирает DJ-приём и точку перехода по ритму и структуре треков.",
-        "Один трек затихает, пока другой набирает громкость. Темп не меняется.",
-        "Следующий трек начинается после текущего.",
+        tr(
+            "MORA подбирает DJ-приём и точку перехода по ритму и структуре треков.",
+            "MORA uses the rhythm and structure of both tracks to choose a DJ technique and a transition point.",
+        ),
+        tr(
+            "Один трек затихает, пока другой набирает громкость. Темп не меняется.",
+            "One track fades out as the next fades in. The tempo stays the same.",
+        ),
+        tr(
+            "Следующий трек начинается после текущего.",
+            "The next track starts when the current one ends.",
+        ),
     ][mode];
     let hint = wrapped(ui, text, FontId::proportional(14.), rgb(0xf4f4f4), w, 20.);
     painter.hline(p.x..=p.x + w, p.y + 84. + hint.size().y, line);

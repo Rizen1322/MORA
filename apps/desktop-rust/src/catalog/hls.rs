@@ -12,7 +12,7 @@ fn parse(base: &Url, bytes: &[u8], quality: Quality) -> Result<Manifest> {
         let url = base.join(path)?;
         ensure!(
             allowed(&url, Catalog::SoundCloud.hosts()),
-            "Неверный адрес сегмента"
+            "{}", crate::i18n::tr("Неверный адрес сегмента", "Invalid segment URL")
         );
         Ok(url)
     };
@@ -20,13 +20,13 @@ fn parse(base: &Url, bytes: &[u8], quality: Quality) -> Result<Manifest> {
     ensure!(
         !text.lines().any(|s| s.starts_with("#EXT-X-SESSION-KEY")
             || s.starts_with("#EXT-X-KEY:") && !s.starts_with("#EXT-X-KEY:METHOD=NONE")),
-        "Зашифрованный поток не поддерживается"
+        "{}", crate::i18n::tr("Зашифрованный поток не поддерживается", "Encrypted streams are unsupported")
     );
     let (rest, playlist) =
-        m3u8_rs::parse_playlist(bytes).map_err(|_| anyhow::anyhow!("Неверный плейлист HLS"))?;
+        m3u8_rs::parse_playlist(bytes).map_err(|_| anyhow::anyhow!("{}", crate::i18n::tr("Неверный плейлист HLS", "Invalid HLS playlist")))?;
     ensure!(
         rest.iter().all(u8::is_ascii_whitespace),
-        "Неполный плейлист HLS"
+        "{}", crate::i18n::tr("Неполный плейлист HLS", "Incomplete HLS playlist")
     );
     match playlist {
         Playlist::MasterPlaylist(master) => {
@@ -35,13 +35,13 @@ fn parse(base: &Url, bytes: &[u8], quality: Quality) -> Result<Manifest> {
                 .iter()
                 .filter(|v| !v.is_i_frame && v.resolution.is_none())
                 .max_by_key(|v| quality.rank(v.bandwidth))
-                .context("Нет звуковой дорожки HLS")?;
+                .context(crate::i18n::tr("Нет звуковой дорожки HLS", "No HLS audio track"))?;
             Ok(Manifest::Variant(url(&audio.uri)?))
         }
         Playlist::MediaPlaylist(list) => {
             ensure!(
                 list.end_list && (1..=4096).contains(&list.segments.len()),
-                "Нужна конечная звуковая дорожка HLS"
+                "{}", crate::i18n::tr("Нужна конечная звуковая дорожка HLS", "A finite HLS audio track is required")
             );
             let mut parts = vec![];
             for segment in list.segments {
@@ -49,12 +49,12 @@ fn parse(base: &Url, bytes: &[u8], quality: Quality) -> Result<Manifest> {
                     segment.key.is_none_or(|k| k.method == KeyMethod::None)
                         && !segment.discontinuity
                         && segment.byte_range.is_none(),
-                    "Неподдерживаемый тип сегмента"
+                    "{}", crate::i18n::tr("Неподдерживаемый тип сегмента", "Unsupported segment type")
                 );
                 if let Some(map) = segment.map {
                     ensure!(
                         map.byte_range.is_none() && parts.is_empty(),
-                        "Неожиданная смена контейнера HLS"
+                        "{}", crate::i18n::tr("Неожиданная смена контейнера HLS", "Unexpected HLS container change")
                     );
                     parts.push(url(&map.uri)?);
                 }
@@ -76,7 +76,7 @@ pub async fn open(
         while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
             ensure!(
                 body.len() + bytes.len() <= 1024 * 1024,
-                "Слишком большой плейлист HLS"
+                "{}", crate::i18n::tr("Слишком большой плейлист HLS", "HLS playlist too large")
             );
             body.extend_from_slice(&bytes);
         }
@@ -112,7 +112,7 @@ pub async fn open(
             }
         }
     }
-    bail!("Слишком много вложенных плейлистов HLS")
+    bail!("{}", crate::i18n::tr("Слишком много вложенных плейлистов HLS", "Too many nested HLS playlists"))
 }
 
 #[test]

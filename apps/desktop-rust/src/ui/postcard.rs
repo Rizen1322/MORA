@@ -94,7 +94,7 @@ impl Mora {
             display(
                 ui,
                 heading.left_center(),
-                "Музыкальная открытка",
+                crate::i18n::tr("Музыкальная открытка", "Music postcard"),
                 21_f32.min(width / 15.),
                 c.primary,
                 width,
@@ -136,7 +136,7 @@ impl Mora {
                 rect(actions.right_top() - vec2(257., 0.), 104., 42.),
                 "close-postcard",
                 "",
-                "Закрыть",
+                crate::i18n::tr("Закрыть", "Close"),
                 false,
                 !saving,
             );
@@ -147,11 +147,11 @@ impl Mora {
                 "save-postcard",
                 icon::DOWNLOAD_SIMPLE,
                 if saving {
-                    "Сохраняю…"
+                    crate::i18n::tr("Сохраняю…", "Saving…")
                 } else if pending {
-                    "Загрузка…"
+                    crate::i18n::tr("Загрузка…", "Loading…")
                 } else {
-                    "Сохранить"
+                    crate::i18n::tr("Сохранить", "Save")
                 },
                 true,
                 !saving && !pending,
@@ -234,7 +234,7 @@ impl Postcard {
         label(
             ui,
             styles.left_center(),
-            "Оформление",
+            crate::i18n::tr("Оформление", "Appearance"),
             14.,
             c.primary,
             w - 120.,
@@ -245,7 +245,7 @@ impl Postcard {
                 ui,
                 Rect::from_center_size(p, Vec2::splat(34.)),
                 ("paper", i),
-                name,
+                crate::i18n::label(name),
             );
             if resp.clicked() {
                 self.card.paper = i;
@@ -270,9 +270,9 @@ impl Postcard {
             "postcard-preview",
             if playing { icon::STOP } else { icon::PLAY },
             if playing {
-                "Стоп"
+                crate::i18n::tr("Стоп", "Stop")
             } else {
-                "Послушать"
+                crate::i18n::tr("Послушать", "Listen")
             },
             false,
             available,
@@ -317,7 +317,7 @@ impl Postcard {
         label(
             ui,
             caption.left_center(),
-            "Строка",
+            crate::i18n::tr("Строка", "Line"),
             14.,
             c.primary,
             w - 135.,
@@ -327,7 +327,7 @@ impl Postcard {
                 ui,
                 rect(caption.right_top() - vec2(132., 0.), 132., 22.),
                 "choose-line",
-                "Локальный текст песни",
+                crate::i18n::tr("Локальный текст песни", "Local lyrics"),
             );
             ui.painter().text(
                 caption.right_center(),
@@ -335,7 +335,7 @@ impl Postcard {
                 if self.loading.is_some() {
                     "…"
                 } else {
-                    "Выбрать из текста"
+                    crate::i18n::tr("Выбрать из текста", "Choose from lyrics")
                 },
                 FontId::proportional(13.),
                 blend(c.accent, c.soft, motion::hover(&action)),
@@ -346,12 +346,12 @@ impl Postcard {
         }
         if let Some(lines) = &self.lines {
             if lines.is_empty() {
-                ui.small("Текст недоступен. Впишите строку сами.");
+                ui.small(crate::i18n::tr("Текст недоступен. Впишите строку сами.", "Lyrics unavailable. Type a line yourself."));
             } else {
                 let mut selected = None;
                 ComboBox::from_id_salt("postcard-line")
                     .width(w)
-                    .selected_text("Выбрать строку")
+                    .selected_text(crate::i18n::tr("Выбрать строку", "Choose a line"))
                     .show_ui(ui, |ui| {
                         for (i, (text, at)) in lines.iter().enumerate() {
                             let title = at
@@ -374,7 +374,7 @@ impl Postcard {
         field(ui, &mut self.card.quote, false);
         ui.add_space(16.);
         let caption = row(ui, w, 21.);
-        label(ui, caption.left_center(), "Послание", 14., c.primary, w);
+        label(ui, caption.left_center(), crate::i18n::tr("Послание", "Message"), 14., c.primary, w);
         ui.add_space(8.);
         field(ui, &mut self.card.message, true);
         ui.add_space(15.);
@@ -383,9 +383,9 @@ impl Postcard {
             ui,
             footer.left_center(),
             if local {
-                "PNG без звука. Фрагмент можно послушать здесь."
+                crate::i18n::tr("PNG без звука. Фрагмент можно послушать здесь.", "PNG has no audio. You can listen to the clip here.")
             } else {
-                "PNG без звука. Прослушивание доступно для файлов."
+                crate::i18n::tr("PNG без звука. Прослушивание доступно для файлов.", "PNG has no audio. Previews are available for local files.")
             },
             11.5,
             c.text,
@@ -441,10 +441,10 @@ impl Postcard {
                 Err(mpsc::TryRecvError::Empty) => {}
                 result => {
                     self.notice = match result {
-                        Ok(Ok(true)) => "Открытка сохранена.".into(),
+                        Ok(Ok(true)) => crate::i18n::tr("Открытка сохранена.", "Postcard saved.").into(),
                         Ok(Ok(false)) => String::new(),
                         Ok(Err(message)) => message,
-                        _ => "Не удалось сохранить открытку.".into(),
+                        _ => crate::i18n::tr("Не удалось сохранить открытку.", "Could not save postcard.").into(),
                     };
                     self.saving = None;
                 }
@@ -468,7 +468,7 @@ impl Postcard {
                 .take(80)
                 .collect::<String>();
             let path = rfd::AsyncFileDialog::new()
-                .set_title("Сохранить открытку")
+                .set_title(crate::i18n::tr("Сохранить открытку", "Save postcard"))
                 .set_file_name(format!("MORA - {title}.png"))
                 .add_filter("PNG", &["png"])
                 .save_file()
@@ -497,11 +497,11 @@ fn field(ui: &mut Ui, text: &mut String, note: bool) {
         TextEdit::multiline(text)
             .desired_rows(3)
             .char_limit(220)
-            .hint_text("Слушаю и думаю о тебе…")
+            .hint_text(crate::i18n::tr("Слушаю и думаю о тебе…", "Listening and thinking of you…"))
     } else {
         TextEdit::singleline(text)
             .char_limit(120)
-            .hint_text("Любимая строчка")
+            .hint_text(crate::i18n::tr("Любимая строчка", "Favorite line"))
     };
     let mut child = ui.new_child(UiBuilder::new().max_rect(r));
     child.shrink_clip_rect(r.shrink(1.));

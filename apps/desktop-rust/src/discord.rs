@@ -87,7 +87,7 @@ impl Presence {
                 discord_show_github: v["discordShowGithub"] != false,
             },
             sender: None,
-            status: watch::channel("Discord отключён").1,
+            status: watch::channel(crate::i18n::tr("Discord отключён", "Discord disconnected")).1,
             worker: None,
             cover_cache: HashMap::new(),
             cover_pending: HashSet::new(),
@@ -142,7 +142,7 @@ impl Presence {
         } else {
             let (tx, rx) = watch::channel(next);
             self.sender = Some(tx);
-            let (status, updates) = watch::channel("Подключение к Discord…");
+            let (status, updates) = watch::channel(crate::i18n::tr("Подключение к Discord…", "Connecting to Discord…"));
             self.status = updates;
             self.worker = Some(tokio::spawn(ipc::run(rx, status)));
         }
@@ -311,13 +311,14 @@ pub(crate) async fn resolve_public_cover(artist: &str, title: &str) -> Option<St
 pub(crate) fn style(plan: &Value) -> &str {
     plan["debug"]["djLab"]["name"]
         .as_str()
+        .map(crate::i18n::automix::label)
         .unwrap_or_else(|| match plan["method"].as_str() {
-            Some("beatmatch_blend") => "Сведение по битам",
-            Some("tempo_bridge") => "Мост темпа",
-            Some("gapless") => "Бесшовный переход",
-            Some("echo_out") => "Эхо-выход",
-            Some("skip_fade") => "Быстрый переход",
-            _ => "Кроссфейд",
+            Some("beatmatch_blend") => crate::i18n::tr("Сведение по битам", "Beat matching"),
+            Some("tempo_bridge") => crate::i18n::tr("Мост темпа", "Tempo bridge"),
+            Some("gapless") => crate::i18n::tr("Бесшовный переход", "Seamless transition"),
+            Some("echo_out") => crate::i18n::tr("Эхо-выход", "Echo out"),
+            Some("skip_fade") => crate::i18n::tr("Быстрый переход", "Quick transition"),
+            _ => crate::i18n::tr("Кроссфейд", "Crossfade"),
         })
 }
 
@@ -342,14 +343,14 @@ fn activity_with_cover(
     {
         return Value::Null;
     }
-    let artist = display(&t.artist, "Неизвестный исполнитель");
+    let artist = display(&t.artist, crate::i18n::tr("Неизвестный исполнитель", "Unknown artist"));
     let state = if p.paused {
-        display(&format!("{artist} · На паузе"), "")
+        display(&crate::i18n::format_tr!("{artist} · На паузе", "{artist} · Paused"), "")
     } else {
         artist
     };
     let label = if p.paused {
-        "MORA · На паузе".to_owned()
+        crate::i18n::tr("MORA · На паузе", "MORA · Paused").to_owned()
     } else if cfg.discord_show_style
         && let Some(plan) = p.local.as_ref().and_then(|s| s.active_plan())
     {
@@ -388,7 +389,7 @@ fn activity_with_cover(
     }
     if cfg.discord_show_github {
         value["buttons"] =
-            json!([{"label":"MORA на GitHub","url":"https://github.com/Rizen1322/MORA"}]);
+            json!([{"label":crate::i18n::tr("MORA на GitHub", "MORA on GitHub"),"url":"https://github.com/Rizen1322/MORA"}]);
     }
     value
 }

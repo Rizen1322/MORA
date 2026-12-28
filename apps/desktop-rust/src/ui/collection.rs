@@ -344,7 +344,7 @@ impl Mora {
             label(
                 ui,
                 message.left_center() + vec2(12., 0.),
-                "Отмечайте треки сердцем — здесь будет ваша личная коллекция.",
+                crate::i18n::tr("Отмечайте треки сердцем — здесь будет ваша личная коллекция.", "Tap the heart on a track to add it to your personal collection."),
                 14.,
                 colors.text,
                 w - 24.,
@@ -357,7 +357,7 @@ impl Mora {
                 button,
                 "disliked",
                 icon::THUMBS_DOWN,
-                &format!("Не нравится · {dislikes}"),
+                &crate::i18n::format_tr!("Не нравится · {dislikes}", "Dislikes · {dislikes}"),
                 false,
                 true,
             ) {

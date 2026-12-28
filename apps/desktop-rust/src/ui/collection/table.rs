@@ -23,7 +23,7 @@ fn added(timestamp: i64) -> String {
         "нояб.",
         "дек.",
     ];
-    format!("{} {}", d.day(), MONTHS[d.month() as usize - 1])
+    format!("{} {}", d.day(), crate::i18n::label(MONTHS[d.month() as usize - 1]))
 }
 
 struct Columns {
@@ -106,20 +106,20 @@ impl Columns {
         );
         glyph(ui, p + vec2(self.cover / 2., 0.), "#", 11., colors.muted);
         for (x, to, text, key) in [
-            (self.cover, self.album, "Название", Sort::Title),
-            (self.album, self.beat, "Альбом", Sort::Album),
-            (self.beat, self.date, "BPM · тон", Sort::Bpm),
+            (self.cover, self.album, crate::i18n::tr("Название", "Title"), Sort::Title),
+            (self.album, self.beat, crate::i18n::tr("Альбом", "Album"), Sort::Album),
+            (self.beat, self.date, crate::i18n::tr("BPM · тон", "BPM · key"), Sort::Bpm),
             (
                 self.date,
                 self.duration,
                 if fav {
-                    "Нравится"
+                    crate::i18n::tr("Нравится", "Like")
                 } else {
-                    "Добавлен"
+                    crate::i18n::tr("Добавлен", "Added")
                 },
                 Sort::Added,
             ),
-            (self.duration, self.actions, "Время", Sort::Duration),
+            (self.duration, self.actions, crate::i18n::tr("Время", "Time"), Sort::Duration),
         ] {
             if to <= x {
                 continue;
@@ -201,7 +201,7 @@ impl Columns {
         if self.beat < self.date {
             let mut compatible = false;
             let text = if !t.available {
-                "Недоступен".into()
+                crate::i18n::tr("Недоступен", "Unavailable").into()
             } else if let Some(a) = &t.features {
                 let bpm = a.bpm.map_or_else(|| "—".into(), |v| format!("{v:.0}"));
                 if !active
@@ -231,7 +231,7 @@ impl Columns {
             label(ui, pos, &text, 12., color, 94.);
             if compatible {
                 ui.interact(rect(pos - vec2(0., 10.), 94., 20.), ui.id().with(("compat", &t.id)), Sense::hover())
-                    .on_hover_text("Гармонически совместим с текущим треком");
+                    .on_hover_text(crate::i18n::tr("Гармонически совместим с текущим треком", "Harmonically compatible with the current track"));
             }
         }
         if self.date < self.duration {
@@ -287,9 +287,9 @@ fn selection(
         "select",
         "",
         if active {
-            "Готово"
+            crate::i18n::tr("Готово", "Done")
         } else {
-            "Выбрать треки"
+            crate::i18n::tr("Выбрать треки", "Select tracks")
         },
         false,
         true,
@@ -310,9 +310,9 @@ fn selection(
             "select-all",
             "",
             if all {
-                "Снять выбор"
+                crate::i18n::tr("Снять выбор", "Deselect")
             } else {
-                "Выбрать все"
+                crate::i18n::tr("Выбрать все", "Select all")
             },
             false,
             true,
@@ -326,7 +326,7 @@ fn selection(
         label(
             ui,
             area.right_center() + vec2(12., 0.),
-            &format!("Выбрано {count}"),
+            &crate::i18n::format_tr!("Выбрано {count}", "Selected {count}"),
             12.,
             colors.text,
             99.,
@@ -338,13 +338,13 @@ fn selection(
             r.min + vec2(320., 2.)
         };
         for (name, width, enabled, action) in [
-            ("В очередь", 91., allow_queue, Pick::Queue),
-            ("В плейлист", 99., true, Pick::List),
+            (crate::i18n::tr("В очередь", "Queue"), 91., allow_queue, Pick::Queue),
+            (crate::i18n::tr("В плейлист", "Add to playlist"), 99., true, Pick::List),
             (
                 if hidden {
-                    "Вернуть"
+                    crate::i18n::tr("Вернуть", "Restore")
                 } else {
-                    "Скрыть"
+                    crate::i18n::tr("Скрыть", "Hide")
                 },
                 82.,
                 true,
@@ -435,15 +435,15 @@ impl Mora {
         if indices.is_empty() {
             let r = row(ui, w, 75.);
             let msg = if fav {
-                "Ничего не нашлось. Попробуйте другое название."
+                crate::i18n::tr("Ничего не нашлось. Попробуйте другое название.", "No matches. Try another title.")
             } else if b.filters.duplicates {
-                "Дубликатов не найдено."
+                crate::i18n::tr("Дубликатов не найдено.", "No duplicates found.")
             } else if b.tab == Tab::Hidden {
-                "Нет скрытых треков"
+                crate::i18n::tr("Нет скрытых треков", "No hidden tracks")
             } else if list.is_empty() {
-                "Добавьте музыку с устройства или из поиска"
+                crate::i18n::tr("Добавьте музыку с устройства или из поиска", "Add music from your device or Search")
             } else {
-                "По этому запросу треков нет"
+                crate::i18n::tr("По этому запросу треков нет", "No tracks match your search")
             };
             medium(ui, r.left_center(), msg, 14., colors.text, w);
             return;
@@ -579,9 +579,9 @@ impl Mora {
                     Rect::from_center_size(p, Vec2::splat(33.)),
                     ("library-heart", i),
                     if liked {
-                        "Убрать из любимого"
+                        crate::i18n::tr("Убрать из любимого", "Remove from Favorites")
                     } else {
-                        "Нравится"
+                        crate::i18n::tr("Нравится", "Like")
                     },
                 );
                 symbol(
@@ -609,7 +609,7 @@ impl Mora {
                 ui,
                 Rect::from_center_size(p, Vec2::splat(32.)),
                 ("library-options", i),
-                "Ещё",
+                crate::i18n::tr("Ещё", "More"),
             );
             glyph(
                 ui,
@@ -626,9 +626,9 @@ impl Mora {
                     }
                     items.separator();
                     hide = if self.shell.collection.tab == Tab::Hidden {
-                        items.item(icon::EYE, "Вернуть в медиатеку")
+                        items.item(icon::EYE, crate::i18n::tr("Вернуть в медиатеку", "Restore to library"))
                     } else {
-                        items.item(icon::EYE_SLASH, "Скрыть из медиатеки")
+                        items.item(icon::EYE_SLASH, crate::i18n::tr("Скрыть из медиатеки", "Hide from library"))
                     };
                     None
                 });

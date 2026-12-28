@@ -47,20 +47,20 @@ impl Request {
         match event {
             "VOICE_STATE_UPDATE" if id(&data["user_id"]) == Some(self.bot) => {
                 if id(&data["channel_id"]) != Some(self.channel) || data["mute"] == true {
-                    return Err("Discord отключил или переместил бота. Выберите канал заново.");
+                    return Err(crate::i18n::tr("Discord отключил или переместил бота. Выберите канал заново.", "Discord disconnected or moved the bot. Choose a channel again."));
                 }
                 let session = data["session_id"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .ok_or("Discord не вернул голосовую сессию")?;
+                    .ok_or(crate::i18n::tr("Discord не вернул голосовую сессию", "Discord returned no voice session"))?;
                 if self.session.as_deref().is_some_and(|s| s != session) {
-                    return Err("Голосовая сессия изменилась. Войдите в канал заново.");
+                    return Err(crate::i18n::tr("Голосовая сессия изменилась. Войдите в канал заново.", "Voice session changed. Rejoin the channel."));
                 }
                 self.session = Some(session.into());
             }
             "VOICE_SERVER_UPDATE" => {
                 if self.server.is_some() {
-                    return Err("Сервер голосового канала изменился. Войдите в канал заново.");
+                    return Err(crate::i18n::tr("Сервер голосового канала изменился. Войдите в канал заново.", "Voice server changed. Rejoin the channel."));
                 }
                 let host = data["endpoint"].as_str().unwrap_or_default();
                 let host = host.strip_suffix(":443").unwrap_or(host);
@@ -69,12 +69,12 @@ impl Request {
                         p.is_empty() || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                     })
                 {
-                    return Err("Нет доступного голосового сервера Discord");
+                    return Err(crate::i18n::tr("Нет доступного голосового сервера Discord", "No Discord voice server available"));
                 }
                 let token = data["token"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .ok_or("Discord не вернул ключ голосового соединения")?;
+                    .ok_or(crate::i18n::tr("Discord не вернул ключ голосового соединения", "Discord returned no voice key"))?;
                 self.server = Some((host.into(), token.into()));
             }
             _ => return Ok(None),

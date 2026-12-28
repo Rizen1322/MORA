@@ -66,7 +66,7 @@ pub(super) fn artist_links(
         names = artist_names(&t.artist);
     }
     if names.is_empty() {
-        label(ui, p, "Неизвестный исполнитель", size, color, width);
+        label(ui, p, crate::i18n::tr("Неизвестный исполнитель", "Unknown artist"), size, color, width);
         return None;
     }
     let font = FontId::proportional(size);

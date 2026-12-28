@@ -27,11 +27,11 @@ impl Mora {
                 .frame(false)
                 .desired_width(field.width())
                 .hint_text(if self.page == Page::Favorites {
-                    "Найти то самое"
+                    crate::i18n::tr("Найти то самое", "Find a favorite")
                 } else if matches!(self.lists.view, lists::View::Playlist(_)) {
-                    "Найти в плейлисте"
+                    crate::i18n::tr("Найти в плейлисте", "Search playlist")
                 } else {
-                    "Название, исполнитель, альбом, жанр"
+                    crate::i18n::tr("Название, исполнитель, альбом, жанр", "Title, artist, album, genre")
                 })
                 .font(FontId::proportional(14.)),
         );
@@ -57,7 +57,7 @@ impl Mora {
             && icon_button(
                 ui,
                 r.right_center() - vec2(18., 0.),
-                "Очистить фильтр",
+                crate::i18n::tr("Очистить фильтр", "Clear filter"),
                 icon::X,
                 14.,
                 false,
@@ -98,9 +98,9 @@ impl Mora {
         let b = &mut self.shell.collection;
         let name = if custom && b.sort == Sort::Added && !b.ascending {
             if playlist {
-                "Как в плейлисте"
+                crate::i18n::tr("Как в плейлисте", "Playlist order")
             } else {
-                "По порядку"
+                crate::i18n::tr("По порядку", "In order")
             }
         } else {
             b.sort.name(!b.ascending)
@@ -144,9 +144,9 @@ impl Mora {
                     ] {
                         let name = if key == Sort::Added && custom {
                             if playlist {
-                                "Как в плейлисте"
+                                crate::i18n::tr("Как в плейлисте", "Playlist order")
                             } else {
-                                "По порядку"
+                                crate::i18n::tr("По порядку", "In order")
                             }
                         } else {
                             key.name(true)
@@ -161,7 +161,7 @@ impl Mora {
                         }
                     }
                     if !custom
-                        && items.choice("Сначала старые", b.sort == Sort::Added && b.ascending)
+                        && items.choice(crate::i18n::tr("Сначала старые", "Oldest first"), b.sort == Sort::Added && b.ascending)
                     {
                         b.sort = Sort::Added;
                         b.ascending = true;
@@ -177,9 +177,9 @@ impl Mora {
         let mut x = sort.right() + 10.;
         let mut clicked = None;
         for (i, (icon, text, width)) in [
-            (icon::PLAY, "Слушать", 109.),
-            (icon::SHUFFLE, "Вперемешку", 135.),
-            (icon::COPY, "Дубликаты", 126.),
+            (icon::PLAY, crate::i18n::tr("Слушать", "Play"), 109.),
+            (icon::SHUFFLE, crate::i18n::tr("Вперемешку", "Shuffle"), 135.),
+            (icon::COPY, crate::i18n::tr("Дубликаты", "Duplicates"), 126.),
         ]
         .into_iter()
         .enumerate()
@@ -239,7 +239,7 @@ impl Mora {
         surface_card(ui, r);
         let p = r.min + vec2(19., 32.);
         glyph(ui, p + vec2(7., 0.), icon::WAVEFORM, 17., colors.soft);
-        let summary = format!("Проанализировано {done} / {total}");
+        let summary = crate::i18n::format_tr!("Проанализировано {done} / {total}", "Analyzed {done} / {total}");
         let space = ui
             .painter()
             .layout_no_wrap(summary.clone(), font("bold", 13.), colors.primary)
@@ -258,11 +258,11 @@ impl Mora {
         let running = usize::from(self.scan.busy());
         let waiting = self.scan.waiting(total - done);
         let state = if waiting + running > 0 {
-            format!("В работе: {running} · в очереди: {waiting}")
+            crate::i18n::format_tr!("В работе: {running} · в очереди: {waiting}", "Active: {running} · queued: {waiting}")
         } else if done == total {
-            "Вся медиатека готова к AutoMix".into()
+            crate::i18n::tr("Вся медиатека готова к AutoMix", "Your entire library is ready for AutoMix").into()
         } else {
-            format!("Ожидают анализа: {}", total - done)
+            crate::i18n::format_tr!("Ожидают анализа: {}", "Awaiting analysis: {}", total - done)
         };
         label(ui, p + vec2(31., 10.), &state, 12., colors.muted, 192.);
         let missing = total - done;
@@ -294,7 +294,7 @@ impl Mora {
                 rect(p, width, 34.),
                 "scan-missing",
                 "",
-                &format!("Доанализировать ({missing})"),
+                &crate::i18n::format_tr!("Доанализировать ({missing})", "Analyze remaining ({missing})"),
                 false,
                 true,
             )
@@ -307,7 +307,7 @@ impl Mora {
             rect(pos2(x, p.y), 178_f32.min(right - x), 34.),
             "scan-all",
             "",
-            "Проанализировать всё",
+            crate::i18n::tr("Проанализировать всё", "Analyze all"),
             false,
             true,
         ) {
@@ -339,7 +339,7 @@ impl Mora {
         label(
             ui,
             r.left_center() + vec2(13., 0.),
-            "Уточнить подборку",
+            crate::i18n::tr("Уточнить подборку", "Refine selection"),
             12.,
             c,
             161.,
@@ -352,11 +352,11 @@ impl Mora {
             ui.spacing_mut().item_spacing = vec2(10., 7.);
             ui.horizontal_wrapped(|ui| {
                 for (value, name) in [
-                    (&mut f.liked, "Любимое"),
-                    (&mut f.no_dislikes, "Без «не нравится»"),
-                    (&mut f.analyzed, "Анализ готов"),
-                    (&mut f.beat, "С ритмом"),
-                    (&mut f.issues, "Проблемы"),
+                    (&mut f.liked, crate::i18n::tr("Любимое", "Favorites")),
+                    (&mut f.no_dislikes, crate::i18n::tr("Без «не нравится»", "Exclude dislikes")),
+                    (&mut f.analyzed, crate::i18n::tr("Анализ готов", "Analysis ready")),
+                    (&mut f.beat, crate::i18n::tr("С ритмом", "With beat")),
+                    (&mut f.issues, crate::i18n::tr("Проблемы", "Issues")),
                 ] {
                     ui.toggle_value(value, name);
                 }
@@ -364,9 +364,9 @@ impl Mora {
             ui.horizontal_wrapped(|ui| {
                 ui.label("BPM");
                 for (text, hint) in [
-                    (&mut f.min_bpm, "от"),
-                    (&mut f.max_bpm, "до"),
-                    (&mut f.camelot, "Тон"),
+                    (&mut f.min_bpm, crate::i18n::tr("от", "from")),
+                    (&mut f.max_bpm, crate::i18n::tr("до", "to")),
+                    (&mut f.camelot, crate::i18n::tr("Тон", "Key")),
                 ] {
                     ui.add(
                         TextEdit::singleline(text)
@@ -375,13 +375,13 @@ impl Mora {
                             .char_limit(5),
                     );
                 }
-                for (i, name) in ["Спокойные", "Средние", "Энергичные"].iter().enumerate()
+                for (i, name) in [crate::i18n::tr("Спокойные", "Calm"), crate::i18n::tr("Средние", "Moderate"), crate::i18n::tr("Энергичные", "Energetic")].iter().enumerate()
                 {
                     if ui.selectable_label(f.energy == i + 1, *name).clicked() {
                         f.energy = if f.energy == i + 1 { 0 } else { i + 1 };
                     }
                 }
-                if ui.button("Сбросить").clicked() {
+                if ui.button(crate::i18n::tr("Сбросить", "Reset")).clicked() {
                     *f = Filters::default();
                 }
             });

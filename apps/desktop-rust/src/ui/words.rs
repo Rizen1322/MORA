@@ -103,7 +103,7 @@ impl Lyrics {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
-            Err(_) => Err(anyhow::anyhow!("Не удалось открыть текст")),
+            Err(_) => Err(anyhow::anyhow!("{}", crate::i18n::tr("Не удалось открыть текст", "Could not open lyrics"))),
         };
         self.pending = None;
         match result {
@@ -123,7 +123,7 @@ impl Lyrics {
                 self.search(db, track);
                 ctx.request_repaint();
             }
-            Ok(None) => self.note = "Текст не найден".into(),
+            Ok(None) => self.note = crate::i18n::tr("Текст не найден", "Lyrics not found").into(),
             Err(e) => self.note = e.to_string(),
         }
     }
@@ -233,15 +233,15 @@ impl Lyrics {
             ui,
             title.left_center(),
             if self.edit.is_some() {
-                "Редактор текста"
+                crate::i18n::tr("Редактор текста", "Lyrics editor")
             } else {
-                "Текст"
+                crate::i18n::tr("Текст", "Lyrics")
             },
             20.,
             c.primary,
             title.width() - 100.,
         );
-        if icon_button(ui, right, "Закрыть текст", icon::X, 18., false).clicked() {
+        if icon_button(ui, right, crate::i18n::tr("Закрыть текст", "Close lyrics"), icon::X, 18., false).clicked() {
             self.open = false;
             ui.ctx().request_repaint();
         }
@@ -254,9 +254,9 @@ impl Lyrics {
             ui,
             right - vec2(34., 0.),
             if self.expand {
-                "Свернуть"
+                crate::i18n::tr("Свернуть", "Minimize")
             } else {
-                "Развернуть"
+                crate::i18n::tr("Развернуть", "Expand")
             },
             expand,
             18.,
@@ -272,7 +272,7 @@ impl Lyrics {
             && icon_button(
                 ui,
                 right - vec2(68., 0.),
-                "Редактировать текст",
+                crate::i18n::tr("Редактировать текст", "Edit lyrics"),
                 icon::PENCIL_SIMPLE,
                 17.,
                 false,
@@ -304,11 +304,11 @@ impl Lyrics {
             .unwrap_or_default();
         let source_name = match source {
             "lrclib" => "LRCLIB",
-            "file" => "Файл",
-            "tag" => "Теги",
+            "file" => crate::i18n::tr("Файл", "File"),
+            "tag" => crate::i18n::tr("Теги", "Tags"),
             "whisper" => "Whisper",
-            "edit" => "Моя правка",
-            "yandex" => "Яндекс",
+            "edit" => crate::i18n::tr("Моя правка", "My edit"),
+            "yandex" => crate::i18n::tr("Яндекс", "Yandex"),
             "netease" => "NetEase",
             _ => "",
         };
@@ -319,15 +319,15 @@ impl Lyrics {
             }
             online = ui
                 .small_button(if lyrics::automatic(track) {
-                    "Поискать снова"
+                    crate::i18n::tr("Поискать снова", "Search again")
                 } else {
-                    "Найти в LRCLIB"
+                    crate::i18n::tr("Найти в LRCLIB", "Search LRCLIB")
                 })
                 .on_hover_text(
-                    "При поиске в LRCLIB передаются исполнитель, название, альбом и длительность",
+                    crate::i18n::tr("При поиске в LRCLIB передаются исполнитель, название, альбом и длительность", "Searching LRCLIB sends the artist, title, album and track duration"),
                 )
                 .clicked();
-            if source == "edit" && ui.small_button("Вернуть исходный текст").clicked()
+            if source == "edit" && ui.small_button(crate::i18n::tr("Вернуть исходный текст", "Restore original lyrics")).clicked()
             {
                 match db.save_lyrics(&self.key, None, true) {
                     Ok(()) => self.key.clear(),
@@ -348,16 +348,16 @@ impl Lyrics {
             let controls = row(ui, ui.available_width(), 34.);
             let p = controls.left_center() + vec2(15., 0.);
             // A positive clock offset shows the next lyric earlier.
-            if icon_button(ui, p, "Текст раньше на 0,25 с", icon::MINUS, 16., false).clicked()
+            if icon_button(ui, p, crate::i18n::tr("Текст раньше на 0,25 с", "Show lyrics 0.25 s earlier"), icon::MINUS, 16., false).clicked()
             {
                 self.offset = (self.offset + 250).min(30000);
             }
-            let shift = format!("сдвиг {:+.2} с", self.offset as f64 / 1000.).replace('.', ",");
+            let shift = crate::i18n::format_tr!("сдвиг {:+.2} с", "offset {:+.2} s", self.offset as f64 / 1000.).replace('.', crate::i18n::tr(",", "."));
             label(ui, p + vec2(21., 0.), &shift, 13., colors.text, 110.);
             if icon_button(
                 ui,
                 p + vec2(140., 0.),
-                "Текст позже на 0,25 с",
+                crate::i18n::tr("Текст позже на 0,25 с", "Show lyrics 0.25 s later"),
                 icon::PLUS,
                 16.,
                 false,
@@ -369,7 +369,7 @@ impl Lyrics {
             if icon_button(
                 ui,
                 p + vec2(174., 0.),
-                "Сбросить сдвиг",
+                crate::i18n::tr("Сбросить сдвиг", "Reset offset"),
                 icon::ARROW_COUNTER_CLOCKWISE,
                 16.,
                 false,
@@ -386,7 +386,7 @@ impl Lyrics {
             if icon_button(
                 ui,
                 controls.right_center() - vec2(16., 0.),
-                "Следить за текстом",
+                crate::i18n::tr("Следить за текстом", "Follow lyrics"),
                 icon::CROSSHAIR,
                 17.,
                 self.follow,
@@ -396,7 +396,7 @@ impl Lyrics {
                 self.follow = !self.follow;
                 self.centered = None;
             }
-            if !self.follow && ui.button("К текущей строке").clicked() {
+            if !self.follow && ui.button(crate::i18n::tr("К текущей строке", "Jump to current line")).clicked() {
                 self.follow = true;
                 self.centered = None;
             }
@@ -407,9 +407,9 @@ impl Lyrics {
         let Some(draft) = self.edit.as_mut() else {
             return;
         };
-        ui.weak("Текст или LRC · изменения сохраняются в профиле MORA");
+        ui.weak(crate::i18n::tr("Текст или LRC · изменения сохраняются в профиле MORA", "Plain text or LRC · Changes are saved in your MORA profile"));
         ui.horizontal_wrapped(|ui| {
-            for (i, title) in ["Оригинал", "Перевод", "Романизация"].iter().enumerate()
+            for (i, title) in [crate::i18n::tr("Оригинал", "Original"), crate::i18n::tr("Перевод", "Translation"), crate::i18n::tr("Романизация", "Romanization")].iter().enumerate()
             {
                 ui.selectable_value(&mut draft.tab, i, *title);
             }
@@ -429,7 +429,7 @@ impl Lyrics {
             });
         let mut close = false;
         ui.horizontal(|ui| {
-            if ui.button("Сохранить").clicked() {
+            if ui.button(crate::i18n::tr("Сохранить", "Save")).clicked() {
                 match draft.sheet().and_then(|sheet| {
                     db.save_lyrics(&self.key, Some(&sheet), true)?;
                     Ok(sheet)
@@ -445,7 +445,7 @@ impl Lyrics {
                     Err(e) => self.note = e.to_string(),
                 }
             }
-            close |= ui.button("Отмена").clicked();
+            close |= ui.button(crate::i18n::tr("Отмена", "Cancel")).clicked();
         });
         if close {
             self.edit = None;
@@ -480,13 +480,13 @@ impl Draft {
     fn sheet(&self) -> anyhow::Result<Sheet> {
         let [main, translation, romanized] = &self.text;
         let mut sheet = lyrics::parse(main, "edit")
-            .ok_or_else(|| anyhow::anyhow!("Нужен непустой текст до 1 МиБ"))?;
+            .ok_or_else(|| anyhow::anyhow!("{}", crate::i18n::tr("Нужен непустой текст до 1 МиБ", "Enter lyrics up to 1 MiB")))?;
         sheet.translation = (!translation.trim().is_empty()).then(|| translation.clone());
         sheet.romanized = (!romanized.trim().is_empty()).then(|| romanized.clone());
         // The native and legacy profile readers limit stored KV values to 4 MiB.
         anyhow::ensure!(
             serde_json::to_vec(&sheet)?.len() <= 4 << 20,
-            "Текст и версии превышают 4 МиБ"
+            "{}", crate::i18n::tr("Текст и версии превышают 4 МиБ", "Lyrics and versions exceed 4 MiB")
         );
         Ok(sheet)
     }

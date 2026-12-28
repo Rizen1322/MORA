@@ -55,9 +55,9 @@ pub(super) fn render(app: &mut Mora, ui: &mut Ui) {
     let w = ui.available_width();
     let size = (ui.ctx().screen_rect().width() * 0.037).clamp(32., 52.);
     let r = row(ui, w, size * 1.12);
-    display(ui, r.left_center(), "Статистика", size * 1.02, c.primary, w);
+    display(ui, r.left_center(), crate::i18n::tr("Статистика", "Statistics"), size * 1.02, c.primary, w);
     ui.add_space(8.);
-    let caption = "Активность за 30 дней, распределение темпа и тональностей вашей медиатеки и рейтинг DJ-переходов.";
+    let caption = crate::i18n::tr("Активность за 30 дней, распределение темпа и тональностей вашей медиатеки и рейтинг DJ-переходов.", "Your activity over the last 30 days, tempo and key distribution in your library, and DJ transition ratings.");
     let stacked = w < 660.;
     let hint = wrapped(
         ui,
@@ -84,7 +84,7 @@ pub(super) fn render(app: &mut Mora, ui: &mut Ui) {
         link,
         "review",
         icon::VINYL_RECORD,
-        "Итоги года",
+        crate::i18n::tr("Итоги года", "Year in review"),
         false,
         true,
     );
@@ -110,7 +110,7 @@ pub(super) fn render(app: &mut Mora, ui: &mut Ui) {
                 r,
                 "all-history",
                 icon::CLOCK_COUNTER_CLOCKWISE,
-                "Вся история",
+                crate::i18n::tr("Вся история", "All time"),
                 false,
                 true,
             ) {
@@ -124,7 +124,7 @@ pub(super) fn render(app: &mut Mora, ui: &mut Ui) {
         }
         Err(msg) => {
             ui.label(msg);
-            if ui.button("Повторить").clicked() {
+            if ui.button(crate::i18n::tr("Повторить", "Retry")).clicked() {
                 state.revision = None;
             }
         }
@@ -135,12 +135,15 @@ pub(super) fn render(app: &mut Mora, ui: &mut Ui) {
 fn total(ms: i64) -> String {
     let minutes = ((ms + 30_000) / 60_000).max(i64::from(ms > 0));
     if minutes < 60 {
-        format!("{minutes} мин")
+        crate::i18n::format_tr!("{minutes} мин", "{minutes} min")
     } else {
-        format!("{} ч {} мин", minutes / 60, minutes % 60)
+        crate::i18n::format_tr!("{} ч {} мин", "{} hr {} min", minutes / 60, minutes % 60)
     }
 }
 fn streak(n: usize) -> String {
+    if crate::i18n::locale() == crate::i18n::Locale::En {
+        return format!("{n} {}", if n == 1 { "day" } else { "days" });
+    }
     let noun = match (n % 100, n % 10) {
         (11..=14, _) => "дней",
         (_, 1) => "день",
@@ -193,10 +196,10 @@ fn metrics(ui: &mut Ui, stats: &Statistics) {
         count.to_string()
     };
     let values = [
-        ("Прослушиваний", s.plays.to_string()),
-        ("Время с музыкой", total(s.ms)),
-        ("Серия дней", streak(s.streak)),
-        ("Оценка переходов", rating),
+        (crate::i18n::tr("Прослушиваний", "Plays"), s.plays.to_string()),
+        (crate::i18n::tr("Время с музыкой", "Listening time"), total(s.ms)),
+        (crate::i18n::tr("Серия дней", "Listening streak"), streak(s.streak)),
+        (crate::i18n::tr("Оценка переходов", "Transition rating"), rating),
     ];
     let w = ui.available_width();
     let cols = if w >= 716. { 4 } else { 2 };
@@ -229,7 +232,7 @@ fn metrics(ui: &mut Ui, stats: &Statistics) {
             if good + bad > 0 {
                 votes(ui, p, good, bad);
             } else {
-                label(ui, p, "Всего переходов", 12., c.text, width - 36.);
+                label(ui, p, crate::i18n::tr("Всего переходов", "Total transitions"), 12., c.text, width - 36.);
             }
         }
     }
@@ -261,21 +264,21 @@ fn grid(app: &mut Mora, ui: &mut Ui, s: &Statistics) {
     let cw = (w + 16.) / cols as f32 - 16.;
     let keys = ((cw - 42.) / 76.).floor() as usize;
     let cards = [
-        ("Активность за 30 дней", icon::CHART_BAR, 164.),
-        ("Распределение BPM", icon::WAVEFORM, 198.),
-        ("Топ треков", "", 76. + s.recent.tracks.len() as f32 * 54.),
+        (crate::i18n::tr("Активность за 30 дней", "Activity over 30 days"), icon::CHART_BAR, 164.),
+        (crate::i18n::tr("Распределение BPM", "BPM distribution"), icon::WAVEFORM, 198.),
+        (crate::i18n::tr("Топ треков", "Top tracks"), "", 76. + s.recent.tracks.len() as f32 * 54.),
         (
-            "Топ исполнителей",
+            crate::i18n::tr("Топ исполнителей", "Top artists"),
             "",
             76. + s.recent.artists.len() as f32 * 35.,
         ),
         (
-            "Тональности Camelot",
+            crate::i18n::tr("Тональности Camelot", "Camelot keys"),
             "",
             76. + s.keys.len().div_ceil(keys.max(1)) as f32 * 40.,
         ),
         (
-            "Лидеры DJ-переходов",
+            crate::i18n::tr("Лидеры DJ-переходов", "Top DJ transitions"),
             "",
             76. + s.styles.len().min(8) as f32 * 52.,
         ),
@@ -306,7 +309,7 @@ fn grid(app: &mut Mora, ui: &mut Ui, s: &Statistics) {
                         note(
                             ui,
                             p,
-                            "Включите любимую музыку — здесь появятся лидеры прослушиваний.",
+                            crate::i18n::tr("Включите любимую музыку — здесь появятся лидеры прослушиваний.", "Play your favorite music to see your most played tracks here."),
                             width,
                         );
                     }
@@ -317,13 +320,13 @@ fn grid(app: &mut Mora, ui: &mut Ui, s: &Statistics) {
                 }
                 3 => {
                     if s.recent.artists.is_empty() {
-                        note(ui, p, "Пока нет данных по исполнителям.", width);
+                        note(ui, p, crate::i18n::tr("Пока нет данных по исполнителям.", "No artist data yet."), width);
                     }
                     for (n, (artist, count)) in s.recent.artists.iter().enumerate() {
                         let line = p + vec2(8., 17. + 35. * n as f32);
                         label(ui, line, &(n + 1).to_string(), 12., c.muted, 20.);
                         let name = if artist.is_empty() {
-                            "Неизвестный исполнитель"
+                            crate::i18n::tr("Неизвестный исполнитель", "Unknown artist")
                         } else {
                             artist
                         };
@@ -331,7 +334,7 @@ fn grid(app: &mut Mora, ui: &mut Ui, s: &Statistics) {
                         ui.painter().text(
                             line + vec2(width - 16., 0.),
                             Align2::RIGHT_CENTER,
-                            format!("{count} просл."),
+                            crate::i18n::format_tr!("{count} просл.", "{count} plays"),
                             FontId::proportional(12.),
                             c.text,
                         );
@@ -342,7 +345,7 @@ fn grid(app: &mut Mora, ui: &mut Ui, s: &Statistics) {
                         note(
                             ui,
                             p,
-                            "Тональности появятся после анализа медиатеки.",
+                            crate::i18n::tr("Тональности появятся после анализа медиатеки.", "Keys will appear after library analysis."),
                             width,
                         );
                     }
@@ -390,17 +393,17 @@ fn styles(ui: &Ui, p: Pos2, width: f32, styles: &[Style]) {
         note(
             ui,
             p,
-            "Оценивайте переходы — здесь появится статистика стилей.",
+            crate::i18n::tr("Оценивайте переходы — здесь появится статистика стилей.", "Rate transitions to see stats by style."),
             width,
         );
     }
     for (i, s) in styles.iter().take(8).enumerate() {
         let p = p + vec2(8., 15. + 52. * i as f32);
-        medium(ui, p, &s.name, 13., c.primary, width - 112.);
+        medium(ui, p, crate::i18n::automix::label(&s.name), 13., c.primary, width - 112.);
         label(
             ui,
             p + vec2(0., 18.),
-            &format!("Переходов · {}", s.total),
+            &crate::i18n::format_tr!("Переходов · {}", "Transitions · {}", s.total),
             12.,
             c.muted,
             width - 112.,
@@ -422,9 +425,9 @@ fn track(app: &mut Mora, ui: &Ui, r: Rect, id: &str, rank: Option<(usize, usize)
         r,
         (group, id),
         if t.available {
-            "Слушать"
+            crate::i18n::tr("Слушать", "Play")
         } else {
-            "Нет доступа"
+            crate::i18n::tr("Нет доступа", "No access")
         },
     );
     let hover = motion::hover(&resp);
@@ -475,7 +478,7 @@ fn activity(ui: &Ui, p: Pos2, w: f32, s: &Statistics) {
     ui.painter().text(
         p + vec2(w, -26.),
         Align2::RIGHT_CENTER,
-        format!("{} дн.", s.days.len()),
+        crate::i18n::format_tr!("{} дн.", "{} d", s.days.len()),
         FontId::proportional(12.),
         c.muted,
     );
@@ -492,8 +495,7 @@ fn activity(ui: &Ui, p: Pos2, w: f32, s: &Statistics) {
             4,
             c.accent.gamma_multiply(opacity),
         );
-        resp.on_hover_text(format!(
-                "{} · {} просл. · {}",
+        resp.on_hover_text(crate::i18n::format_tr!("{} · {} просл. · {}", "{} · {} plays · {}",
                 day.date,
                 day.plays,
                 total(day.ms)
@@ -508,7 +510,7 @@ fn histogram(ui: &Ui, p: Pos2, w: f32, s: &Statistics) {
         note(
             ui,
             p,
-            "Запустите анализ треков, чтобы увидеть распределение темпа.",
+            crate::i18n::tr("Запустите анализ треков, чтобы увидеть распределение темпа.", "Analyze your tracks to see the tempo distribution."),
             w,
         );
         return;

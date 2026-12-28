@@ -82,9 +82,9 @@ impl Mora {
             ui.spacing_mut().item_spacing.y = 0.;
             lists::dialog::top_wash(ui, 408.);
             let r = row(ui, 408., 32.);
-            display(ui, r.left_center(),"Экспорт DJ-микса",20., c.primary,408.);
+            display(ui, r.left_center(),crate::i18n::tr("Экспорт DJ-микса", "Export DJ mix"),20., c.primary,408.);
             ui.add_space(16.);
-            ui.label(RichText::new(format!("Сведём весь плейлист «{}» в единый непрерывный микс с DJ-переходами из настроек AutoMix.", dialog.name)).color(c.text).size(14.));
+            ui.label(RichText::new(crate::i18n::format_tr!("Сведём весь плейлист «{}» в единый непрерывный микс с DJ-переходами из настроек AutoMix.", "Mix the entire “{}” playlist into one continuous set using your AutoMix transition settings.", dialog.name)).color(c.text).size(14.));
             ui.add_space(18.);
             if let Some(job) = &dialog.job {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -97,23 +97,23 @@ impl Mora {
                         }
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        dialog.error = "Экспорт остановлен".into();
+                        dialog.error = crate::i18n::tr("Экспорт остановлен", "Export stopped").into();
                         dialog.job = None;
                     }
                     Err(mpsc::TryRecvError::Empty) => {
                         let n = job.progress.load(Ordering::Relaxed);
                         let count = dialog.tracks.len();
-                        let label = if n == 0 { "Выберите файл…".into() } else if n > count { "Сохраняем микс…".into() } else { format!("Сводим трек {n} из {count}…") };
+                        let label = if n == 0 { crate::i18n::tr("Выберите файл…", "Choose file…").into() } else if n > count { crate::i18n::tr("Сохраняем микс…", "Saving mix…").into() } else { crate::i18n::format_tr!("Сводим трек {n} из {count}…", "Mixing track {n} of {count}…") };
                         ui.add(ProgressBar::new(n as f32 / (count+1) as f32).text(label));
                     }
                 }
             }
             if let Some(path) = &dialog.saved {
-                ui.label(RichText::new("Микс сохранён").color(c.accent));
+                ui.label(RichText::new(crate::i18n::tr("Микс сохранён", "Mix saved")).color(c.accent));
                 ui.label(path.display().to_string());
             } else if dialog.job.is_none() {
                 ui.horizontal(|ui| {
-                    for (fmt, name, width) in [(Format::M4a,"M4A (AAC)",100.),(Format::Mp3,"MP3",56.),(Format::Wav,"WAV (без сжатия)",142.)] {
+                    for (fmt, name, width) in [(Format::M4a,"M4A (AAC)",100.),(Format::Mp3,"MP3",56.),(Format::Wav,crate::i18n::tr("WAV (без сжатия)", "WAV (uncompressed)"),142.)] {
                         let r = row(ui,width,34.);
                         if solid_button(ui,r,name,"",name,dialog.format==fmt,true) {
                             dialog.format=fmt;
@@ -123,7 +123,7 @@ impl Mora {
                 });
                 if dialog.format != Format::Wav {
                     ui.add_space(7.);
-                    ui.label(RichText::new("Для сжатия нужен установленный FFmpeg.").color(c.muted).size(12.));
+                    ui.label(RichText::new(crate::i18n::tr("Для сжатия нужен установленный FFmpeg.", "Compression requires FFmpeg.")).color(c.muted).size(12.));
                 }
                 if !dialog.error.is_empty() {
                     ui.add_space(9.);
@@ -135,9 +135,9 @@ impl Mora {
             let running = dialog.job.is_some();
             let ready = dialog.saved.is_some();
             let offset=if running || ready {0.} else {149.};
-            close=solid_button(ui,rect(r.right_top()-vec2(offset+104.,0.),104.,42.),"close-export","",if running {"Отменить"} else {"Закрыть"},false,true);
+            close=solid_button(ui,rect(r.right_top()-vec2(offset+104.,0.),104.,42.),"close-export","",if running {crate::i18n::tr("Отменить", "Cancel")} else {crate::i18n::tr("Закрыть", "Close")},false,true);
             if !running && !ready {
-                start=solid_button(ui,rect(r.right_top()-vec2(139.,0.),139.,42.),"start-export","","Собрать файл",true,true);
+                start=solid_button(ui,rect(r.right_top()-vec2(139.,0.),139.,42.),"start-export","",crate::i18n::tr("Собрать файл", "Export mix"),true,true);
             }
         });
         if close || response.should_close() {
@@ -152,13 +152,13 @@ impl Mora {
 
 impl Dialog {
     fn start(&mut self, db: &Store, settings: Value) -> Result<()> {
-        ensure!(self.tracks.len() >= 2, "Для микса нужно минимум два трека");
+        ensure!(self.tracks.len() >= 2, "{}", crate::i18n::tr("Для микса нужно минимум два трека", "A mix requires at least two tracks"));
         for t in &self.tracks {
             ensure!(
                 matches!(t.source, crate::library::Source::File(_)),
-                "«{}» недоступен для экспорта. В микс можно сохранить только локальные файлы.",
+                "{}", crate::i18n::format_tr!("«{}» недоступен для экспорта. В микс можно сохранить только локальные файлы.", "“{}” cannot be exported. Only local files can be included in the mix.",
                 t.title
-            );
+            ));
         }
         let db = db.mix_reader()?;
         let tracks = self.tracks.clone();
@@ -188,10 +188,10 @@ impl Dialog {
                 ensure!(
                     path.extension()
                         .is_some_and(|x| x.eq_ignore_ascii_case(ext)),
-                    "Выберите файл с расширением .{ext}"
-                );
-                ensure!(!path.exists(), "Файл уже существует. Выберите новое имя.");
-                let dir = path.parent().context("Не удалось определить папку")?;
+                    "{}", crate::i18n::format_tr!("Выберите файл с расширением .{ext}", "Choose a file with the .{ext} extension"
+                ));
+                ensure!(!path.exists(), "{}", crate::i18n::tr("Файл уже существует. Выберите новое имя.", "File exists. Choose a new name."));
+                let dir = path.parent().context(crate::i18n::tr("Не удалось определить папку", "Could not determine folder"))?;
                 let temp = NamedTempFile::new_in(dir)?;
                 let wav = tokio::task::spawn_blocking(move || {
                     let result = mix_export::render(&tracks, &db, &settings, temp, &stop, |idx| {
@@ -247,7 +247,7 @@ async fn transcode(input: &NamedTempFile, dest: &NamedTempFile, format: Format) 
         .arg(dest.path())
         .status()
         .await
-        .context("Не удалось запустить FFmpeg. Выберите WAV или установите FFmpeg")?;
-    ensure!(status.success(), "Ошибка FFmpeg при сжатии файла");
+        .context(crate::i18n::tr("Не удалось запустить FFmpeg. Выберите WAV или установите FFmpeg", "Could not start FFmpeg. Choose WAV or install FFmpeg"))?;
+    ensure!(status.success(), "{}", crate::i18n::tr("Ошибка FFmpeg при сжатии файла", "FFmpeg compression error"));
     Ok(())
 }

@@ -20,9 +20,9 @@ enum Failure {
 impl Failure {
     fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "хранилище Windows недоступно для этого профиля",
-            Self::Existing => "уже есть подключение в текущем профиле",
-            Self::Invalid => "нужно войти вручную",
+            Self::Unavailable => crate::i18n::tr("хранилище Windows недоступно для этого профиля", "Windows credential storage unavailable for this profile"),
+            Self::Existing => crate::i18n::tr("уже есть подключение в текущем профиле", "already connected in this profile"),
+            Self::Invalid => crate::i18n::tr("нужно войти вручную", "manual sign-in required"),
         }
     }
 }
@@ -137,7 +137,7 @@ impl Mora {
         self.migration.open = false;
         self.migration.message.clear();
         if !self.mark_decision() {
-            self.player.error = "Не удалось запомнить выбор переноса подключений.".into();
+            self.player.error = crate::i18n::tr("Не удалось запомнить выбор переноса подключений.", "Could not remember your migration choice.").into();
         }
     }
 
@@ -146,7 +146,7 @@ impl Mora {
             return;
         }
         if !self.mark_decision() {
-            self.migration.message = "Не удалось сохранить выбор в текущем профиле MORA.".into();
+            self.migration.message = crate::i18n::tr("Не удалось сохранить выбор в текущем профиле MORA.", "Could not save your choice in the current MORA profile.").into();
             return;
         }
         let records = self
@@ -157,7 +157,7 @@ impl Mora {
             .map(|o| (o.provider, self.store.read_selected_login(o).ok()))
             .collect::<Vec<_>>();
         if records.is_empty() {
-            self.migration.message = "Выберите доступное подключение.".into();
+            self.migration.message = crate::i18n::tr("Выберите доступное подключение.", "Choose an available connection.").into();
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -223,7 +223,7 @@ impl Mora {
         self.migration.pending = None;
         let Ok(results) = result else {
             self.migration.message =
-                "Не удалось открыть хранилище. Старый профиль не изменён.".into();
+                crate::i18n::tr("Не удалось открыть хранилище. Старый профиль не изменён.", "Could not open credential storage. The old profile is unchanged.").into();
             return;
         };
         let mut report = vec![];
@@ -236,11 +236,11 @@ impl Mora {
                         .retain(|offer| offer.provider != provider);
                     match provider {
                         Provider::Lastfm | Provider::ListenBrainz => {
-                            "перенесено, отправка выключена"
+                            crate::i18n::tr("перенесено, отправка выключена", "transferred, sharing off")
                         }
                         #[cfg(feature = "discord-voice")]
-                        Provider::Discord => "перенесено, бот выключен",
-                        _ => "перенесено",
+                        Provider::Discord => crate::i18n::tr("перенесено, бот выключен", "transferred, bot off"),
+                        _ => crate::i18n::tr("перенесено", "transferred"),
                     }
                 }
                 Err(failure) => failure.message(),
@@ -250,7 +250,7 @@ impl Mora {
         if !self.migration.done.is_empty() {
             self.save_settings();
             if !self.mark_decision() {
-                report.push("Не удалось сохранить отметку о переносе.".into());
+                report.push(crate::i18n::tr("Не удалось сохранить отметку о переносе.", "Could not save migration status.").into());
             }
         }
         self.migration.message = report.join("\n");

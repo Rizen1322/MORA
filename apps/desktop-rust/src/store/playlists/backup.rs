@@ -106,10 +106,10 @@ impl Recording {
                 && [&self.title, &self.artist, &self.album]
                     .iter()
                     .all(|s| s.encode_utf16().count() <= 500),
-            "Повреждён список треков"
+            "{}", crate::i18n::tr("Повреждён список треков", "Corrupt track list")
         );
         let title = if self.title.trim().is_empty() {
-            "Без названия"
+            crate::i18n::tr("Без названия", "Untitled")
         } else {
             self.title.trim()
         };
@@ -118,12 +118,12 @@ impl Recording {
                 "youtube" => Catalog::YouTube,
                 "soundcloud" if source.external_id.len() <= 20 => Catalog::SoundCloud,
                 "yandex" => Catalog::Yandex,
-                _ => anyhow::bail!("Некорректный источник трека"),
+                _ => anyhow::bail!("{}", crate::i18n::tr("Некорректный источник трека", "Invalid track source")),
             };
             kind.track(&source.external_id, title)
-                .context("Некорректный идентификатор трека")?
+                .context(crate::i18n::tr("Некорректный идентификатор трека", "Invalid track ID"))?
         } else if let Some(id) = self.key.strip_prefix("spotify:track:") {
-            spotify::reference(id).context("Некорректный идентификатор Spotify")?
+            spotify::reference(id).context(crate::i18n::tr("Некорректный идентификатор Spotify", "Invalid Spotify ID"))?
         } else {
             // An unbound local slot has no filesystem target. Keep its exact
             // place, including repeats, until the same audio is imported.
@@ -220,11 +220,11 @@ impl Archive {
                 && self.origin.encode_utf16().count() <= 80
                 && self.playlists.len() <= 10_000
                 && self.tracks.len() <= 100_000,
-            "Нужна резервная копия плейлистов MORA v1"
+            "{}", crate::i18n::tr("Нужна резервная копия плейлистов MORA v1", "Select a MORA v1 playlist backup")
         );
         let mut keys = HashSet::new();
         for track in &self.tracks {
-            ensure!(keys.insert(&track.key), "Повторяющийся ключ трека");
+            ensure!(keys.insert(&track.key), "{}", crate::i18n::tr("Повторяющийся ключ трека", "Duplicate track key"));
             track.track()?;
         }
         let mut lists = HashSet::new();
@@ -239,7 +239,7 @@ impl Archive {
                     && list.description.encode_utf16().count() <= 4000
                     && entries <= 1_000_000
                     && list.tracks.iter().all(|key| keys.contains(key)),
-                "Повреждён список плейлистов"
+                "{}", crate::i18n::tr("Повреждён список плейлистов", "Corrupt playlist list")
             );
         }
         Ok(())

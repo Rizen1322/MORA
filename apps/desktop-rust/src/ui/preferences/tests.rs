@@ -71,7 +71,15 @@ fn settings_fit_and_do_not_mutate_on_view() {
             Diagnostics,
         ] {
             app.shell.prefs.section = section;
-            frame(&ctx, &mut app, width, vec![]);
+            let output = frame(&ctx, &mut app, width, vec![]);
+            if crate::i18n::locale() == crate::i18n::Locale::En {
+                for shape in output.shapes {
+                    if let Shape::Text(t) = shape.shape {
+                        let text = t.galley.text();
+                        assert!(!text.contains(|c| ('\u{0400}'..='\u{04ff}').contains(&c)), "{section:?}: {text}");
+                    }
+                }
+            }
         }
     }
     assert_eq!(app.player.mix, mix);
@@ -468,7 +476,17 @@ fn nested_settings_navigation_wraps_before_it_clips_a_caption() {
 
 #[test]
 fn setup_guide_goes_through_all_six_steps_at_the_minimum_size() {
+    use crate::i18n::tr;
+
     let (ctx, mut app) = listened();
+    egui_extras::install_image_loaders(&ctx);
+    let uri = "bytes://guide-art.png";
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    ::image::RgbaImage::new(4, 2)
+        .write_to(&mut bytes, ::image::ImageFormat::Png)
+        .unwrap();
+    ctx.include_bytes(uri, bytes.into_inner());
+    app.tracks[0].cover = Some(uri.into());
     app.shell.reduced_motion = true;
     app.shell.prefs.section = App;
     app.open_guide();
@@ -523,20 +541,41 @@ fn setup_guide_goes_through_all_six_steps_at_the_minimum_size() {
             );
         }
     };
-    click(&mut app, "Начать настройку");
-    click(&mut app, "Не сейчас");
-    click(&mut app, "Продолжить без папки");
-    click(&mut app, "Кроссфейд");
-    click(&mut app, "Продолжить");
+    let assert_cover = |app: &mut Mora| {
+        let _ = run(app, vec![]);
+        let output = run(app, vec![]);
+        let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
+        let Ok(load::TexturePoll::Ready { texture }) =
+            ctx.try_load_texture(uri, options, Default::default())
+        else {
+            panic!("Cover was not decoded")
+        };
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, Shape::Mesh(m)
+            if m.texture_id == texture.id && m.vertices.len() == 4
+                && m.vertices.iter().all(|v| (0.25..=0.75).contains(&v.uv.x)))));
+    };
+    assert_cover(&mut app);
+    click(&mut app, tr("Начать настройку", "Start setup"));
+    click(&mut app, tr("Подключить Spotify", "Connect Spotify"));
+    let output = run(&mut app, vec![]);
+    assert!(output.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+        if t.galley.text() == tr("Для входа нужен Spotify Premium.", "Spotify Premium is required to sign in."))));
+    assert!(!app.sp.logging_in());
+    click(&mut app, tr("Назад", "Back"));
+    click(&mut app, tr("Не сейчас", "Not now"));
+    click(&mut app, tr("Продолжить без папки", "Continue without a folder"));
+    click(&mut app, tr("Кроссфейд", "Crossfade"));
+    click(&mut app, tr("Продолжить", "Continue"));
     assert_eq!(app.player.mix["enabled"], false);
     assert_eq!(app.player.mix["crossfadeEnabled"], true);
+    assert_cover(&mut app);
     click(&mut app, icon::HEART);
-    click(&mut app, "Сохранить · 1");
+    click(&mut app, tr("Сохранить · 1", "Save · 1"));
     assert_eq!(app.tracks[0].reaction, 1);
-    click(&mut app, "Светлая");
-    click(&mut app, "Продолжить");
+    click(&mut app, tr("Светлая", "Light"));
+    click(&mut app, tr("Продолжить", "Continue"));
     assert_eq!(app.store.settings().unwrap()["ui"]["theme"], "light");
-    click(&mut app, "Открыть плеер");
+    click(&mut app, tr("Открыть плеер", "Open player"));
     assert!(!app.commands_open());
 }
 

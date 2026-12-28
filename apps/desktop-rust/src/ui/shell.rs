@@ -154,19 +154,19 @@ impl Mora {
                 if self.player.streaming() && self.player.dormant && self.player.spotify.is_some() {
                     ui.horizontal_wrapped(|ui| {
                         for d in &self.sp.devices {
-                            if ui.button(format!("Играть · {}", d.name)).clicked() {
+                            if ui.button(crate::i18n::format_tr!("Играть · {}", "Play · {}", d.name)).clicked() {
                                 self.play_on_device(d.clone());
                                 return;
                             }
                         }
                         if self.sp.fetching.is_some() {
                             ui.spinner();
-                        } else if ui.button("Обновить устройства Connect").clicked()
+                        } else if ui.button(crate::i18n::tr("Обновить устройства Connect", "Refresh Connect devices")).clicked()
                         {
                             self.spotify_devices();
                         }
                         if let Some(url) = self.player.current().and_then(spotify::public_link) {
-                            ui.hyperlink_to("Открыть в Spotify", url);
+                            ui.hyperlink_to(crate::i18n::tr("Открыть в Spotify", "Open in Spotify"), url);
                         }
                     });
                 }

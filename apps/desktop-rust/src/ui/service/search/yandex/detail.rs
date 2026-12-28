@@ -9,7 +9,7 @@ pub(in crate::ui::service::search) fn relation(t: &Track, kind: Kind) -> Option<
         Kind::Artist => (
             format!("artist/{}", t.yandex_artist.as_deref()?),
             &t.artist,
-            "Исполнитель".into(),
+            crate::i18n::tr("Исполнитель", "Artist").into(),
             None,
         ),
         Kind::Album => (
@@ -80,8 +80,8 @@ impl Mora {
         let artist = self.sp.artist.as_ref().filter(|a| a.uri == uri);
         let card = Card {
             kind: Kind::Artist,
-            title: artist.map_or_else(|| "Артист Spotify".into(), |a| a.name.clone()),
-            caption: "Исполнитель".into(),
+            title: artist.map_or_else(|| crate::i18n::tr("Артист Spotify", "Spotify artist").into(), |a| a.name.clone()),
+            caption: crate::i18n::tr("Исполнитель", "Artist").into(),
             image: artist.and_then(|a| a.cover.clone()),
             url: uri.into(),
         };
@@ -114,7 +114,7 @@ impl Mora {
             return Some(Open::Back);
         }
         let search = rect(top.min + vec2(50., 0.), 86., 38.);
-        let resp = hit(ui, search, "ya-return", "Поиск");
+        let resp = hit(ui, search, "ya-return", crate::i18n::tr("Поиск", "Search"));
         let text = blend(c.text, c.soft, motion::hover(&resp));
         glyph(
             ui,
@@ -126,7 +126,7 @@ impl Mora {
         label(
             ui,
             search.left_center() + vec2(30., 0.),
-            "Поиск",
+            crate::i18n::tr("Поиск", "Search"),
             13.,
             text,
             56.,
@@ -165,7 +165,7 @@ impl Mora {
             label(
                 ui,
                 top.right_center() - vec2(89., 0.),
-                "Яндекс Музыка",
+                crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
                 12.,
                 c.muted,
                 89.,
@@ -184,9 +184,9 @@ impl Mora {
             (
                 icon::PLAY,
                 if album {
-                    "Слушать альбом"
+                    crate::i18n::tr("Слушать альбом", "Play album")
                 } else {
-                    "Слушать"
+                    crate::i18n::tr("Слушать", "Play")
                 },
             ),
             (
@@ -194,12 +194,12 @@ impl Mora {
                 if artist || narrow {
                     ""
                 } else {
-                    "Вперемешку"
+                    crate::i18n::tr("Вперемешку", "Shuffle")
                 },
             ),
-            (icon::RADIO, "Радио артиста"),
-            (icon::PLAYLIST, "Сохранить"),
-            (icon::HEART, "Лайкнуть все"),
+            (icon::RADIO, crate::i18n::tr("Радио артиста", "Artist radio")),
+            (icon::PLAYLIST, crate::i18n::tr("Сохранить", "Save")),
+            (icon::HEART, crate::i18n::tr("Лайкнуть все", "Like all")),
         ];
         let mut offset = vec2(left, if narrow { 182. } else { 234. });
         let buttons = controls.map(|(ico, text)| {
@@ -249,11 +249,11 @@ impl Mora {
             ui,
             p,
             if artist {
-                "Исполнитель"
+                crate::i18n::tr("Исполнитель", "Artist")
             } else if card.kind == Kind::Album {
-                "Альбом"
+                crate::i18n::tr("Альбом", "Album")
             } else {
-                "Плейлист"
+                crate::i18n::tr("Плейлист", "Playlist")
             },
             13.,
             c.text,
@@ -283,7 +283,7 @@ impl Mora {
             }
         } else if !artist {
             medium(ui, caption, &card.caption, 15., c.primary, width);
-        } else if card.caption != "Исполнитель" {
+        } else if card.caption != crate::i18n::tr("Исполнитель", "Artist") {
             label(ui, caption, &card.caption, 13., c.text, width);
         }
         if let Some(first) = self.results.first() {
@@ -300,13 +300,13 @@ impl Mora {
             }
             pieces.push(home::count_text(self.results.len()));
             if duration > 0 {
-                pieces.push(format!("{duration} мин"));
+                pieces.push(crate::i18n::format_tr!("{duration} мин", "{duration} min"));
             }
             label(
                 ui,
                 p + vec2(
                     0.,
-                    if artist && card.caption == "Исполнитель" {
+                    if artist && card.caption == crate::i18n::tr("Исполнитель", "Artist") {
                         122.
                     } else {
                         157.

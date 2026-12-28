@@ -8,17 +8,17 @@ impl Mora {
         let bot = &mut self.discord_bot;
         group(
             ui,
-            "Музыкальный бот Discord (как Rythm)",
+            crate::i18n::tr("Музыкальный бот Discord (как Rythm)", "Discord music bot (like Rythm)"),
             |ui| {
                 let mut active = bot.running();
                 let status = match &bot.state.profile {
-                    Some((_, name)) => format!("Онлайн · {name}"),
-                    None if active => "Подключение к Discord…".into(),
-                    _ => "Бот выключен".into(),
+                    Some((_, name)) => crate::i18n::format_tr!("Онлайн · {name}", "Online · {name}"),
+                    None if active => crate::i18n::tr("Подключение к Discord…", "Connecting to Discord…").into(),
+                    _ => crate::i18n::tr("Бот выключен", "Bot is off").into(),
                 };
                 if toggle(
                     ui,
-                    "Включить Discord-бота",
+                    crate::i18n::tr("Включить Discord-бота", "Enable Discord bot"),
                     &status,
                     &mut active,
                     !bot.busy(),
@@ -36,9 +36,9 @@ impl Mora {
                 let editable = !bot.running() && !bot.busy();
                 if action(
                     ui,
-                    "Токен бота Discord",
-                    "Создайте приложение в Discord Developer Portal и вставьте Bot Token. ID сервера указывать необязательно.",
-                    "Открыть портал",
+                    crate::i18n::tr("Токен бота Discord", "Discord bot token"),
+                    crate::i18n::tr("Создайте приложение в Discord Developer Portal и вставьте Bot Token. ID сервера указывать необязательно.", "Create an app in the Discord Developer Portal and paste the Bot Token. Server ID is optional."),
+                    crate::i18n::tr("Открыть портал", "Open portal"),
                     true,
                 ) {
                     developer_portal(ui);
@@ -92,7 +92,7 @@ impl Mora {
                         entry(
                             ui,
                             "Discord Guild",
-                            "Guild ID (необязательно)",
+                            crate::i18n::tr("Guild ID (необязательно)", "Guild ID (optional)"),
                             &mut bot.guild_input,
                             editable,
                             false,
@@ -101,12 +101,12 @@ impl Mora {
                     ui.add_space(10.);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8., 8.);
-                        if button(ui, "Сохранить и запустить", true, editable) {
+                        if button(ui, crate::i18n::tr("Сохранить и запустить", "Save and start"), true, editable) {
                             bot.start(options);
                         }
                         if button(
                             ui,
-                            "Очистить",
+                            crate::i18n::tr("Очистить", "Clear"),
                             false,
                             !bot.busy() && (bot.configured() || !bot.input.is_empty()),
                         ) {
@@ -117,8 +117,8 @@ impl Mora {
                 let busy = bot.busy();
                 if toggle(
                     ui,
-                    "Запомнить токен",
-                    "Сохранить в системном хранилище паролей. После перезапуска MORA бот останется выключенным.",
+                    crate::i18n::tr("Запомнить токен", "Remember token"),
+                    crate::i18n::tr("Сохранить в системном хранилище паролей. После перезапуска MORA бот останется выключенным.", "Save the token in the system password manager. The bot will stay off after MORA restarts."),
                     &mut bot.remember,
                     !busy,
                 ) {
@@ -127,19 +127,19 @@ impl Mora {
                 if let Some(url) = bot.invite() {
                     setting(
                         ui,
-                        "Пригласить бота на сервер",
-                        "Откроется Discord с запросом доступа к просмотру канала, подключению и передаче звука.",
+                        crate::i18n::tr("Пригласить бота на сервер", "Invite bot to server"),
+                        crate::i18n::tr("Откроется Discord с запросом доступа к просмотру канала, подключению и передаче звука.", "Discord will ask for permission to view, join and speak in the channel."),
                         0.,
                     );
                     block(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(8., 8.);
-                            if button(ui, "Пригласить", true, true) {
+                            if button(ui, crate::i18n::tr("Пригласить", "Invite"), true, true) {
                                 ui.ctx().open_url(OpenUrl::new_tab(url.clone()));
                             }
-                            if button(ui, "Копировать", false, true) {
+                            if button(ui, crate::i18n::tr("Копировать", "Copy"), false, true) {
                                 ui.ctx().copy_text(url);
-                                bot.notice = "Ссылка приглашения скопирована.";
+                                bot.notice = crate::i18n::tr("Ссылка приглашения скопирована.", "Invite link copied.");
                             }
                         });
                     });
@@ -147,29 +147,29 @@ impl Mora {
                 }
                 toggle(
                     ui,
-                    "Синхронизация с плеером MORA",
-                    "В голосовой канал передаются только локальные файлы. Между локальными и сетевыми треками AutoMix в канале отключён.",
+                    crate::i18n::tr("Синхронизация с плеером MORA", "Sync with MORA player"),
+                    crate::i18n::tr("В голосовой канал передаются только локальные файлы. Между локальными и сетевыми треками AutoMix в канале отключён.", "Only local files stream to the voice channel. AutoMix is disabled in the channel between local and online tracks."),
                     &mut options.sync_with_mora,
                     true,
                 );
                 toggle(
                     ui,
-                    "Только в Discord (выключать звук в MORA)",
-                    "Отключать звук на этом устройстве во время передачи музыки, чтобы не слышать эхо.",
+                    crate::i18n::tr("Только в Discord (выключать звук в MORA)", "Discord only (mute MORA)"),
+                    crate::i18n::tr("Отключать звук на этом устройстве во время передачи музыки, чтобы не слышать эхо.", "Mute this device while streaming music to prevent echo."),
                     &mut options.mute_local_in_discord,
                     options.sync_with_mora,
                 );
                 toggle(
                     ui,
-                    "Режим 24/7",
-                    "Бот остаётся в голосовом канале, даже если все вышли или очередь закончилась.",
+                    crate::i18n::tr("Режим 24/7", "24/7 mode"),
+                    crate::i18n::tr("Бот остаётся в голосовом канале, даже если все вышли или очередь закончилась.", "The bot stays in the voice channel even when everyone leaves or the queue ends."),
                     &mut options.stay247,
                     true,
                 );
                 let area = control_rect(
                     ui,
-                    "Громкость в Discord",
-                    "Независимая громкость для участников голосового канала (0–150%).",
+                    crate::i18n::tr("Громкость в Discord", "Discord volume"),
+                    crate::i18n::tr("Независимая громкость для участников голосового канала (0–150%).", "Separate volume for listeners in the voice channel (0–150%)."),
                     vec2(240., 26.),
                 );
                 let mut control = ui.new_child(
@@ -197,9 +197,9 @@ impl Mora {
             },
         );
         let caption = if bot.guide {
-            "Скрыть инструкцию"
+            crate::i18n::tr("Скрыть инструкцию", "Hide instructions")
         } else {
-            "Как создать бота в Discord?"
+            crate::i18n::tr("Как создать бота в Discord?", "How do I create a Discord bot?")
         };
         if button(ui, caption, false, true) {
             bot.guide = !bot.guide;
@@ -208,7 +208,7 @@ impl Mora {
             ui.add_space(12.);
             note(
                 ui,
-                "1. Откройте Discord Developer Portal и выберите New Application.\n2. В разделе Bot нажмите Reset Token и вставьте токен в поле выше. Не отправляйте его другим людям.\n3. Нажмите «Сохранить и запустить», затем «Пригласить» и добавьте бота на свой сервер.\n4. Выберите сервер и канал, нажмите «Войти в канал». Для проверки используйте «Тест звука», затем включите локальный файл в MORA.",
+                crate::i18n::tr("1. Откройте Discord Developer Portal и выберите New Application.\n2. В разделе Bot нажмите Reset Token и вставьте токен в поле выше. Не отправляйте его другим людям.\n3. Нажмите «Сохранить и запустить», затем «Пригласить» и добавьте бота на свой сервер.\n4. Выберите сервер и канал, нажмите «Войти в канал». Для проверки используйте «Тест звука», затем включите локальный файл в MORA.", "1. Open the Discord Developer Portal and select New Application.\n2. Under Bot, click Reset Token and paste the token above. Keep it private.\n3. Click “Save and start”, then “Invite” and add the bot to your server.\n4. Choose a server and channel, then click “Join channel”. Click “Test sound”, then play a local file in MORA."),
                 palette(ui.ctx()).text,
             );
         }
@@ -240,13 +240,13 @@ fn channels(ui: &mut Ui, bot: &mut Bot) {
     let joined = bot.state.tap.is_some();
     let pending = bot.state.target.is_some() && !joined;
     let hint = if joined {
-        format!("Бот в канале. Слушателей · {}", bot.state.listeners)
+        crate::i18n::format_tr!("Бот в канале. Слушателей · {}", "Bot in channel. Listeners · {}", bot.state.listeners)
     } else if pending {
-        "Подключение к голосовому каналу…".into()
+        crate::i18n::tr("Подключение к голосовому каналу…", "Joining voice channel…").into()
     } else {
-        "Выберите сервер и канал. Музыка начнёт передаваться только после входа.".into()
+        crate::i18n::tr("Выберите сервер и канал. Музыка начнёт передаваться только после входа.", "Choose a server and channel. Music will stream once the bot joins.").into()
     };
-    setting(ui, "Голосовой канал", &hint, 0.);
+    setting(ui, crate::i18n::tr("Голосовой канал", "Voice channel"), &hint, 0.);
     let servers: Vec<_> = bot
         .state
         .guilds
@@ -254,7 +254,7 @@ fn channels(ui: &mut Ui, bot: &mut Bot) {
         .map(|(id, g)| (*id, g.name.as_str()))
         .collect();
     if let Some(id) = bot.guild
-        && let Some(v) = choice(ui, "Сервер", "", id, &servers, !joined && !pending)
+        && let Some(v) = choice(ui, crate::i18n::tr("Сервер", "Server"), "", id, &servers, !joined && !pending)
     {
         bot.guild_input = v.to_string();
         bot.guild = Some(v);
@@ -268,18 +268,18 @@ fn channels(ui: &mut Ui, bot: &mut Bot) {
         .flat_map(|g| g.channels.iter().map(|(id, n)| (*id, n.as_str())))
         .collect();
     if let Some(id) = bot.channel {
-        if let Some(v) = choice(ui, "Канал", "", id, &channels, !joined && !pending) {
+        if let Some(v) = choice(ui, crate::i18n::tr("Канал", "Channel"), "", id, &channels, !joined && !pending) {
             bot.channel = Some(v);
         }
     } else {
         setting(
             ui,
             if bot.guild.is_none() {
-                "Нет серверов"
+                crate::i18n::tr("Нет серверов", "No servers")
             } else {
-                "Нет голосовых каналов"
+                crate::i18n::tr("Нет голосовых каналов", "No voice channels")
             },
-            "Список обновится автоматически после приглашения или изменения прав.",
+            crate::i18n::tr("Список обновится автоматически после приглашения или изменения прав.", "This list refreshes automatically after an invite or permission change."),
             0.,
         );
     }
@@ -289,15 +289,15 @@ fn channels(ui: &mut Ui, bot: &mut Bot) {
             ui.spacing_mut().item_spacing = vec2(8., 8.);
             if joined || pending {
                 if joined
-                    && button(ui, "Тест звука", false, true)
+                    && button(ui, crate::i18n::tr("Тест звука", "Test sound"), false, true)
                     && let Some(tap) = &bot.state.tap
                 {
                     tap.test_sound();
                 }
-                if button(ui, if joined { "Выйти" } else { "Отмена" }, false, true) {
+                if button(ui, if joined { crate::i18n::tr("Выйти", "Sign out") } else { crate::i18n::tr("Отмена", "Cancel") }, false, true) {
                     bot.leave();
                 }
-            } else if button(ui, "Войти в канал", true, can_join) {
+            } else if button(ui, crate::i18n::tr("Войти в канал", "Join channel"), true, can_join) {
                 bot.join();
             }
         });

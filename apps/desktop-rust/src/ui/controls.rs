@@ -119,7 +119,7 @@ impl Mora {
             return None;
         }
         let mut remember = login.saved;
-        if m.toggle("Запомнить вход на этом устройстве", &mut remember)
+        if m.toggle(crate::i18n::tr("Запомнить вход на этом устройстве", "Remember me on this device"), &mut remember)
         {
             if remember {
                 if kind == Catalog::Yandex {
@@ -131,7 +131,7 @@ impl Mora {
                 login.forget()
             }
         }
-        if m.item(icon::SIGN_OUT, "Выйти") {
+        if m.item(icon::SIGN_OUT, crate::i18n::tr("Выйти", "Sign out")) {
             login.forget();
             *token = None;
             self.clear_provider(kind);
@@ -217,7 +217,7 @@ impl Mora {
                 label(
                     ui,
                     back.left_center() + vec2(9., 0.),
-                    "Все источники",
+                    crate::i18n::tr("Все источники", "All sources"),
                     13.,
                     fg,
                     99.,
@@ -249,12 +249,12 @@ impl Mora {
                     }
                     if connected {
                         ui.horizontal_wrapped(|ui| {
-                            let title = "Случайные треки";
+                            let title = crate::i18n::tr("Случайные треки", "Random tracks");
                             if lists::menu::chip(ui, icon::SHUFFLE, title, false).clicked() {
                                 self.query.clear();
                                 self.request();
                             }
-                            lists::menu::dropdown(ui, "Аккаунт", 332., |m| {
+                            lists::menu::dropdown(ui, crate::i18n::tr("Аккаунт", "Account"), 332., |m| {
                                 self.account_menu(m, kind)
                             });
                         });
@@ -285,13 +285,13 @@ impl Mora {
             field(
                 ui,
                 &mut self.soundcloud_token,
-                "Токен OAuth SoundCloud",
+                crate::i18n::tr("Токен OAuth SoundCloud", "SoundCloud OAuth token"),
                 true,
             );
         } else if subsonic {
             field(ui, &mut self.server.url, "https://music.example.org", false);
-            field(ui, &mut self.server.username, "Пользователь", false);
-            field(ui, &mut self.server.password, "Пароль", true);
+            field(ui, &mut self.server.username, crate::i18n::tr("Пользователь", "Username"), false);
+            field(ui, &mut self.server.password, crate::i18n::tr("Пароль", "Password"), true);
             if self
                 .server
                 .url
@@ -301,7 +301,7 @@ impl Mora {
             {
                 ui.colored_label(
                     colors.glow,
-                    "HTTP без шифрования. Используйте доверенную сеть.",
+                    crate::i18n::tr("HTTP без шифрования. Используйте доверенную сеть.", "Unencrypted HTTP. Use a trusted network."),
                 );
             }
         }
@@ -311,7 +311,7 @@ impl Mora {
             submit,
             "service-connect",
             "",
-            "Подключить",
+            crate::i18n::tr("Подключить", "Connect"),
             true,
             match kind {
                 Catalog::SoundCloud => !self.soundcloud_token.trim().is_empty(),
@@ -415,7 +415,7 @@ impl Mora {
                 .iter()
                 .any(|t| !matches!(t.source, Source::Spotify(_)))
         {
-            self.status = "Обновите подборку Spotify".into();
+            self.status = crate::i18n::tr("Обновите подборку Spotify", "Refresh Spotify picks").into();
             return;
         }
         let mut radio = radio::Session::new(self.choice.clone());

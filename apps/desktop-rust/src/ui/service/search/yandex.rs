@@ -23,7 +23,7 @@ fn receive(ui: &Ui, pending: &mut Option<Pending>) -> Option<Result<Results, Str
             ui.ctx().request_repaint_after(Duration::from_millis(100));
             return None;
         }
-        Err(_) => Err("Запрос прерван".into()),
+        Err(_) => Err(crate::i18n::tr("Запрос прерван", "Request interrupted").into()),
         Ok(data) => data,
     };
     *pending = None;
@@ -86,7 +86,7 @@ impl Board {
         let data = match receive(ui, &mut self.releases)? {
             Ok(data) => data,
             Err(error) => {
-                self.release_error = Some(format!("Не удалось загрузить дискографию. {error}"));
+                self.release_error = Some(crate::i18n::format_tr!("Не удалось загрузить дискографию. {error}", "Could not load discography. {error}"));
                 return None;
             }
         };
@@ -242,9 +242,9 @@ impl Mora {
         if self.shell.search.scope == Scope::Local {
             let n = self.results.len();
             let title = if self.query.is_empty() {
-                "Ваша музыка".into()
+                crate::i18n::tr("Ваша музыка", "Your music").into()
             } else {
-                format!("В медиатеке · {n}")
+                crate::i18n::format_tr!("В медиатеке · {n}", "In library · {n}")
             };
             section(ui, &title, None, |ui| self.search_rows(ui, 0..n, n, true));
             return;
@@ -383,7 +383,7 @@ fn more_button(ui: &mut Ui) -> bool {
         r,
         "ya-more",
         icon::CARET_DOWN,
-        "Показать ещё",
+        crate::i18n::tr("Показать ещё", "Show more"),
         false,
         true,
     )
@@ -404,11 +404,11 @@ impl Mora {
             _ => None,
         };
         if b.pending.is_some() && b.page == 0 {
-            section(ui, "Яндекс Музыка", None, rows::waiting);
+            section(ui, crate::i18n::tr("Яндекс Музыка", "Yandex Music"), None, rows::waiting);
             return None;
         }
         if all && let Some(kind) = b.best {
-            section(ui, "Лучшее совпадение", None, |ui| {
+            section(ui, crate::i18n::tr("Лучшее совпадение", "Top match"), None, |ui| {
                 if kind == Kind::Track
                     && let Some(t) = self.results.first()
                 {
@@ -438,18 +438,18 @@ impl Mora {
                 self.results.len()
             };
             let title = if b.expanded {
-                "Все треки"
+                crate::i18n::tr("Все треки", "All tracks")
             } else if b.popular > 0 {
-                "Популярное"
+                crate::i18n::tr("Популярное", "Popular")
             } else if home {
-                "Ваши любимые треки"
+                crate::i18n::tr("Ваши любимые треки", "Your liked tracks")
             } else {
-                "Треки"
+                crate::i18n::tr("Треки", "Tracks")
             };
             if section(
                 ui,
                 title,
-                (all && b.more).then(|| "Больше треков".into()),
+                (all && b.more).then(|| crate::i18n::tr("Больше треков", "More tracks").into()),
                 |ui| {
                     if let Some(card) = self.catalog_rows(ui, 0..n, n, false, detail) {
                         open = Some(Open::Card(card));
@@ -467,9 +467,9 @@ impl Mora {
                     "ya-all-tracks",
                     "",
                     if b.expanded {
-                        "Свернуть"
+                        crate::i18n::tr("Свернуть", "Minimize")
                     } else {
-                        "Показать все треки"
+                        crate::i18n::tr("Показать все треки", "Show all tracks")
                     },
                     false,
                     true,
@@ -484,7 +484,7 @@ impl Mora {
                     return Some(Open::Page(b.page));
                 }
             } else if b.pending.is_some() {
-                ui.weak("Загружаю треки…");
+                ui.weak(crate::i18n::tr("Загружаю треки…", "Loading tracks…"));
             } else if self.results.is_empty() && b.more && !b.expanded {
                 return Some(Open::AllTracks);
             }
@@ -504,18 +504,18 @@ impl Mora {
                 continue;
             }
             let title = match kind {
-                Kind::Artist if home => "Исполнители из вашей коллекции",
-                Kind::Artist if matches!(view, View::Detail(_)) => "Похожие исполнители",
-                Kind::Artist => "Исполнители",
-                Kind::Album if detail == Some(Kind::Artist) => "Дискография",
-                Kind::Album => "Альбомы и синглы",
-                _ => "Плейлисты",
+                Kind::Artist if home => crate::i18n::tr("Исполнители из вашей коллекции", "Artists in your collection"),
+                Kind::Artist if matches!(view, View::Detail(_)) => crate::i18n::tr("Похожие исполнители", "Similar artists"),
+                Kind::Artist => crate::i18n::tr("Исполнители", "Artists"),
+                Kind::Album if detail == Some(Kind::Artist) => crate::i18n::tr("Дискография", "Discography"),
+                Kind::Album => crate::i18n::tr("Альбомы и синглы", "Albums and singles"),
+                _ => crate::i18n::tr("Плейлисты", "Playlists"),
             };
             let action = all.then(|| {
                 if kind == Kind::Artist {
-                    "Показать всех".into()
+                    crate::i18n::tr("Показать всех", "Show all").into()
                 } else {
-                    "Показать все".into()
+                    crate::i18n::tr("Показать все", "Show all").into()
                 }
             });
             if section(ui, title, action, |ui| {
@@ -535,7 +535,7 @@ impl Mora {
                 return Some(Open::Releases);
             }
         } else if b.releases.is_some() {
-            ui.weak("Загружаю дискографию…");
+            ui.weak(crate::i18n::tr("Загружаю дискографию…", "Loading discography…"));
         }
         if detail != Some(Kind::Artist)
             && let Some(msg) = &b.error
@@ -555,11 +555,11 @@ impl Mora {
             rows::empty(
                 ui,
                 if home {
-                    "Найдите музыку в каталоге"
+                    crate::i18n::tr("Найдите музыку в каталоге", "Find music in the catalog")
                 } else {
-                    "Ничего не нашлось"
+                    crate::i18n::tr("Ничего не нашлось", "Nothing found")
                 },
-                "Введите название трека, имя исполнителя или название альбома.",
+                crate::i18n::tr("Введите название трека, имя исполнителя или название альбома.", "Enter a track title, artist name or album title."),
                 false,
             );
         } else if detail != Some(Kind::Artist) && b.popular == 0 && b.more && more_button(ui) {
@@ -567,7 +567,7 @@ impl Mora {
         }
         if let View::Detail(card) = view {
             ui.add_space(18.);
-            if ui.link("Открыть на Яндекс Музыке ↗").clicked() {
+            if ui.link(crate::i18n::tr("Открыть на Яндекс Музыке ↗", "Open in Yandex Music ↗")).clicked() {
                 ui.ctx().open_url(OpenUrl::new_tab(card.url.clone()));
             }
         }
@@ -652,10 +652,10 @@ fn hero(ui: &mut Ui, item: &Card) -> bool {
         ui,
         p - vec2(0., 37.),
         match item.kind {
-            Kind::Album => "Альбом",
-            Kind::Artist => "Исполнитель",
-            Kind::Track => "Трек",
-            Kind::Playlist => "Плейлист",
+            Kind::Album => crate::i18n::tr("Альбом", "Album"),
+            Kind::Artist => crate::i18n::tr("Исполнитель", "Artist"),
+            Kind::Track => crate::i18n::tr("Трек", "Track"),
+            Kind::Playlist => crate::i18n::tr("Плейлист", "Playlist"),
         },
         13.,
         c.text,
@@ -663,9 +663,9 @@ fn hero(ui: &mut Ui, item: &Card) -> bool {
     );
     bold(ui, p - vec2(0., 2.), &item.title, 29., c.primary, width);
     let hint = if item.kind == Kind::Track {
-        "Слушать"
+        crate::i18n::tr("Слушать", "Play")
     } else {
-        "Открыть страницу →"
+        crate::i18n::tr("Открыть страницу →", "Open page →")
     };
     label(
         ui,

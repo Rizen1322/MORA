@@ -25,13 +25,13 @@ pub(super) fn accents(ui: &mut Ui, name: &str, color: &mut Option<String>) {
     let active = color.as_deref().and_then(parse_hex);
     let items = [
         (name, 0),
-        ("Мята", 0x4ade9a),
-        ("Роза", 0xff6b8b),
-        ("Янтарь", 0xf59e0b),
-        ("Небо", 0x60a5fa),
-        ("Фиолет", 0xa78bfa),
-        ("Рубин", 0xf87171),
-        ("Свой цвет", 0),
+        (crate::i18n::tr("Мята", "Mint"), 0x4ade9a),
+        (crate::i18n::tr("Роза", "Rose"), 0xff6b8b),
+        (crate::i18n::tr("Янтарь", "Amber"), 0xf59e0b),
+        (crate::i18n::tr("Небо", "Sky"), 0x60a5fa),
+        (crate::i18n::tr("Фиолет", "Purple"), 0xa78bfa),
+        (crate::i18n::tr("Рубин", "Ruby"), 0xf87171),
+        (crate::i18n::tr("Свой цвет", "Custom color"), 0),
     ];
     let w = ui.available_width();
     let mut r = row(ui, w, 34.);
@@ -114,10 +114,10 @@ pub(super) fn font_select(ui: &mut Ui, name: &str, face: &mut Typeface, inherit:
     let c = palette(ui.ctx());
     let items = [
         (Typeface::Inherit, inherit),
-        (Typeface::System, "Системный"),
-        (Typeface::Grotesk, "Геометрический гротеск"),
-        (Typeface::Mono, "Моноширинный"),
-        (Typeface::Serif, "Антиква"),
+        (Typeface::System, crate::i18n::tr("Системный", "System")),
+        (Typeface::Grotesk, crate::i18n::tr("Геометрический гротеск", "Geometric sans")),
+        (Typeface::Mono, crate::i18n::tr("Моноширинный", "Monospace")),
+        (Typeface::Serif, crate::i18n::tr("Антиква", "Serif")),
     ];
     let r = row(ui, ui.available_width(), 62.);
     let select = rect(r.right_center() - vec2(178., 19.), 178., 38.);
@@ -258,7 +258,7 @@ pub(super) fn range(
     } else if value.is_some() {
         format!("{val} px")
     } else {
-        "По теме".into()
+        crate::i18n::tr("По теме", "Match theme").into()
     };
     painter.text(
         r.right_center() - vec2(40., 0.),
@@ -272,7 +272,7 @@ pub(super) fn range(
         ui,
         Rect::from_center_size(p, Vec2::splat(30.)),
         ("reset", name),
-        "Сбросить",
+        crate::i18n::tr("Сбросить", "Reset"),
     );
     glyph(
         ui,

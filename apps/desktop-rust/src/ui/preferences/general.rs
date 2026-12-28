@@ -96,7 +96,7 @@ impl Mora {
                         crate::i18n::Lang::Auto,
                         crate::i18n::tr("Как в системе", "System default"),
                     ),
-                    (crate::i18n::Lang::Ru, "Русский"),
+                    (crate::i18n::Lang::Ru, crate::i18n::tr("Русский", "Russian")),
                     (crate::i18n::Lang::En, "English"),
                 ],
                 true,
@@ -401,27 +401,14 @@ impl Mora {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             );
-            setting(ui, crate::i18n::tr("Версия", "Version"), &version, 0.);
+            let title = crate::i18n::tr("Версия", "Version");
             #[cfg(windows)]
             if crate::update::Updates::installed() {
-                if toggle(
-                    ui,
-                    crate::i18n::tr("Автоматическое обновление", "Automatic updates"),
-                    crate::i18n::tr(
-                        "Автоматически проверять и загружать новые версии в фоне.",
-                        "Automatically check for and download new versions in the background.",
-                    ),
-                    &mut self.auto_update,
-                    true,
-                ) {
-                    self.updates.auto_update = self.auto_update;
-                    changed = true;
-                }
                 let status = self.updates.status_text();
                 if action(
                     ui,
-                    crate::i18n::tr("Обновления", "Updates"),
-                    &status,
+                    title,
+                    &format!("{version} · {status}"),
                     self.updates.action_label(),
                     !self.updates.is_busy(),
                 ) && self.updates.trigger_action(ui.ctx())
@@ -437,7 +424,22 @@ impl Mora {
                     ui.painter().rect_filled(fill, 2, c.accent);
                     ui.add_space(6.);
                 }
+                if toggle(
+                    ui,
+                    crate::i18n::tr("Автоматическое обновление", "Automatic updates"),
+                    crate::i18n::tr(
+                        "Автоматически проверять и загружать новые версии в фоне.",
+                        "Automatically check for and download new versions in the background.",
+                    ),
+                    &mut self.auto_update,
+                    true,
+                ) {
+                    self.updates.auto_update = self.auto_update;
+                    changed = true;
+                }
+                return;
             }
+            setting(ui, title, &version, 0.);
         });
         group(ui, crate::i18n::tr("Знакомство с MORA", "Getting started"), |ui| {
             if action(

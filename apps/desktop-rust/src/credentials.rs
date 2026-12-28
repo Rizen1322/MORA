@@ -23,11 +23,11 @@ pub async fn keychain<T: Send + 'static>(
     tokio::task::spawn_blocking(move || -> Result<T> {
         let path = crate::library::data_dir()
             .map_err(anyhow::Error::msg)?
-            .context("Профиль MORA недоступен")?;
+            .context(crate::i18n::tr("Профиль MORA недоступен", "MORA profile unavailable"))?;
         Ok(action(vault_entry(service, &path)?)?)
     })
     .await?
-    .context("Системное хранилище паролей недоступно")
+    .context(crate::i18n::tr("Системное хранилище паролей недоступно", "System password manager unavailable"))
 }
 
 enum Change {
@@ -85,7 +85,7 @@ impl Login {
         };
         let result = match rx.try_recv() {
             Err(TryRecvError::Empty) => return Ok(false),
-            Err(_) => Err(anyhow::anyhow!("Системное хранилище недоступно")),
+            Err(_) => Err(anyhow::anyhow!("{}", crate::i18n::tr("Системное хранилище недоступно", "System storage unavailable"))),
             Ok(result) => result,
         };
         self.pending = None;
@@ -138,7 +138,7 @@ impl Mora {
                 Ok(done) => changed |= done,
                 Err(_) => {
                     self.player.error =
-                        format!("{} · проверьте системное хранилище паролей", kind.name());
+                        crate::i18n::format_tr!("{} · проверьте системное хранилище паролей", "{} · check the system password manager", kind.name());
                     changed = true;
                 }
             }

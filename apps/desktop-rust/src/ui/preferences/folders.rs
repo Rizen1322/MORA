@@ -25,10 +25,10 @@ pub(super) struct Folders {
 fn validate(path: PathBuf) -> Selection {
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     if !path.is_dir() {
-        return Err("Укажите папку с музыкой.".into());
+        return Err(crate::i18n::tr("Укажите папку с музыкой.", "Choose a music folder.").into());
     }
     if path.to_str().is_none() {
-        return Err("Не удалось сохранить путь. Выберите папку с именем в UTF-8.".into());
+        return Err(crate::i18n::tr("Не удалось сохранить путь. Выберите папку с именем в UTF-8.", "Could not save path. Choose a folder with a UTF-8 name.").into());
     }
     Ok(path)
 }
@@ -52,7 +52,7 @@ impl Folders {
 
     fn add(&mut self, path: PathBuf) -> bool {
         if self.items.iter().any(|f| f.path == path) {
-            self.message = "Эта папка уже отслеживается.".into();
+            self.message = crate::i18n::tr("Эта папка уже отслеживается.", "This folder is already watched.").into();
             return false;
         }
         self.message.clear();
@@ -74,7 +74,7 @@ impl Folders {
         tokio::spawn(async move {
             let path = if browse {
                 rfd::AsyncFileDialog::new()
-                    .set_title("Отслеживать папку с музыкой")
+                    .set_title(crate::i18n::tr("Отслеживать папку с музыкой", "Watch music folder"))
                     .pick_folder()
                     .await
                     .map(|p| p.path().to_owned())
@@ -138,11 +138,11 @@ impl Folders {
     pub(super) fn show(&mut self, ui: &mut Ui, tracks: &[Track]) -> bool {
         let c = palette(ui.ctx());
         let mut remove = None;
-        group(ui, "Отслеживаемые папки", |ui| {
+        group(ui, crate::i18n::tr("Отслеживаемые папки", "Watched folders"), |ui| {
             setting(
                 ui,
-                "Добавить папку",
-                "Укажите путь на диске или выберите папку в проводнике.",
+                crate::i18n::tr("Добавить папку", "Add folder"),
+                crate::i18n::tr("Укажите путь на диске или выберите папку в проводнике.", "Enter a path or browse for a folder."),
                 0.,
             );
             let active = self.picker.is_none();
@@ -155,11 +155,11 @@ impl Folders {
             let placeholder = if cfg!(windows) {
                 r"Например, D:\Music"
             } else {
-                "Например, /home/user/Music"
+                crate::i18n::tr("Например, /home/user/Music", "e.g. /home/user/Music")
             };
             let response = entry(
                 &mut input,
-                "Путь к отслеживаемой папке",
+                crate::i18n::tr("Путь к отслеживаемой папке", "Watched folder path"),
                 placeholder,
                 &mut self.input,
                 active,
@@ -176,7 +176,7 @@ impl Folders {
                 rect(p, 112., 34.),
                 "pick-watch",
                 icon::FOLDER_PLUS,
-                "Выбрать…",
+                crate::i18n::tr("Выбрать…", "Browse…"),
                 false,
                 active,
             ) {
@@ -188,7 +188,7 @@ impl Folders {
                 rect(p + vec2(120., 0.), 102., 34.),
                 "add-watch",
                 "",
-                "Добавить",
+                crate::i18n::tr("Добавить", "Add"),
                 true,
                 can_add,
             ) || can_add && submit
@@ -196,24 +196,24 @@ impl Folders {
                 self.select(ui.ctx(), false);
             }
             if !self.message.is_empty() {
-                setting(ui, "Не удалось добавить папку", &self.message, 0.);
+                setting(ui, crate::i18n::tr("Не удалось добавить папку", "Could not add folder"), &self.message, 0.);
             }
             for (i, folder) in self.items.iter_mut().enumerate() {
                 ui.push_id(&folder.path, |ui| {
                     let count = tracks.iter().filter(|t| t.available && matches!(&t.source,library::Source::File(path) if path.starts_with(&folder.path))).count();
                     let mut status = home::count_text(count);
                     if folder.running || folder.scanned.is_none() {
-                        status.push_str(" · проверяем…");
+                        status.push_str(crate::i18n::tr(" · проверяем…", " · scanning…"));
                     } else if let Some(last) = folder.scanned {
-                        status.push_str(&format!(" · проверена {:02}:{:02}",last.hour(),last.minute()));
+                        status.push_str(&crate::i18n::format_tr!(" · проверена {:02}:{:02}", " · scanned at {:02}:{:02}",last.hour(),last.minute()));
                     }
                     let name = folder.path.to_string_lossy();
                     let r = setting(ui, name.strip_prefix(r"\\?\").unwrap_or(&name), &status, 78.);
-                    if icon_button(ui,r.center()-vec2(20.,0.),"Пересканировать",icon::ARROWS_CLOCKWISE,17.,folder.running).clicked() {
+                    if icon_button(ui,r.center()-vec2(20.,0.),crate::i18n::tr("Пересканировать", "Rescan"),icon::ARROWS_CLOCKWISE,17.,folder.running).clicked() {
                         folder.scanned = None;
                         ui.ctx().request_repaint();
                     }
-                    if icon_button(ui,r.center()+vec2(20.,0.),"Удалить из отслеживаемых",icon::TRASH,17.,false).clicked() {
+                    if icon_button(ui,r.center()+vec2(20.,0.),crate::i18n::tr("Удалить из отслеживаемых", "Stop watching"),icon::TRASH,17.,false).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -225,7 +225,7 @@ impl Folders {
         ui.add_space(-17.);
         note(
             ui,
-            "Новые аудиофайлы в этих папках автоматически попадают в медиатеку. Если убрать папку из списка, треки останутся на месте.",
+            crate::i18n::tr("Новые аудиофайлы в этих папках автоматически попадают в медиатеку. Если убрать папку из списка, треки останутся на месте.", "New audio files in these folders are added to your library automatically. Removing a folder from this list keeps the tracks in your library."),
             c.text,
         );
         ui.add_space(24.);

@@ -385,6 +385,13 @@ impl Session {
         let (Some(pcm_a), Some(pcm_b)) = (&a.pcm, &b.pcm) else {
             return Ok(());
         };
+        // Duration-only plans omit analysis. Their default 0 dB would undo
+        // normalization on the playing deck as soon as the next track loads.
+        let with_deck_gains = |mut plan: Value| {
+            plan["gainA"] = json!(a.gain(&self.settings));
+            plan["gainB"] = json!(b.gain(&self.settings));
+            plan
+        };
         if pcm_a.growing() || pcm_b.growing() {
             let Some(plan) = selection::buffered(
                 [&queue[a.index], &queue[b.index]],
@@ -397,7 +404,7 @@ impl Session {
             };
             self.dirty = false;
             self.pending = None;
-            return self.arm(plan?, pos);
+            return self.arm(with_deck_gains(plan?), pos);
         }
         let mut from = planner_track(&queue[a.index], pcm_a.seconds());
         let mut to = planner_track(&queue[b.index], pcm_b.seconds());
@@ -422,7 +429,7 @@ impl Session {
             self.dirty = false;
             let input = json!({"from":from,"to":to,"settings":settings,"mode":mode,"position":pos});
             let plan = mora_audio::plan::plan(&input)?;
-            return self.arm(plan, pos);
+            return self.arm(with_deck_gains(plan), pos);
         }
         let history = store.dj_history();
         let feedback = store.feedback();
@@ -518,6 +525,7 @@ impl Session {
         paused: bool,
         mut position: f32,
         repeat: crate::spotify::Repeat,
+        allow_preload: bool,
     ) -> Result<Vec<Event>, String> {
         let mut out = vec![];
         // A queue edit can arrive between the last paint and a queued swap.
@@ -535,7 +543,7 @@ impl Session {
                 "error" => {
                     return Err(event["message"]
                         .as_str()
-                        .unwrap_or("Ошибка вывода звука")
+                        .unwrap_or(crate::i18n::tr("Ошибка вывода звука", "Audio output error"))
                         .into());
                 }
                 "output_error" => {
@@ -653,7 +661,7 @@ impl Session {
         for (slot, deck) in self.decks.iter_mut().enumerate() {
             let Some(d) = deck else { continue };
             let t = &mut queue[d.index];
-            while let Ok(update) = d.job.rx.try_recv() {
+            while let Some(update) = d.job.poll() {
                 match update {
                     Update::Primed(pcm) | Update::Decoded(pcm) => {
                         if pcm.growing() && slot == self.front && position > 0. {
@@ -729,7 +737,8 @@ impl Session {
                 .as_ref()
                 .and_then(|d| d.pcm.as_ref())
                 .is_some_and(|pcm| !pcm.growing() && (pcm.seconds() - f64::from(position) <= 20.));
-        if preload_ready
+        if allow_preload
+            && preload_ready
             && !self.loading()
             && self.decks[1 - self.front].is_none()
             && let Some(i) = next.filter(|&i| !matches!(queue[i].source, Source::Spotify(_)))
@@ -779,7 +788,7 @@ impl Session {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
-                    out.push(Event::Error("Ошибка расчёта перехода".into()));
+                    out.push(Event::Error(crate::i18n::tr("Ошибка расчёта перехода", "Transition calculation failed").into()));
                 }
                 _ => {}
             }

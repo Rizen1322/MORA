@@ -5,13 +5,13 @@ impl Mora {
         let colors = palette(ui.ctx());
         let active = self.selected_wave().is_some();
         let playing = active && !self.player.paused;
-        let resp = hit(ui, r, "wave-card", "Моя волна");
+        let resp = hit(ui, r, "wave-card", crate::i18n::tr("Моя волна", "My Wave"));
         card(ui, r, false);
         motion::spotlight(ui, r, resp.id, 10, self.shell.tint);
         bold(
             ui,
             r.min + vec2(13., 23.),
-            "Моя волна",
+            crate::i18n::tr("Моя волна", "My Wave"),
             16.,
             colors.primary,
             r.width() - 53.,
@@ -38,16 +38,16 @@ impl Mora {
             Rect::from_center_size(p, Vec2::splat(35.)),
             "wave-toggle",
             if playing {
-                "Пауза"
+                crate::i18n::tr("Пауза", "Pause")
             } else {
-                "Слушать волну"
+                crate::i18n::tr("Слушать волну", "Play My Wave")
             },
         );
         play_circle(ui, p, 16., playing, play.hovered());
         let config = icon_button(
             ui,
             p + vec2(40., 0.),
-            "Настроить волну",
+            crate::i18n::tr("Настроить волну", "Tune My Wave"),
             icon::SLIDERS_HORIZONTAL,
             16.,
             false,
@@ -105,15 +105,15 @@ impl Mora {
         let compact = bounds.width() < 820.;
         let w = (bounds.width() + if compact { 0. } else { 20. }) / 4.;
         for (i, (icon, title, n, page)) in [
-            (icon::BOOKS, "Коллекция", count_text(h.total), Page::Library),
-            (icon::HEART, "Любимое", h.likes.to_string(), Page::Favorites),
+            (icon::BOOKS, crate::i18n::tr("Коллекция", "Collection"), count_text(h.total), Page::Library),
+            (icon::HEART, crate::i18n::tr("Любимое", "Favorites"), h.likes.to_string(), Page::Favorites),
             (
                 icon::STACK,
-                "Плейлисты",
+                crate::i18n::tr("Плейлисты", "Playlists"),
                 self.shell.playlists.len().to_string(),
                 Page::Library,
             ),
-            (icon::CHART_BAR, "Статистика", String::new(), Page::Stats),
+            (icon::CHART_BAR, crate::i18n::tr("Статистика", "Statistics"), String::new(), Page::Stats),
         ]
         .into_iter()
         .enumerate()
@@ -279,9 +279,9 @@ impl Mora {
                     ui,
                     lead + vec2(0., 13.),
                     if resume {
-                        "Продолжить прослушивание"
+                        crate::i18n::tr("Продолжить прослушивание", "Continue listening")
                     } else {
-                        "Из медиатеки"
+                        crate::i18n::tr("Из медиатеки", "From library")
                     },
                     16.,
                     palette(ui.ctx()).primary,
@@ -322,11 +322,11 @@ impl Mora {
                 c.soft,
             );
             let p = r.left_center() + vec2(54., -12.);
-            bold(ui, p, "Поиск музыки", 17., c.primary, r.width() - 97.);
+            bold(ui, p, crate::i18n::tr("Поиск музыки", "Search music"), 17., c.primary, r.width() - 97.);
             label(
                 ui,
                 p + vec2(0., 24.),
-                "Артисты, альбомы и песни из каталога.",
+                crate::i18n::tr("Артисты, альбомы и песни из каталога.", "Artists, albums and songs from the catalog."),
                 12.,
                 c.text,
                 r.width() - 97.,
@@ -380,7 +380,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     r.right_top() + vec2(-31., 31.),
-                    "Открыть плеер",
+                    crate::i18n::tr("Открыть плеер", "Open player"),
                     icon::ARROW_UP_RIGHT,
                     17.,
                     false,
@@ -397,9 +397,9 @@ impl Mora {
             button,
             "session-play",
             if playing {
-                "Пауза"
+                crate::i18n::tr("Пауза", "Pause")
             } else {
-                "Слушать"
+                crate::i18n::tr("Слушать", "Play")
             },
         );
         play_circle(ui, play, 16., playing, response.hovered());

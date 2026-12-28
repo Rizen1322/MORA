@@ -153,7 +153,7 @@ impl Route {
             };
             stream
                 .map(|stream| (stream, disconnected))
-                .ok_or_else(|| "Нет доступного устройства вывода".into())
+                .ok_or_else(|| crate::i18n::tr("Нет доступного устройства вывода", "No output device available").into())
         })?;
         self.rate
             .store(result.0.config().sample_rate(), Ordering::Relaxed);

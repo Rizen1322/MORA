@@ -18,7 +18,7 @@ impl Mora {
         bold(
             ui,
             header.min + vec2(22., 38.),
-            "Звук",
+            crate::i18n::tr("Звук", "Sound"),
             23.,
             c.primary,
             header.width() - 68.,
@@ -26,7 +26,7 @@ impl Mora {
         label(
             ui,
             header.min + vec2(22., 68.),
-            "Работает поверх переходов AutoMix",
+            crate::i18n::tr("Работает поверх переходов AutoMix", "Applies during AutoMix transitions"),
             12.,
             c.muted,
             header.width() - 44.,
@@ -39,7 +39,7 @@ impl Mora {
         if icon_button(
             ui,
             header.right_top() + vec2(-35., 43.),
-            "Закрыть звук",
+            crate::i18n::tr("Закрыть звук", "Close sound panel"),
             icon::X,
             20.,
             false,
@@ -105,17 +105,17 @@ impl Mora {
             {
                 caption(
                     ui,
-                    "При воспроизведении на другом устройстве звук настраивается там.",
+                    crate::i18n::tr("При воспроизведении на другом устройстве звук настраивается там.", "When playing on another device, adjust the sound there."),
                 );
             } else {
-                caption(ui, "В Spotify скорость и высота тона остаются исходными.");
+                caption(ui, crate::i18n::tr("В Spotify скорость и высота тона остаются исходными.", "Spotify uses the original speed and pitch."));
             }
             ui.add_space(6.);
         }
         ui.add_space(14.);
         playback(ui, sound);
         ui.add_space(14.);
-        switch_row(ui, "Эквалайзер", &mut sound.tone.enabled);
+        switch_row(ui, crate::i18n::tr("Эквалайзер", "Equalizer"), &mut sound.tone.enabled);
         ui.add_space(14.);
         presets::controls(ui, sound, &mut self.preset_name);
         ui.add_space(14.);
@@ -123,7 +123,7 @@ impl Mora {
         sliders::bands(ui, tone);
         ui.add_space(14.);
         let flat = row(ui, 155., 34.);
-        if ghost(ui, flat, "Сбросить в ровный") {
+        if ghost(ui, flat, crate::i18n::tr("Сбросить в ровный", "Reset to flat")) {
             tone.gains = [0.; 10];
         }
         ui.add_space(14.);
@@ -134,10 +134,10 @@ impl Mora {
         } else {
             ""
         };
-        let db = format!("{sign}{:.1} дБ", tone.preamp_db.abs()).replace('.', ",");
+        let db = crate::i18n::format_tr!("{sign}{:.1} дБ", "{sign}{:.1} dB", tone.preamp_db.abs()).replace('.', crate::i18n::tr(",", "."));
         tone.enabled |= field(
             ui,
-            "Предусиление",
+            crate::i18n::tr("Предусиление", "Preamp"),
             &db,
             &mut tone.preamp_db,
             -12.0..=6.,
@@ -146,18 +146,18 @@ impl Mora {
         );
         ui.add_space(14.);
         let balance = if tone.balance == 0. {
-            "центр".to_owned()
+            crate::i18n::tr("центр", "center").to_owned()
         } else {
             let side = if tone.balance < 0. {
-                "левее"
+                crate::i18n::tr("левее", "left")
             } else {
-                "правее"
+                crate::i18n::tr("правее", "right")
             };
             format!("{side} {:.0}%", tone.balance.abs() * 100.)
         };
         tone.enabled |= field(
             ui,
-            "Баланс",
+            crate::i18n::tr("Баланс", "Balance"),
             &balance,
             &mut tone.balance,
             -1.0..=1.,
@@ -165,13 +165,13 @@ impl Mora {
             0.,
         );
         ui.add_space(14.);
-        tone.enabled |= switch_row(ui, "Моно", &mut tone.mono);
+        tone.enabled |= switch_row(ui, crate::i18n::tr("Моно", "Mono"), &mut tone.mono);
         ui.add_space(14.);
         let target = &mut self.player.mix["loudnessTarget"];
         let current = target.as_f64().unwrap_or_default().round() as i32;
         let custom = format!("{current} LUFS");
         let mut options = vec![
-            (0, "Выключено"),
+            (0, crate::i18n::tr("Выключено", "Off")),
             (-14, "−14 LUFS"),
             (-16, "−16 LUFS"),
             (-18, "−18 LUFS"),
@@ -179,7 +179,7 @@ impl Mora {
         if !options.iter().any(|(v, _)| *v == current) {
             options.push((current, &custom));
         }
-        let title = "Выравнивание громкости";
+        let title = crate::i18n::tr("Выравнивание громкости", "Volume normalization");
         let r = control_row(ui, title, 38., if current == 0 { 119. } else { 103. });
         if let Some(v) = preferences::select_at(ui, r, title, current, &options, true) {
             *target = if v == 0 { Value::Null } else { json!(v) };
@@ -205,7 +205,7 @@ impl Mora {
         ui.add_space(26.);
         caption(
             ui,
-            "Обработка не восстанавливает потерянные частоты и не улучшает исходное качество записи. После неё всегда стоит ограничитель пиков.",
+            crate::i18n::tr("Обработка не восстанавливает потерянные частоты и не улучшает исходное качество записи. После неё всегда стоит ограничитель пиков.", "Processing cannot restore lost frequencies or improve the original recording quality. A peak limiter always runs after processing."),
         );
     }
 }
@@ -276,17 +276,17 @@ fn modes(ui: &mut Ui, sound: &mut Sound) {
     bold(
         ui,
         heading.left_center(),
-        "Режим звучания",
+        crate::i18n::tr("Режим звучания", "Sound mode"),
         13.,
         c.primary,
         heading.width() / 2.,
     );
     let selected = match sound.mode {
-        None => "Мои настройки",
+        None => crate::i18n::tr("Мои настройки", "My settings"),
         Some(m) => MODES
             .iter()
             .find(|(_, mode)| *mode == m)
-            .map_or("Свой вариант", |(title, _)| *title),
+            .map_or(crate::i18n::tr("Свой вариант", "Custom"), |(title, _)| *title),
     };
     ui.painter().text(
         heading.right_center(),
@@ -298,7 +298,7 @@ fn modes(ui: &mut Ui, sound: &mut Sound) {
     ui.add_space(10.);
     let grid = row(ui, ui.available_width(), 120.);
     let w = (grid.width() - 6.) / 2.;
-    let options = std::iter::once(("Мои настройки", None))
+    let options = std::iter::once((crate::i18n::tr("Мои настройки", "My settings"), None))
         .chain(MODES.map(|(title, mode)| (title, Some(mode))));
     for (i, (title, mode)) in options.enumerate() {
         let r = rect(
@@ -344,7 +344,7 @@ fn modes(ui: &mut Ui, sound: &mut Sound) {
         ui.add_space(6.);
         caption(
             ui,
-            "Скорость, тон и реверберация меняются отдельно от ваших настроек.",
+            crate::i18n::tr("Скорость, тон и реверберация меняются отдельно от ваших настроек.", "Speed, pitch and reverb change independently of your settings."),
         );
     }
 }
@@ -357,10 +357,10 @@ fn playback(ui: &mut Ui, sound: &mut Sound) {
     } else {
         (&mut sound.playback, &mut sound.tone.reverb_mix)
     };
-    let speed = format!("{:.2}×", playback.speed).replace('.', ",");
+    let speed = format!("{:.2}×", playback.speed).replace('.', crate::i18n::tr(",", "."));
     field(
         ui,
-        "Скорость",
+        crate::i18n::tr("Скорость", "Speed"),
         &speed,
         &mut playback.speed,
         0.8..=1.2,
@@ -368,14 +368,13 @@ fn playback(ui: &mut Ui, sound: &mut Sound) {
         1.,
     );
     ui.add_space(6.);
-    let pitch = format!(
-        "{}{} пт",
+    let pitch = crate::i18n::format_tr!("{}{} пт", "{}{} st",
         if playback.semitones > 0. { "+" } else { "" },
         playback.semitones
     );
     field(
         ui,
-        "Высота тона",
+        crate::i18n::tr("Высота тона", "Pitch"),
         &pitch,
         &mut playback.semitones,
         -6.0..=6.,
@@ -384,7 +383,7 @@ fn playback(ui: &mut Ui, sound: &mut Sound) {
     );
     ui.add_space(6.);
     let pct = format!("{:.0} %", *room * 100.);
-    if field(ui, "Реверберация", &pct, room, 0.0..=0.35, 0.01, 0.) && personal && *room > 0.
+    if field(ui, crate::i18n::tr("Реверберация", "Reverb"), &pct, room, 0.0..=0.35, 0.01, 0.) && personal && *room > 0.
     {
         sound.tone.enabled = true;
     }
@@ -393,13 +392,13 @@ fn playback(ui: &mut Ui, sound: &mut Sound) {
     label(
         ui,
         r.left_center(),
-        "Скорость, тон и пространство",
+        crate::i18n::tr("Скорость, тон и пространство", "Speed, pitch and space"),
         12.,
         c.text,
         r.width() - 97.,
     );
     let r = rect(r.right_top() - vec2(93., 0.), 93., 34.);
-    if ghost(ui, r, "Сбросить") {
+    if ghost(ui, r, crate::i18n::tr("Сбросить", "Reset")) {
         *playback = ListeningMode::new(1., 0., 0.).playback;
         *room = 0.;
     }

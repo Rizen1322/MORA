@@ -35,7 +35,7 @@ impl Relay {
         } else {
             format!("https://{input}")
         };
-        let bad = "Проверьте адрес сервера комнаты.";
+        let bad = crate::i18n::tr("Проверьте адрес сервера комнаты.", "Check the room server URL.");
         let url = Url::parse(&raw).map_err(|_| bad)?;
         let host = url.host_str().ok_or(bad)?;
         let private = host == "localhost"
@@ -130,12 +130,12 @@ pub(super) enum Failure {
 impl Failure {
     pub fn message(&self) -> &'static str {
         match self {
-            Self::Network => "Не удалось подключиться к серверу комнаты.",
-            Self::Status(403) => "Комната закрыта или недостаточно прав.",
-            Self::Status(404) => "Комната не найдена или уже закрыта.",
-            Self::Status(429) => "Слишком много запросов. Попробуйте позже.",
-            Self::Status(_) => "Не удалось выполнить действие в комнате.",
-            Self::Invalid => "Сервер комнаты вернул неполные данные.",
+            Self::Network => crate::i18n::tr("Не удалось подключиться к серверу комнаты.", "Could not connect to room server."),
+            Self::Status(403) => crate::i18n::tr("Комната закрыта или недостаточно прав.", "Room closed or insufficient permissions."),
+            Self::Status(404) => crate::i18n::tr("Комната не найдена или уже закрыта.", "Room not found or already closed."),
+            Self::Status(429) => crate::i18n::tr("Слишком много запросов. Попробуйте позже.", "Too many requests. Try again later."),
+            Self::Status(_) => crate::i18n::tr("Не удалось выполнить действие в комнате.", "Room action failed."),
+            Self::Invalid => crate::i18n::tr("Сервер комнаты вернул неполные данные.", "Room server returned incomplete data."),
         }
     }
 }

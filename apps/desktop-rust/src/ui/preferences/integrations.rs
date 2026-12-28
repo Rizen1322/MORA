@@ -10,12 +10,12 @@ impl Mora {
             return self.scrobble_options(ui);
         }
         if section == Together {
-            group(ui, "Совместное прослушивание", |ui| {
+            group(ui, crate::i18n::tr("Совместное прослушивание", "Listen together"), |ui| {
                 if action(
                     ui,
-                    "Комната",
-                    "Участники видят названия треков, очередь и сообщения. Каждый слушает музыку из своих источников.",
-                    "Открыть",
+                    crate::i18n::tr("Комната", "Room"),
+                    crate::i18n::tr("Участники видят названия треков, очередь и сообщения. Каждый слушает музыку из своих источников.", "Everyone can see track titles, the queue and messages. Each listener uses their own music sources."),
+                    crate::i18n::tr("Открыть", "Open"),
                     true,
                 ) {
                     self.navigate(Page::Room);
@@ -31,49 +31,49 @@ impl Mora {
                 ui.ctx().request_repaint_after(Duration::from_secs(3));
                 status
             } else {
-                "Показывать текущий трек и статус AutoMix в профиле Discord."
+                crate::i18n::tr("Показывать текущий трек и статус AutoMix в профиле Discord.", "Show the current track and AutoMix status on your Discord profile.")
             };
             toggle(ui, "Discord Rich Presence", desc, &mut s.discord_rpc, true);
             let on = s.discord_rpc;
             toggle(
                 ui,
-                "Показывать стиль AutoMix",
-                "Отображать активный стиль DJ-сведения при переходе между треками.",
+                crate::i18n::tr("Показывать стиль AutoMix", "Show AutoMix style"),
+                crate::i18n::tr("Отображать активный стиль DJ-сведения при переходе между треками.", "Show the active DJ style during transitions."),
                 &mut s.discord_show_style,
                 on,
             );
             toggle(
                 ui,
-                "Показывать статус на паузе",
-                "Если выключено, статус в Discord скрывается при постановке на паузу.",
+                crate::i18n::tr("Показывать статус на паузе", "Show status when paused"),
+                crate::i18n::tr("Если выключено, статус в Discord скрывается при постановке на паузу.", "When off, Discord hides your status while playback is paused."),
                 &mut s.discord_show_paused,
                 on,
             );
             toggle(
                 ui,
-                "Показывать таймкод трека",
-                "Отображать полосу прогресса и оставшееся время трека в профиле.",
+                crate::i18n::tr("Показывать таймкод трека", "Show track time"),
+                crate::i18n::tr("Отображать полосу прогресса и оставшееся время трека в профиле.", "Show a progress bar and time remaining on your profile."),
                 &mut s.discord_show_timestamps,
                 on,
             );
             toggle(
                 ui,
-                "Кнопка GitHub в статусе",
-                "Показывать кнопку со ссылкой на MORA на GitHub.",
+                crate::i18n::tr("Кнопка GitHub в статусе", "GitHub button in status"),
+                crate::i18n::tr("Показывать кнопку со ссылкой на MORA на GitHub.", "Show a button linking to MORA on GitHub."),
                 &mut s.discord_show_github,
                 on,
             );
             toggle(
                 ui,
-                "Логотип MORA вместо обложки",
-                "Использовать значок MORA как крупное изображение в карточке трека.",
+                crate::i18n::tr("Логотип MORA вместо обложки", "Use MORA logo as cover"),
+                crate::i18n::tr("Использовать значок MORA как крупное изображение в карточке трека.", "Use the MORA icon as the main image on the track card."),
                 &mut s.discord_logo_only,
                 on,
             );
             toggle(
                 ui,
-                "Статус Spotify",
-                "Когда играет Spotify, оставлять его собственный статус вместо карточки MORA.",
+                crate::i18n::tr("Статус Spotify", "Spotify status"),
+                crate::i18n::tr("Когда играет Spotify, оставлять его собственный статус вместо карточки MORA.", "Keep Spotify’s own status instead of the MORA card during Spotify playback."),
                 &mut s.discord_use_spotify,
                 on,
             );
@@ -84,12 +84,12 @@ impl Mora {
         #[cfg(not(feature = "discord-voice"))]
         group(
             ui,
-            "Музыкальный бот Discord (как Rythm)",
+            crate::i18n::tr("Музыкальный бот Discord (как Rythm)", "Discord music bot (like Rythm)"),
             |ui| {
                 setting(
                     ui,
-                    "Голосовые каналы",
-                    "Для передачи локальной музыки в голосовой канал нужна сборка MORA с функцией discord-voice.",
+                    crate::i18n::tr("Голосовые каналы", "Voice channels"),
+                    crate::i18n::tr("Для передачи локальной музыки в голосовой канал нужна сборка MORA с функцией discord-voice.", "Streaming local music to a voice channel requires a MORA build with discord-voice."),
                     0.,
                 );
             },
@@ -101,11 +101,11 @@ impl Mora {
         let scrobble = &mut self.scrobbler;
         let before = scrobble.settings();
         let db = &self.store;
-        group(ui, "Скробблинг", |ui| {
+        group(ui, crate::i18n::tr("Скробблинг", "Scrobbling"), |ui| {
             toggle(
                 ui,
-                "Скробблинг",
-                "Отправлять прослушивания в Last.fm и ListenBrainz. Учитываются только прослушивания от 30 секунд, если прозвучала половина трека, его конец или переход.",
+                crate::i18n::tr("Скробблинг", "Scrobbling"),
+                crate::i18n::tr("Отправлять прослушивания в Last.fm и ListenBrainz. Учитываются только прослушивания от 30 секунд, если прозвучала половина трека, его конец или переход.", "Send plays to Last.fm and ListenBrainz. Plays count after at least 30 seconds if you reach the halfway point, the end of the track or a transition."),
                 &mut scrobble.enabled,
                 true,
             );
@@ -128,17 +128,17 @@ impl Mora {
                     let busy = scrobble.services.iter().any(Service::busy);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8., 8.);
-                        if button(ui, "Сохранить", true, !busy) {
+                        if button(ui, crate::i18n::tr("Сохранить", "Save"), true, !busy) {
                             for s in &mut scrobble.services {
                                 s.validate(true);
                             }
                         }
-                        if button(ui, "Проверить", false, !busy) {
+                        if button(ui, crate::i18n::tr("Проверить", "Check"), false, !busy) {
                             for s in &mut scrobble.services {
                                 s.validate(false);
                             }
                         }
-                        if button(ui, "Обновить", false, !busy) {
+                        if button(ui, crate::i18n::tr("Обновить", "Refresh"), false, !busy) {
                             for s in &mut scrobble.services {
                                 s.reset_form();
                             }
@@ -150,9 +150,9 @@ impl Mora {
                             .iter()
                             .any(|s| s.configured() && s.enabled);
                     let state = if sending {
-                        "Скробблинг включён"
+                        crate::i18n::tr("Скробблинг включён", "Scrobbling on")
                     } else {
-                        "Скробблинг выключен"
+                        crate::i18n::tr("Скробблинг выключен", "Scrobbling off")
                     };
                     let pending = scrobble
                         .services
@@ -160,12 +160,12 @@ impl Mora {
                         .map(Service::pending_count)
                         .sum::<usize>();
                     ui.add_space(12.);
-                    note(ui, &format!("{state} · В очереди {pending}"), c.text);
+                    note(ui, &crate::i18n::format_tr!("{state} · В очереди {pending}", "{state} · Queued {pending}"), c.text);
                 });
         });
         note(
             ui,
-            "Ключи Last.fm и ListenBrainz остаются в памяти до выхода из MORA. Включите «Запомнить вход», чтобы сохранить их в системном хранилище паролей.",
+            crate::i18n::tr("Ключи Last.fm и ListenBrainz остаются в памяти до выхода из MORA. Включите «Запомнить вход», чтобы сохранить их в системном хранилище паролей.", "Last.fm and ListenBrainz keys stay in memory until you quit MORA. Turn on “Remember sign-in” to save them in the system password manager."),
             palette(ui.ctx()).text,
         );
         before != scrobble.settings()
@@ -179,27 +179,27 @@ fn service(ui: &mut Ui, s: &mut Service, db: &store::Store, master: bool) {
     let status = if !s.error.is_empty() && !s.configured() {
         s.error.clone()
     } else if s.connecting() {
-        "Проверка данных…".to_owned()
+        crate::i18n::tr("Проверка данных…", "Checking credentials…").to_owned()
     } else if s.configured() {
-        let mut text = "Подключено".to_owned();
+        let mut text = crate::i18n::tr("Подключено", "Connected").to_owned();
         if !s.user.is_empty() {
             text.push_str(&format!(" · {}", s.user));
         }
         if !s.enabled || !master {
-            text.push_str(". Отправка выключена.");
+            text.push_str(crate::i18n::tr(". Отправка выключена.", ". Sending is off."));
         }
         text
     } else if last {
-        "Войдите в Last.fm или вставьте ключ сессии вручную.".into()
+        crate::i18n::tr("Войдите в Last.fm или вставьте ключ сессии вручную.", "Sign in to Last.fm or enter a session key manually.").into()
     } else {
-        "Вставьте токен из listenbrainz.org/settings.".into()
+        crate::i18n::tr("Вставьте токен из listenbrainz.org/settings.", "Paste your token from listenbrainz.org/settings.").into()
     };
     let action = if s.connecting() {
-        "Отмена"
+        crate::i18n::tr("Отмена", "Cancel")
     } else if s.configured() {
-        "Отключить"
+        crate::i18n::tr("Отключить", "Disconnect")
     } else if last {
-        "Войти в Last.fm"
+        crate::i18n::tr("Войти в Last.fm", "Sign in to Last.fm")
     } else {
         ""
     };
@@ -236,7 +236,7 @@ fn service(ui: &mut Ui, s: &mut Service, db: &store::Store, master: bool) {
         if master {
             toggle(
                 ui,
-                &format!("Отправлять в {name}"),
+                &crate::i18n::format_tr!("Отправлять в {name}", "Send to {name}"),
                 "",
                 &mut s.enabled,
                 true,
@@ -245,8 +245,8 @@ fn service(ui: &mut Ui, s: &mut Service, db: &store::Store, master: bool) {
         let mut remember = s.saved();
         if toggle(
             ui,
-            "Запомнить вход",
-            "Сохранить данные в системном хранилище и очередь отправки в MORA.",
+            crate::i18n::tr("Запомнить вход", "Remember sign-in"),
+            crate::i18n::tr("Сохранить данные в системном хранилище и очередь отправки в MORA.", "Save credentials in the system password manager and the submission queue in MORA."),
             &mut remember,
             !s.busy(),
         ) {
@@ -265,7 +265,7 @@ fn service(ui: &mut Ui, s: &mut Service, db: &store::Store, master: bool) {
             let connected = s.configured();
             let placeholder = |normal| {
                 if connected {
-                    "Сохранён — оставьте пустым"
+                    crate::i18n::tr("Сохранён — оставьте пустым", "Saved — leave blank")
                 } else {
                     normal
                 }
@@ -274,17 +274,17 @@ fn service(ui: &mut Ui, s: &mut Service, db: &store::Store, master: bool) {
             if last {
                 field(
                     ui,
-                    "API-ключ Last.fm",
-                    placeholder("Ключ приложения с last.fm/api/account/create"),
+                    crate::i18n::tr("API-ключ Last.fm", "Last.fm API key"),
+                    placeholder(crate::i18n::tr("Ключ приложения с last.fm/api/account/create", "App key from last.fm/api/account/create")),
                     &mut s.key,
                     edit,
-                    Some(("Получить ключ", "https://www.last.fm/api/account/create")),
+                    Some((crate::i18n::tr("Получить ключ", "Get key"), "https://www.last.fm/api/account/create")),
                 );
                 ui.add_space(12.);
                 field(
                     ui,
-                    "Секрет Last.fm",
-                    placeholder("Shared secret приложения"),
+                    crate::i18n::tr("Секрет Last.fm", "Last.fm secret"),
+                    placeholder(crate::i18n::tr("Shared secret приложения", "App shared secret")),
                     &mut s.secret,
                     edit,
                     None,
@@ -292,8 +292,8 @@ fn service(ui: &mut Ui, s: &mut Service, db: &store::Store, master: bool) {
                 ui.add_space(12.);
                 field(
                     ui,
-                    "Ключ сессии Last.fm",
-                    placeholder("Заполнится после входа в Last.fm"),
+                    crate::i18n::tr("Ключ сессии Last.fm", "Last.fm session key"),
+                    placeholder(crate::i18n::tr("Заполнится после входа в Last.fm", "Filled in after you sign in to Last.fm")),
                     &mut s.session,
                     edit,
                     None,
@@ -301,32 +301,32 @@ fn service(ui: &mut Ui, s: &mut Service, db: &store::Store, master: bool) {
                 ui.add_space(6.);
                 note(
                     ui,
-                    "Можно вставить готовый ключ сессии, если у вас он уже есть.",
+                    crate::i18n::tr("Можно вставить готовый ключ сессии, если у вас он уже есть.", "You can paste an existing session key here."),
                     c.text,
                 );
             } else {
                 field(
                     ui,
-                    "Токен ListenBrainz",
-                    placeholder("Токен пользователя ListenBrainz"),
+                    crate::i18n::tr("Токен ListenBrainz", "ListenBrainz token"),
+                    placeholder(crate::i18n::tr("Токен пользователя ListenBrainz", "ListenBrainz user token")),
                     &mut s.secret,
                     edit,
-                    Some(("Получить токен", "https://listenbrainz.org/settings/")),
+                    Some((crate::i18n::tr("Получить токен", "Get token"), "https://listenbrainz.org/settings/")),
                 );
             }
             if s.link().is_some() && !s.connecting() {
                 ui.add_space(10.);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8., 8.);
-                    if button(ui, "Открыть Last.fm", false, true)
+                    if button(ui, crate::i18n::tr("Открыть Last.fm", "Open Last.fm"), false, true)
                         && let Some(link) = s.link()
                     {
                         ui.ctx().open_url(OpenUrl::new_tab(link));
                     }
-                    if button(ui, "Завершить подключение", true, true) {
+                    if button(ui, crate::i18n::tr("Завершить подключение", "Finish connecting"), true, true) {
                         s.authorize();
                     }
-                    if button(ui, "Начать заново", false, true) {
+                    if button(ui, crate::i18n::tr("Начать заново", "Start over"), false, true) {
                         s.reset_form();
                     }
                 });

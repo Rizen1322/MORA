@@ -28,13 +28,13 @@ impl Change {
     fn steps(&self, uid: &str) -> Result<Vec<String>> {
         ensure!(
             Catalog::Yandex.valid_id(&self.id) && links::number(uid) && uid.len() <= 20,
-            "Некорректный трек или профиль"
+            "{}", crate::i18n::tr("Некорректный трек или профиль", "Invalid track or profile")
         );
         let actions = match self.value {
             1 => [("dislikes", "remove"), ("likes", "add-multiple")],
             -1 => [("likes", "remove"), ("dislikes", "add-multiple")],
             0 => [("likes", "remove"), ("dislikes", "remove")],
-            _ => bail!("Некорректная оценка"),
+            _ => bail!("{}", crate::i18n::tr("Некорректная оценка", "Invalid rating")),
         };
         Ok(actions
             .into_iter()
@@ -58,7 +58,7 @@ impl Change {
             let answer = result(r).await?;
             ensure!(
                 answer["revision"].as_u64().is_some(),
-                "Яндекс не подтвердил оценку"
+                "{}", crate::i18n::tr("Яндекс не подтвердил оценку", "Yandex did not confirm the rating")
             )
         }
         Ok(())
@@ -146,7 +146,7 @@ impl Reactions {
     }
     pub fn configure(&mut self, store: &Store, options: Options) -> Result<()> {
         self.session(store)?;
-        ensure!(self.account.is_some(), "Войдите в Яндекс Музыку");
+        ensure!(self.account.is_some(), "{}", crate::i18n::tr("Войдите в Яндекс Музыку", "Sign in to Yandex Music"));
         self.active = None;
         self.retry();
         self.queue.options = options;
@@ -169,7 +169,7 @@ impl Reactions {
         }
         ensure!(
             Catalog::Yandex.valid_id(id),
-            "Некорректный ID трека Яндекса"
+            "{}", crate::i18n::tr("Некорректный ID трека Яндекса", "Invalid Yandex track ID")
         );
         self.queue
             .pending
@@ -198,8 +198,7 @@ impl Reactions {
     }
     pub fn status(&self) -> Option<String> {
         (self.attempts > 0).then(|| {
-            format!(
-                "Яндекс не подтвердил оценки · в очереди {}",
+            crate::i18n::format_tr!("Яндекс не подтвердил оценки · в очереди {}", "Yandex did not confirm ratings · {} queued",
                 self.queue.pending.len()
             )
         })

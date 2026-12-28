@@ -39,7 +39,7 @@ fn searchable(t: &Track) -> bool {
         return true;
     };
     !t.artist.trim().is_empty()
-        && t.artist != "Локальный файл"
+        && !matches!(t.artist.as_str(), "Локальный файл" | "Local file")
         && !t.title.trim().is_empty()
         && path.file_stem().and_then(|s| s.to_str()) != Some(t.title.as_str())
 }
@@ -345,7 +345,7 @@ async fn station(kind: Catalog, seed: &Track, accounts: &Accounts) -> Result<(Tr
             let query = format!("{} {}", seed.artist, seed.title);
             let mut hits = catalog::search(kind, &query, accounts).await?;
             if hits.is_empty() {
-                bail!("Не найдена основа радио")
+                bail!("{}", crate::i18n::tr("Не найдена основа радио", "No starting track found for radio"))
             }
             let pos = hits
                 .iter()
@@ -355,7 +355,7 @@ async fn station(kind: Catalog, seed: &Track, accounts: &Accounts) -> Result<(Tr
         }
     };
     let Source::Remote(_, id) = &first.source else {
-        bail!("Неизвестный источник")
+        bail!("{}", crate::i18n::tr("Неизвестный источник", "Unknown source"))
     };
     let mut related = catalog::related(kind, id, accounts).await?;
     if kind == Catalog::SoundCloud {
@@ -399,7 +399,7 @@ async fn merge_stations(
         }
     }
     if batches.is_empty() {
-        bail!("Не удалось получить рекомендации YouTube Music и SoundCloud")
+        bail!("{}", crate::i18n::tr("Не удалось получить рекомендации YouTube Music и SoundCloud", "Could not get recommendations from YouTube Music and SoundCloud"))
     }
     batches.sort_by_key(|(i, k, _, _)| (*i, *k == Catalog::SoundCloud));
     let (mut yt, mut sc, mut resolved) = (vec![], vec![], vec![]);

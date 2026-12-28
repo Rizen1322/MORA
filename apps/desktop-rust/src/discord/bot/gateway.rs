@@ -70,7 +70,7 @@ impl Client {
                 tokio_tungstenite::connect_async("wss://gateway.discord.gg/?v=10&encoding=json");
             let result = match timeout(Duration::from_secs(12), open).await {
                 Ok(Ok((socket, _))) => run(socket, token, rx, &tx).await,
-                _ => Err("Не удалось открыть Discord Gateway. Проверьте сеть."),
+                _ => Err(crate::i18n::tr("Не удалось открыть Discord Gateway. Проверьте сеть.", "Could not open Discord Gateway. Check your network.")),
             };
             if let Err(message) = result {
                 tx.send_replace(State {
@@ -123,7 +123,7 @@ impl Session {
         };
         let &(bot, _) = self.state.profile.as_ref()?;
         if self.request.is_some() || !self.state.contains(target) {
-            self.state.warning = Some("Выберите доступный голосовой канал.");
+            self.state.warning = Some(crate::i18n::tr("Выберите доступный голосовой канал.", "Choose an available voice channel."));
             return None;
         }
         self.state.warning = None;
@@ -163,7 +163,7 @@ impl Session {
             "READY" => {
                 let user = &data["user"];
                 let Some(bot) = id(&user["id"]).filter(|_| user["bot"] == true) else {
-                    return Err("Нужен токен бота Discord, не токен пользователя.");
+                    return Err(crate::i18n::tr("Нужен токен бота Discord, не токен пользователя.", "Enter a Discord bot token, not a user token."));
                 };
                 self.state.profile = Some((bot, name(user)));
             }
@@ -231,7 +231,7 @@ impl Session {
             _ => {}
         }
         if self.state.target.is_some_and(|t| !self.state.contains(t)) {
-            return Ok(self.leave(Some("Канал стал недоступен.")));
+            return Ok(self.leave(Some(crate::i18n::tr("Канал стал недоступен.", "Channel no longer available."))));
         }
         self.count_listeners();
         Ok(None)
@@ -258,12 +258,12 @@ fn decode(
     match message {
         Some(Ok(Message::Text(text))) => serde_json::from_str(&text)
             .map(Some)
-            .map_err(|_| "Неверный ответ Discord"),
+            .map_err(|_| crate::i18n::tr("Неверный ответ Discord", "Invalid Discord response")),
         Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 4004 => {
-            Err("Токен бота Discord отклонён.")
+            Err(crate::i18n::tr("Токен бота Discord отклонён.", "Discord rejected the bot token."))
         }
         Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(None),
-        _ => Err(LOST),
+        _ => Err(crate::i18n::label(LOST)),
     }
 }
 
@@ -276,8 +276,8 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         socket.send(Message::Text(v.to_string().into())),
     )
     .await
-    .map_err(|_| LOST)?
-    .map_err(|_| LOST)
+    .map_err(|_| crate::i18n::label(LOST))?
+    .map_err(|_| crate::i18n::label(LOST))
 }
 
 async fn run<S: AsyncRead + AsyncWrite + Unpin>(
@@ -289,14 +289,14 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     let hello = decode(
         timeout(Duration::from_secs(12), socket.next())
             .await
-            .map_err(|_| LOST)?,
+            .map_err(|_| crate::i18n::label(LOST))?,
     )?
     .filter(|s| s["op"] == 10)
-    .ok_or(LOST)?;
+    .ok_or(crate::i18n::label(LOST))?;
     let period = hello["d"]["heartbeat_interval"]
         .as_u64()
         .filter(|n| (1000..=120_000).contains(n))
-        .ok_or(LOST)?;
+        .ok_or(crate::i18n::label(LOST))?;
     let mut heartbeat = interval(Duration::from_millis(period));
     heartbeat.tick().await;
     send(
@@ -324,17 +324,17 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                     state.deadline = None;
                     None
                 } else {
-                    state.leave(Some(VOICE_ERROR))
+                    state.leave(Some(crate::i18n::label(VOICE_ERROR)))
                 }
             }
             _ = guard.tick() => {
-                if state.state.profile.is_none() && Instant::now() >= ready_by {return Err(LOST);}
+                if state.state.profile.is_none() && Instant::now() >= ready_by {return Err(crate::i18n::label(LOST));}
                 if state.deadline.is_some_and(|t|Instant::now()>=t) {
-                    state.leave(Some(VOICE_ERROR))
+                    state.leave(Some(crate::i18n::label(VOICE_ERROR)))
                 } else {continue}
             }
             _ = heartbeat.tick() => {
-                if !ack {return Err(LOST)}
+                if !ack {return Err(crate::i18n::label(LOST))}
                 ack = false;
                 send(&mut socket, json!({"op":1,"d":sequence})).await?;
                 continue;
@@ -352,7 +352,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                         continue;
                     }
                     Some(11) => {ack = true; continue;}
-                    Some(7 | 9) => return Err(LOST),
+                    Some(7 | 9) => return Err(crate::i18n::label(LOST)),
                     _ => continue,
                 }
             }

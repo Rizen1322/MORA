@@ -46,7 +46,7 @@ fn yandex_card(track: &Track, name: Option<&str>) -> Option<Card> {
             kind: Kind::Artist,
             url: format!("https://music.yandex.ru/artist/{id}"),
             title: name.into(),
-            caption: "Исполнитель".into(),
+            caption: crate::i18n::tr("Исполнитель", "Artist").into(),
             image: None,
         });
     }
@@ -132,7 +132,7 @@ impl Mora {
                         self.sp.artist = Some(spotify::Collection {
                             uri: uri.into(),
                             name: name.into(),
-                            description:"Исполнитель".into(),
+                            description:crate::i18n::tr("Исполнитель", "Artist").into(),
                             cover:None,
                         });
                     }

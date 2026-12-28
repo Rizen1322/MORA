@@ -82,7 +82,7 @@ fn help(ui: &mut Ui) {
     label(
         ui,
         summary.left_center() + vec2(14., 0.),
-        "Как настроить приложение Spotify",
+        crate::i18n::tr("Как настроить приложение Spotify", "Set up your Spotify app"),
         13.,
         ink,
         w - 14.,
@@ -92,11 +92,11 @@ fn help(ui: &mut Ui) {
     }
     ui.add_space(10.);
     let instructions = [
-        "Откройте Developer Dashboard под своим аккаунтом Premium. Выберите Create app и заполните название и описание.",
-        "В Redirect URIs добавьте точный адрес ниже и сохраните его. Для Personal отдельная галочка Web API не нужна.",
-        "Вставьте Client ID со страницы приложения в MORA. Client Secret не нужен. Для другого аккаунта добавьте его почту в User Management.",
-        "Нажмите «Войти в Spotify» и подтвердите права в браузере. Доступ к библиотеке, истории, топу, плейлистам и плееру запрашивается через PKCE.",
-        "Откройте приложение Spotify. При запуске песни MORA найдёт активное устройство Connect. Если устройств несколько и ни одно не активно, выберите одно из списка.",
+        crate::i18n::tr("Откройте Developer Dashboard под своим аккаунтом Premium. Выберите Create app и заполните название и описание.", "Open the Developer Dashboard with your Premium account. Select Create app and enter a name and description."),
+        crate::i18n::tr("В Redirect URIs добавьте точный адрес ниже и сохраните его. Для Personal отдельная галочка Web API не нужна.", "Under Redirect URIs, add the exact address below and save. Personal apps don't need a separate Web API checkbox."),
+        crate::i18n::tr("Вставьте Client ID со страницы приложения в MORA. Client Secret не нужен. Для другого аккаунта добавьте его почту в User Management.", "Paste the Client ID from the app page into MORA. No Client Secret is needed. For another account, add its email under User Management."),
+        crate::i18n::tr("Нажмите «Войти в Spotify» и подтвердите права в браузере. Доступ к библиотеке, истории, топу, плейлистам и плееру запрашивается через PKCE.", "Click “Sign in to Spotify” and grant permissions in your browser. MORA uses PKCE to request access to your library, history, top items, playlists and player."),
+        crate::i18n::tr("Откройте приложение Spotify. При запуске песни MORA найдёт активное устройство Connect. Если устройств несколько и ни одно не активно, выберите одно из списка.", "Open Spotify. When you play a song, MORA will find your active Connect device. If several devices are listed and none is active, choose one."),
     ];
     for (i, text) in instructions.iter().enumerate() {
         let p = ui.cursor().min;
@@ -111,7 +111,7 @@ fn help(ui: &mut Ui) {
         paragraph(ui, text, 40., 13., c.primary, 20.);
         if i == 1 {
             let code = row(ui, w, 22.);
-            let copy = hit(ui, code, "copy-redirect", "Скопировать Redirect URI");
+            let copy = hit(ui, code, "copy-redirect", crate::i18n::tr("Скопировать Redirect URI", "Copy Redirect URI"));
             let ink = blend(c.text, c.soft, motion::hover(&copy));
             line(
                 ui,
@@ -138,11 +138,11 @@ fn help(ui: &mut Ui) {
     let link = row(ui, w.min(237.), 34.);
     dashboard(ui, link);
     ui.horizontal_wrapped(|ui| {
-        ui.hyperlink_to("Создание приложения", "https://developer.spotify.com/personal/documentation/web-api/concepts/apps");
-        ui.hyperlink_to("Доступ", "https://developer.spotify.com/personal/documentation/web-api/concepts/user-management");
-        ui.hyperlink_to("Квоты", "https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal");
+        ui.hyperlink_to(crate::i18n::tr("Создание приложения", "Create an app"), "https://developer.spotify.com/personal/documentation/web-api/concepts/apps");
+        ui.hyperlink_to(crate::i18n::tr("Доступ", "Access"), "https://developer.spotify.com/personal/documentation/web-api/concepts/user-management");
+        ui.hyperlink_to(crate::i18n::tr("Квоты", "Quotas"), "https://developer.spotify.com/personal/documentation/web-api/concepts/rate-limits-personal");
     });
-    ui.collapsing("Запрашиваемые права Spotify", |ui| {
+    ui.collapsing(crate::i18n::tr("Запрашиваемые права Spotify", "Requested Spotify permissions"), |ui| {
         for scope in spotify::SCOPES {
             ui.monospace(*scope);
         }
@@ -154,12 +154,12 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
     let w = ui.available_width();
     let waiting = sp.logging_in();
     let mut enter = false;
-    paragraph(ui, "Для входа нужен Spotify Premium.", 0., 14., c.text, 23.);
+    paragraph(ui, crate::i18n::tr("Для входа нужен Spotify Premium.", "Spotify Premium is required to sign in."), 0., 14., c.text, 23.);
     ui.add_space(12.);
     if sp.env_client.is_some() {
         paragraph(
             ui,
-            "Client ID из MORA_SPOTIFY_CLIENT_ID",
+            crate::i18n::tr("Client ID из MORA_SPOTIFY_CLIENT_ID", "Client ID from MORA_SPOTIFY_CLIENT_ID"),
             0.,
             14.,
             c.primary,
@@ -192,7 +192,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
             label(
                 ui,
                 title.right_center() - vec2(77., 0.),
-                "Сбросить",
+                crate::i18n::tr("Сбросить", "Reset"),
                 13.,
                 c.soft,
                 77.,
@@ -202,7 +202,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         let resp = entry(
             ui,
             "Client ID",
-            "32 символа из Dashboard",
+            crate::i18n::tr("32 символа из Dashboard", "32 characters from Dashboard"),
             &mut sp.client_input,
             !waiting,
             false,
@@ -220,9 +220,9 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
             paragraph(
                 ui,
                 if id.trim().is_empty() {
-                    "Укажите Client ID своего приложения. Одного адреса переадресации недостаточно."
+                    crate::i18n::tr("Укажите Client ID своего приложения. Одного адреса переадресации недостаточно.", "Enter your app's Client ID. The redirect URI alone is not enough.")
                 } else {
-                    "Проверьте Client ID. Нужны 32 символа из 0–9 и A–F."
+                    crate::i18n::tr("Проверьте Client ID. Нужны 32 символа из 0–9 и A–F.", "Check your Client ID. It must contain 32 characters from 0–9 and A–F.")
                 },
                 0.,
                 13.,
@@ -232,7 +232,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         } else {
             paragraph(
                 ui,
-                "Формат Client ID верный. После входа проверьте доступ в управлении аккаунтом.",
+                crate::i18n::tr("Формат Client ID верный. После входа проверьте доступ в управлении аккаунтом.", "Valid Client ID format. After signing in, check access under Manage account."),
                 0.,
                 13.,
                 c.text,
@@ -258,14 +258,14 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.);
             if let Some(url) = sp.sign_in_link() {
-                if button(ui, "Открыть вход", true, true) {
+                if button(ui, crate::i18n::tr("Открыть вход", "Open sign-in page"), true, true) {
                     ui.ctx().open_url(OpenUrl::new_tab(url.as_str()));
                 }
-                if button(ui, "Скопировать ссылку", false, true) {
+                if button(ui, crate::i18n::tr("Скопировать ссылку", "Copy link"), false, true) {
                     ui.ctx().copy_text(url.to_string());
                 }
             }
-            cancel = button(ui, "Отменить", false, true);
+            cancel = button(ui, crate::i18n::tr("Отменить", "Cancel"), false, true);
         });
         return cancel;
     }
@@ -275,7 +275,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
         rect(r.min, w.min(149.), 42.),
         "spotify-login",
         "",
-        "Войти в Spotify",
+        crate::i18n::tr("Войти в Spotify", "Sign in to Spotify"),
         true,
         valid && !sp.busy(),
     );
@@ -287,7 +287,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
     label(
         ui,
         opt.left_center(),
-        "Запомнить вход",
+        crate::i18n::tr("Запомнить вход", "Remember sign-in"),
         13.,
         c.text,
         opt.width() - 44.,
@@ -318,7 +318,7 @@ impl Mora {
                         r,
                         "spotify-catalog",
                         "",
-                        "Открыть каталог Spotify",
+                        crate::i18n::tr("Открыть каталог Spotify", "Open Spotify catalog"),
                         true,
                         true,
                     ) {
@@ -326,9 +326,9 @@ impl Mora {
                     }
                 }
                 let title = match (signed_in, self.sp.source_expanded) {
-                    (_, true) => "Скрыть",
-                    (true, _) => "Управление аккаунтом",
-                    (false, _) => "Подключить Spotify",
+                    (_, true) => crate::i18n::tr("Скрыть", "Hide"),
+                    (true, _) => crate::i18n::tr("Управление аккаунтом", "Manage account"),
+                    (false, _) => crate::i18n::tr("Подключить Spotify", "Connect Spotify"),
                 };
                 let width = if self.sp.source_expanded {
                     112.
@@ -369,9 +369,9 @@ impl Mora {
                     paragraph(
                         ui,
                         if self.sp.restore {
-                            "Вход сохранён в системном хранилище паролей."
+                            crate::i18n::tr("Вход сохранён в системном хранилище паролей.", "Sign-in saved in the system password manager.")
                         } else {
-                            "Вход действует до закрытия MORA."
+                            crate::i18n::tr("Вход действует до закрытия MORA.", "You will stay signed in until you close MORA.")
                         },
                         0.,
                         14.,
@@ -379,10 +379,10 @@ impl Mora {
                         22.,
                     );
                     let client = if self.sp.env_client.is_some() {
-                        "Client ID задан через MORA_SPOTIFY_CLIENT_ID."
+                        crate::i18n::tr("Client ID задан через MORA_SPOTIFY_CLIENT_ID.", "Client ID set via MORA_SPOTIFY_CLIENT_ID.")
                     } else if self.sp.saved_client.is_empty() {
-                        "Старый вход с общим Client ID. Для своего приложения выйдите и войдите с его Client ID."
-                    } else { "Подключено ваше приложение Spotify." };
+                        crate::i18n::tr("Старый вход с общим Client ID. Для своего приложения выйдите и войдите с его Client ID.", "This session uses a legacy shared Client ID. To use your own app, sign out and sign back in with its Client ID.")
+                    } else { crate::i18n::tr("Подключено ваше приложение Spotify.", "Your Spotify app is connected.") };
                     paragraph(ui, client, 0., 13., c.text, 20.);
                     if let Some(message) = self.player.spotify.as_ref().and_then(|s| s.api.wait_message()) {
                         paragraph(ui, &message,0.,13.,c.text,20.);
@@ -394,27 +394,33 @@ impl Mora {
                     ui.add_space(12.);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(8.);
-                        if button(ui, "Проверить доступ", false, !self.sp.busy()) {
+                        if button(ui, crate::i18n::tr("Проверить доступ", "Check access"), false, !self.sp.busy()) {
                             self.check_spotify_access();
                         }
-                        if button(ui, "Аккаунт Spotify", false, true) {
+                        if button(ui, crate::i18n::tr("Аккаунт Spotify", "Spotify account"), false, true) {
                             ui.ctx()
                                 .open_url(OpenUrl::new_tab("https://www.spotify.com/account/"));
                         }
                         let link = row(ui, 237., 34.);
                         dashboard(ui, link);
-                        if button(ui, "Выйти из Spotify", false, !self.sp.busy()) {
+                        if button(ui, crate::i18n::tr("Выйти из Spotify", "Sign out of Spotify"), false, !self.sp.busy()) {
                             self.spotify_logout();
                         }
                     });
-                } else if login_form(ui, &mut self.sp) {
-                    if waiting {
-                        self.cancel_spotify_login();
-                    } else {
-                        self.spotify_login(false);
-                    }
+                } else {
+                    self.spotify_sign_in(ui);
                 }
             });
+    }
+
+    pub(in crate::ui) fn spotify_sign_in(&mut self, ui: &mut Ui) {
+        if login_form(ui, &mut self.sp) {
+            if self.sp.logging_in() {
+                self.cancel_spotify_login();
+            } else {
+                self.spotify_login(false);
+            }
+        }
     }
 
     pub(in crate::ui) fn spotify_page(&mut self, ui: &mut Ui) {
@@ -444,7 +450,7 @@ impl Mora {
         label(
             ui,
             back.left_center() + vec2(22., 0.),
-            "Все источники",
+            crate::i18n::tr("Все источники", "All sources"),
             14.,
             fg,
             111.,
@@ -481,15 +487,15 @@ impl Mora {
             label(
                 ui,
                 header.min + vec2(40., 43.),
-                "Музыкальный источник",
+                crate::i18n::tr("Музыкальный источник", "Music source"),
                 13.,
                 c.muted,
                 w - 40.,
             );
             let (status, len, tint) = if self.player.spotify.as_ref().is_some_and(|s| s.api.profile_blocked()) {
-                ("Нет доступа к API", 154., c.text)
+                (crate::i18n::tr("Нет доступа к API", "No API access"), 154., c.text)
             } else {
-                ("Вход выполнен", 138., c.accent)
+                (crate::i18n::tr("Вход выполнен", "Signed in"), 138., c.accent)
             };
             let pill = if w < len + 205. {
                 ui.add_space(8.);

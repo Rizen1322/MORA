@@ -30,9 +30,9 @@ impl Mora {
         if !data.error.is_empty() {
             if action(
                 ui,
-                "Не удалось загрузить историю",
+                crate::i18n::tr("Не удалось загрузить историю", "Could not load history"),
                 &data.error,
-                "Повторить",
+                crate::i18n::tr("Повторить", "Retry"),
                 true,
             ) {
                 data.revision = None;
@@ -42,7 +42,7 @@ impl Mora {
         if data.records.is_empty() {
             ui.add_space(12.);
             let r = row(ui, w, 23.);
-            label(ui, r.left_center(), "История пуста.", 14., c.text, w);
+            label(ui, r.left_center(), crate::i18n::tr("История пуста.", "History is empty."), 14., c.text, w);
             return;
         }
         ui.add_space(8.);
@@ -52,7 +52,7 @@ impl Mora {
             button,
             "clear-history",
             "",
-            "Очистить историю",
+            crate::i18n::tr("Очистить историю", "Clear history"),
             false,
             true,
         ) {
@@ -75,7 +75,7 @@ impl Mora {
             let active =
                 track.is_some() && self.player.current().is_some_and(|t| t.id == rec.play.id);
             let hover = if let Some(t) = track.filter(|t| t.available) {
-                let resp = hit(ui, r, ("history", i), "Слушать");
+                let resp = hit(ui, r, ("history", i), crate::i18n::tr("Слушать", "Play"));
                 if resp.clicked() {
                     play = Some(t.clone());
                 }
@@ -112,12 +112,12 @@ impl Mora {
                 right -= 65.;
             }
             let (tag, fg) = match rec.reason.as_str() {
-                "finished" => ("дослушан", c.text),
-                "transition" => ("AutoMix-переход", c.soft),
-                "skip" => ("пропущен", c.glow),
-                "stop" => ("остановлен", c.text),
-                "error" => ("ошибка", rgb(0xfa887a)),
-                _ => ("играл", c.text),
+                "finished" => (crate::i18n::tr("дослушан", "finished"), c.text),
+                "transition" => (crate::i18n::tr("AutoMix-переход", "AutoMix transition"), c.soft),
+                "skip" => (crate::i18n::tr("пропущен", "skipped"), c.glow),
+                "stop" => (crate::i18n::tr("остановлен", "stopped"), c.text),
+                "error" => (crate::i18n::tr("ошибка", "error"), rgb(0xfa887a)),
+                _ => (crate::i18n::tr("играл", "played"), c.text),
             };
             if w >= 640. {
                 let text = ui
@@ -166,7 +166,7 @@ impl Mora {
                     }
                 }
             } else {
-                medium(ui, title, "Нет в медиатеке", 14., color, width);
+                medium(ui, title, crate::i18n::tr("Нет в медиатеке", "Not in library"), 14., color, width);
                 if w < 640. {
                     label(ui, credit, tag, 12., c.text, width);
                 }
@@ -200,22 +200,18 @@ impl Mora {
                 bold(
                     ui,
                     r.left_center(),
-                    "Очистить историю?",
+                    crate::i18n::tr("Очистить историю?", "Clear history?"),
                     22.,
                     c.primary,
                     width,
                 );
                 ui.add_space(8.);
-                ui.label(concat!(
-                    "Записи о прослушиваниях в этом профиле будут удалены. ",
-                    "История из прежней версии MORA будет скрыта. ",
-                    "«Моя волна» начнёт учиться заново, лайки сохранятся."
-                ));
+                ui.label(crate::i18n::tr("Записи о прослушиваниях в этом профиле будут удалены. История из прежней версии MORA будет скрыта. «Моя волна» начнёт учиться заново, лайки сохранятся.", "Listening history for this profile will be deleted. History from the previous version of MORA will be hidden. My Wave will learn your taste again. Your likes will be kept."));
                 ui.add_space(14.);
                 ui.horizontal(|ui| {
                     let r = row(ui, 112., 36.);
-                    cancel = solid_button(ui, r, "cancel-clear", "", "Отмена", false, true);
-                    let clear = RichText::new("Очистить")
+                    cancel = solid_button(ui, r, "cancel-clear", "", crate::i18n::tr("Отмена", "Cancel"), false, true);
+                    let clear = RichText::new(crate::i18n::tr("Очистить", "Clear"))
                         .font(font("bold", 13.))
                         .color(rgb(0x270703));
                     confirmed = ui

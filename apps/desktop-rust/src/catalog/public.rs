@@ -2,12 +2,22 @@
 //! config, cookies, Node, or another script runtime. Only public IDs enter URLs.
 use super::*;
 use std::process::Stdio;
-use tokio::{process::Command, time::timeout};
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-fn classify_error(stderr: &str) -> &'static str {
+fn classify_error(kind: Catalog, stderr: &str) -> &'static str {
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("timed out") || lower.contains("timeout") {
-        "YouTube не ответил вовремя. Проверьте сеть, VPN или прокси"
+        if kind == Catalog::SoundCloud {
+            crate::i18n::tr(
+                "SoundCloud не ответил вовремя. Проверьте сеть.",
+                "SoundCloud timed out. Check your connection.",
+            )
+        } else {
+            crate::i18n::tr(
+                "YouTube не ответил вовремя. Проверьте сеть, VPN или прокси",
+                "YouTube timed out. Check your connection, VPN or proxy.",
+            )
+        }
     } else if lower.contains("unable to download webpage")
         || lower.contains("connection reset")
         || lower.contains("connection refused")
@@ -18,19 +28,42 @@ fn classify_error(stderr: &str) -> &'static str {
         || lower.contains("proxy")
         || lower.contains("network is unreachable")
     {
-        "Нет соединения с YouTube. Проверьте сеть, VPN или прокси"
+        if kind == Catalog::SoundCloud {
+            crate::i18n::tr(
+                "Нет соединения с SoundCloud. Проверьте сеть.",
+                "Cannot connect to SoundCloud. Check your connection.",
+            )
+        } else {
+            crate::i18n::tr(
+                "Нет соединения с YouTube. Проверьте сеть, VPN или прокси",
+                "Cannot connect to YouTube. Check your connection, VPN or proxy.",
+            )
+        }
     } else if lower.contains("429")
         || lower.contains("too many requests")
         || lower.contains("sign in to confirm")
         || lower.contains("bot")
     {
-        "YouTube временно ограничил запросы. Попробуйте позже или смените VPN"
+        if kind == Catalog::SoundCloud {
+            crate::i18n::tr(
+                "SoundCloud временно ограничил запросы. Попробуйте позже.",
+                "SoundCloud is rate limiting requests. Try again later.",
+            )
+        } else {
+            crate::i18n::tr(
+                "YouTube временно ограничил запросы. Попробуйте позже или смените VPN",
+                "YouTube is rate limiting requests. Try again later or switch VPNs.",
+            )
+        }
     } else {
-        "Источник не вернул открытый поток или результаты поиска"
+        crate::i18n::tr(
+            "Источник не вернул открытый поток или результаты поиска",
+            "Source returned no public stream or search results",
+        )
     }
 }
 
-async fn resolve(args: &[&str], target: &str) -> Result<String> {
+async fn resolve(kind: Catalog, args: &[&str], target: &str) -> Result<String> {
     let name = if cfg!(windows) {
         "yt-dlp.exe"
     } else {
@@ -53,11 +86,27 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
     let mut command = Command::new(exe);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
+    // SoundCloud re-fetches its web assets for *every* search and track
+    // when the resolver cannot reuse its public client metadata.
+    if kind == Catalog::SoundCloud
+        && let Ok(Some(dir)) = crate::library::data_dir()
+    {
+        command.arg("--cache-dir").arg(dir.join("yt-dlp"));
+    } else {
+        command.arg("--no-cache-dir");
+    }
+    let sc_search = kind == Catalog::SoundCloud && target.starts_with("scsearch");
+    if sc_search {
+        command.arg("--lazy-playlist");
+    }
     command
         .args([
             "--ignore-config",
             "--no-js-runtimes",
-            "--no-cache-dir",
+            "--encoding",
+            "utf-8",
+            "--extractor-retries",
+            "1",
             "--no-warnings",
             "--no-progress",
             "--socket-timeout",
@@ -80,94 +129,123 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
             command.env_remove(key);
         }
     }
-    let output = timeout(Duration::from_secs(30), command.output())
-        .await
-        .context("Источник не ответил вовремя")?
-        .context("Для этого запроса нужен актуальный yt-dlp рядом с MORA или в PATH")?;
+    let limit = Duration::from_secs(if sc_search { 8 } else { 30 });
+    run(command, kind, sc_search, limit).await
+}
+
+async fn run(
+    mut command: Command,
+    kind: Catalog,
+    sc_search: bool,
+    limit: Duration,
+) -> Result<String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .spawn()
+        .context(crate::i18n::tr(
+            "Для этого запроса нужен актуальный yt-dlp рядом с MORA или в PATH",
+            "This request requires an up-to-date yt-dlp next to MORA or in PATH",
+        ))?;
+    let mut pipe = child.stdout.take().unwrap();
+    let mut stdout = Vec::new();
+    let outcome = timeout(limit, async {
+        tokio::try_join!(child.wait_with_output(), pipe.read_to_end(&mut stdout))
+    })
+    .await;
+    // Flat SoundCloud search may stall on a later item's artwork. Keep complete
+    // JSON lines already printed, dropping a potentially partial UTF-8 suffix.
+    if sc_search
+        && outcome.is_err()
+        && let Some(end) = stdout.iter().rposition(|b| *b == b'\n')
+    {
+        stdout.truncate(end);
+        return Ok(String::from_utf8(stdout)?);
+    }
+    let (output, _) = outcome.context(crate::i18n::tr(
+        "Источник не ответил вовремя",
+        "Source timed out",
+    ))??;
     ensure!(
         output.status.success(),
         "{}",
-        classify_error(&String::from_utf8_lossy(&output.stderr))
+        classify_error(kind, &String::from_utf8_lossy(&output.stderr))
     );
-    Ok(String::from_utf8(output.stdout)?)
+    Ok(String::from_utf8(stdout)?)
 }
 
-fn stream_cache() -> &'static std::sync::Mutex<std::collections::HashMap<(u8, String, u8), (Url, std::time::Instant)>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(u8, String, u8), (Url, std::time::Instant)>>> =
-        std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+type StreamKey = (Catalog, String, u8);
+type StreamEntry = (Url, Option<&'static str>, std::time::Instant);
+
+fn stream_cache() -> &'static std::sync::Mutex<std::collections::HashMap<StreamKey, StreamEntry>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<StreamKey, StreamEntry>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
 }
 
-fn stream_cache_key(kind: Catalog, id: &str, quality: Quality) -> (u8, String, u8) {
-    let kind_key = match kind {
-        Catalog::Music => 1,
-        Catalog::YouTube => 2,
-        Catalog::SoundCloud => 3,
-        _ => 0,
-    };
-    let q_key = match quality {
-        Quality::Economy => 0,
-        Quality::High => 1,
-        Quality::Lossless => 2,
-    };
-    (kind_key, id.to_owned(), q_key)
+// Only cache streams that actually delivered bytes. Take an entry on lookup,
+// then put it back only if the CDN still accepts it, preserving the original TTL.
+pub fn cached(kind: Catalog, id: &str, quality: Quality) -> Option<StreamEntry> {
+    stream_cache()
+        .lock()
+        .ok()?
+        .remove(&(kind, id.into(), quality as u8))
+        .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(600))
 }
 
-pub fn invalidate(kind: Catalog, id: &str, quality: Quality) {
+pub fn remember(kind: Catalog, id: &str, quality: Quality, entry: StreamEntry) {
     if let Ok(mut map) = stream_cache().lock() {
-        map.remove(&stream_cache_key(kind, id, quality));
-    }
-}
-
-pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
-    use std::time::Instant;
-    ensure!(kind.valid_id(id), "Некорректный трек");
-    let key = stream_cache_key(kind, id, quality);
-    let cache = stream_cache();
-    if let Ok(mut map) = cache.lock()
-        && let Some((url, at)) = map.get(&key)
-    {
-        if at.elapsed() < Duration::from_secs(600) {
-            return Ok(url.clone());
-        }
-        map.remove(&key);
-    }
-
-    let page = match kind {
-        Catalog::Music | Catalog::YouTube => format!("https://www.youtube.com/watch?v={id}"),
-        Catalog::SoundCloud => format!("https://api.soundcloud.com/tracks/{id}"),
-        _ => bail!("Недоступный источник"),
-    };
-    let result = match kind {
-        Catalog::Music | Catalog::YouTube => {
-            let fmt = if quality == Quality::Economy {
-                "bestaudio[ext=webm][protocol=https][abr<=96]/bestaudio[protocol=https][abr<=96]/worstaudio[protocol=https]/best[protocol=https]"
-            } else {
-                "bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
-            };
-            resolve(&["--no-playlist", "-f", fmt, "--get-url"], &page).await?
-        }
-        Catalog::SoundCloud => {
-            let fmt = if quality == Quality::Economy {
-                "bestaudio[protocol=https][abr<=96]/bestaudio[protocol=m3u8_native][abr<=96]/bestaudio[abr<=96]/bestaudio/best"
-            } else {
-                "bestaudio[protocol=https]/bestaudio[protocol=m3u8_native]/bestaudio/best"
-            };
-            resolve(&["--no-playlist", "-f", fmt, "--get-url"], &page).await?
-        }
-        _ => bail!("Недоступный источник"),
-    };
-    let url = Url::parse(result.lines().next().unwrap_or_default().trim())?;
-    ensure!(allowed(&url, kind.hosts()), "Нет открытого аудиопотока");
-    if let Ok(mut map) = cache.lock() {
         if map.len() >= 128 {
-            map.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
+            map.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(600));
             if map.len() >= 128 {
                 map.clear();
             }
         }
-        map.insert(key, (url.clone(), Instant::now()));
+        map.insert((kind, id.into(), quality as u8), entry);
     }
+}
+
+pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
+    ensure!(
+        kind.valid_id(id),
+        "{}",
+        crate::i18n::tr("Некорректный трек", "Invalid track")
+    );
+    let page = match kind {
+        Catalog::Music | Catalog::YouTube => format!("https://www.youtube.com/watch?v={id}"),
+        Catalog::SoundCloud => format!("https://api.soundcloud.com/tracks/{id}"),
+        _ => bail!(
+            "{}",
+            crate::i18n::tr("Недоступный источник", "Source unavailable")
+        ),
+    };
+    let fmt = match kind {
+        Catalog::Music | Catalog::YouTube => {
+            if quality == Quality::Economy {
+                "bestaudio[ext=webm][protocol=https][abr<=96]/bestaudio[protocol=https][abr<=96]/worstaudio[protocol=https]/best[protocol=https]"
+            } else {
+                "bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
+            }
+        }
+        Catalog::SoundCloud => {
+            if quality == Quality::Economy {
+                "bestaudio[protocol^=http][format_id!*=preview][abr<=96]/bestaudio[protocol=m3u8_native][format_id!*=preview][abr<=96]/bestaudio[format_id!*=preview]"
+            } else {
+                "bestaudio[protocol^=http][format_id!*=preview]/bestaudio[protocol=m3u8_native][format_id!*=preview]/bestaudio[format_id!*=preview]"
+            }
+        }
+        _ => bail!(
+            "{}",
+            crate::i18n::tr("Недоступный источник", "Source unavailable")
+        ),
+    };
+    let result = resolve(kind, &["--no-playlist", "-f", fmt, "--get-url"], &page).await?;
+    let url = Url::parse(result.lines().next().unwrap_or_default().trim())?;
+    ensure!(
+        allowed(&url, kind.hosts()),
+        "{}",
+        crate::i18n::tr("Нет открытого аудиопотока", "No public audio stream")
+    );
     Ok(url)
 }
 
@@ -187,6 +265,7 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
         })
         .unwrap_or_else(|| format!("{key}20:{q}"));
     let result = resolve(
+        kind,
         &[
             "--flat-playlist",
             "--print-json",
@@ -222,22 +301,59 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stalled_search_keeps_only_complete_results() {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", r#"printf '{"id":12}\n{"id":'; exec sleep 5"#])
+            .kill_on_drop(true);
+        let lines = run(
+            command,
+            Catalog::SoundCloud,
+            true,
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lines, r#"{"id":12}"#);
+    }
+
+    #[test]
+    fn failed_cached_streams_are_not_retried_or_shared_between_sources() {
+        let kind = Catalog::Music;
+        let id = "testcacheid";
+        let url = Url::parse("https://cdn.googlevideo.com/track").unwrap();
+        let now = std::time::Instant::now();
+        remember(kind, id, Quality::High, (url.clone(), None, now));
+        assert!(cached(Catalog::SoundCloud, id, Quality::High).is_none());
+        assert!(cached(kind, id, Quality::Economy).is_none());
+        assert_eq!(cached(kind, id, Quality::High).unwrap().0, url);
+        assert!(cached(kind, id, Quality::High).is_none());
+    }
+
     #[test]
     fn classifies_ytdlp_stderr_messages() {
+        for error in ["Timed out", "Connection reset", "HTTP Error 429"] {
+            assert!(classify_error(Catalog::SoundCloud, error).contains("SoundCloud"));
+        }
         assert_eq!(
-            classify_error("ERROR: [youtube] Timed out after 8s"),
+            classify_error(Catalog::YouTube, "ERROR: [youtube] Timed out after 8s"),
             "YouTube не ответил вовремя. Проверьте сеть, VPN или прокси"
         );
         assert_eq!(
-            classify_error("ERROR: Unable to download webpage: Connection reset by peer"),
+            classify_error(
+                Catalog::YouTube,
+                "ERROR: Unable to download webpage: Connection reset by peer"
+            ),
             "Нет соединения с YouTube. Проверьте сеть, VPN или прокси"
         );
         assert_eq!(
-            classify_error("ERROR: HTTP Error 429: Too Many Requests"),
+            classify_error(Catalog::YouTube, "ERROR: HTTP Error 429: Too Many Requests"),
             "YouTube временно ограничил запросы. Попробуйте позже или смените VPN"
         );
         assert_eq!(
-            classify_error("ERROR: Unknown extractor failure"),
+            classify_error(Catalog::YouTube, "ERROR: Unknown extractor failure"),
             "Источник не вернул открытый поток или результаты поиска"
         );
     }

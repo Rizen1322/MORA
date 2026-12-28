@@ -34,7 +34,7 @@ impl Mora {
             display(
                 ui,
                 heading.left_center(),
-                "Плейлист Spotify",
+                crate::i18n::tr("Плейлист Spotify", "Spotify playlist"),
                 21.,
                 c.primary,
                 w,
@@ -45,7 +45,7 @@ impl Mora {
                 &mut picker.name,
                 focus,
                 100,
-                "Новый приватный плейлист",
+                crate::i18n::tr("Новый приватный плейлист", "New private playlist"),
             );
             if add {
                 ui.add_space(18.);
@@ -53,7 +53,7 @@ impl Mora {
                 medium(
                     ui,
                     title.left_center(),
-                    "Добавить в существующий плейлист",
+                    crate::i18n::tr("Добавить в существующий плейлист", "Add to existing playlist"),
                     13.,
                     c.text,
                     w,
@@ -89,7 +89,7 @@ impl Mora {
                         if picker.pending.is_some() {
                             ui.spinner();
                         } else if picker.cursor.is_some()
-                            && lists::menu::chip(ui, icon::PLUS, "Показать ещё", false).clicked()
+                            && lists::menu::chip(ui, icon::PLUS, crate::i18n::tr("Показать ещё", "Show more"), false).clicked()
                         {
                             picker.fetch(sp.api.clone());
                         }
@@ -102,12 +102,12 @@ impl Mora {
             let actions = row(ui, w, 42.);
             let width = if add { 175. } else { 107. };
             let back = rect(actions.right_top() - vec2(width + 108., 0.), 98., 42.);
-            cancel = solid_button(ui, back, "cancel", "", "Отмена", false, true);
+            cancel = solid_button(ui, back, "cancel", "", crate::i18n::tr("Отмена", "Cancel"), false, true);
             let ok = rect(actions.right_top() - vec2(width, 0.), width, 42.);
             let text = if add {
-                "Создать и добавить"
+                crate::i18n::tr("Создать и добавить", "Create and add")
             } else {
-                "Создать"
+                crate::i18n::tr("Создать", "Create")
             };
             create |= solid_button(
                 ui,
@@ -137,7 +137,7 @@ impl Mora {
             && self.player.native().is_none()
             && self.player.remote().is_none()
             && !self.player.loading()
-            && m.choice("Встроенный плеер MORA", false)
+            && m.choice(crate::i18n::tr("Встроенный плеер MORA", "Built-in MORA player"), false)
         {
             self.player
                 .spotify
@@ -148,7 +148,7 @@ impl Mora {
             }
             return Some(());
         }
-        if local && m.choice("MORA · этот компьютер", self.player.remote().is_none())
+        if local && m.choice(crate::i18n::tr("MORA · этот компьютер", "MORA · This computer"), self.player.remote().is_none())
         {
             if let Err(e) = self.player.native().unwrap().take_over() {
                 self.status = e.to_string();
@@ -172,13 +172,13 @@ impl Mora {
         }
         if streaming && (local || sp.remote.is_some()) {
             m.separator();
-            if m.toggle("Вперемешку", &mut sp.shuffle) {
+            if m.toggle(crate::i18n::tr("Вперемешку", "Shuffle"), &mut sp.shuffle) {
                 sp.control(Control::Shuffle(sp.shuffle));
             }
             for (mode, label) in [
-                (Repeat::Off, "Без повтора"),
-                (Repeat::All, "Повторять очередь"),
-                (Repeat::One, "Повторять трек"),
+                (Repeat::Off, crate::i18n::tr("Без повтора", "Repeat off")),
+                (Repeat::All, crate::i18n::tr("Повторять очередь", "Repeat queue")),
+                (Repeat::One, crate::i18n::tr("Повторять трек", "Repeat track")),
             ] {
                 if m.choice(label, sp.repeat == mode) && sp.repeat != mode {
                     sp.repeat = mode;
@@ -188,8 +188,8 @@ impl Mora {
         }
         m.separator();
         if self.sp.fetching.is_some() {
-            m.note("Загрузка…");
-        } else if m.item(icon::ARROW_CLOCKWISE, "Обновить устройства") {
+            m.note(crate::i18n::tr("Загрузка…", "Loading…"));
+        } else if m.item(icon::ARROW_CLOCKWISE, crate::i18n::tr("Обновить устройства", "Refresh devices")) {
             self.spotify_devices();
         }
         None

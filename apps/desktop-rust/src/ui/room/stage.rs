@@ -47,9 +47,9 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
     let width = w - h - 16. - if wide { 315. } else { 0. };
     let y = r.top();
     let status = if p.playing {
-        "В ЭФИРЕ"
+        crate::i18n::tr("В ЭФИРЕ", "LIVE")
     } else {
-        "ПАУЗА"
+        crate::i18n::tr("ПАУЗА", "PAUSED")
     };
     ui.painter().circle_filled(
         pos2(x + 4., y + 8.),
@@ -58,15 +58,15 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
     );
     bold(ui, pos2(x + 14., y + 8.), status, 11., c.soft, width - 14.);
     let title = if p.song.title.is_empty() {
-        "Пока ничего не играет"
+        crate::i18n::tr("Пока ничего не играет", "Nothing playing yet")
     } else {
         &p.song.title
     };
     let by = if p.song.artist.is_empty() {
         if host {
-            "Запустите трек или Мою волну ниже"
+            crate::i18n::tr("Запустите трек или Мою волну ниже", "Play a track or start My Wave below")
         } else {
-            "Ожидаем трек от хоста…"
+            crate::i18n::tr("Ожидаем трек от хоста…", "Waiting for the host to play a track…")
         }
     } else {
         &p.song.artist
@@ -86,7 +86,7 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
         label(
             ui,
             pos2(x, r.bottom() - 8.),
-            &format!("Дальше · {} — {}", next.title, next.artist),
+            &crate::i18n::format_tr!("Дальше · {} — {}", "Next · {} — {}", next.title, next.artist),
             12.5,
             c.muted,
             width,
@@ -129,9 +129,9 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
                 ui,
                 if playing { icon::PAUSE } else { icon::PLAY },
                 if playing {
-                    "Пауза"
+                    crate::i18n::tr("Пауза", "Pause")
                 } else {
-                    "Играть"
+                    crate::i18n::tr("Играть", "Play")
                 },
                 true,
             ) {
@@ -142,7 +142,7 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
                     s.action("command", json!({"type":"toggle"}))
                 }
             }
-            if pill(ui, icon::SKIP_FORWARD, "Скип", false) {
+            if pill(ui, icon::SKIP_FORWARD, crate::i18n::tr("Скип", "Skip"), false) {
                 if host {
                     app.player.step(1);
                     s.resync()
@@ -153,8 +153,7 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
         } else {
             let voters = &s.view.skip_votes.voters;
             let voted = voters.contains(&s.member_id);
-            let label = format!(
-                "Голос за скип · {}/{}",
+            let label = crate::i18n::format_tr!("Голос за скип · {}/{}", "Skip votes · {}/{}",
                 voters.len(),
                 s.view.members.len().div_ceil(2)
             );
@@ -168,7 +167,7 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
         ui.spacing_mut().item_spacing = vec2(2., 2.);
         for (emoji, ic, name, color) in FX.into_iter().take(if s.more { 8 } else { 5 }) {
             let cell = row(ui, 30., 32.);
-            let resp = hit(ui, cell, ("reaction", name), name);
+            let resp = hit(ui, cell, ("reaction", emoji), crate::i18n::label(name));
             symbol(
                 ui,
                 cell.center(),
@@ -184,7 +183,7 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
         if tool(
             ui,
             if s.more { icon::MINUS } else { icon::PLUS },
-            "Все реакции",
+            crate::i18n::tr("Все реакции", "All reactions"),
             s.more,
         ) {
             s.more = !s.more
@@ -205,7 +204,7 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
         label(
             &controls,
             r.left_center() + vec2(24., 0.),
-            &format!("{} · {text}", latest.from),
+            &format!("{} · {}", latest.from, crate::i18n::label(text)),
             12.,
             c.text,
             width - 24.,
@@ -218,8 +217,8 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
     if host {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.);
-            ui.label(RichText::new("ПОТОК").size(11.).color(c.muted));
-            if pill(ui, icon::SPARKLE, "Общая волна", s.shared_wave) {
+            ui.label(RichText::new(crate::i18n::tr("ПОТОК", "STREAM")).size(11.).color(c.muted));
+            if pill(ui, icon::SPARKLE, crate::i18n::tr("Общая волна", "Shared Wave"), s.shared_wave) {
                 s.shared_wave = !s.shared_wave;
                 if s.shared_wave {
                     s.action("dj-mode", json!({"djMode":"round-robin"}))
@@ -227,9 +226,9 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
                 s.resync();
             }
             for (channel, text, ic) in [
-                (radio::Channel::Own, "Моя волна", icon::WAVEFORM),
-                (radio::Channel::Online, "Онлайн-радио", icon::RADIO),
-                (radio::Channel::Yandex, "Яндекс Волна", icon::MUSIC_NOTES),
+                (radio::Channel::Own, crate::i18n::tr("Моя волна", "My Wave"), icon::WAVEFORM),
+                (radio::Channel::Online, crate::i18n::tr("Онлайн-радио", "Online radio"), icon::RADIO),
+                (radio::Channel::Yandex, crate::i18n::tr("Яндекс Волна", "Yandex Wave"), icon::MUSIC_NOTES),
             ] {
                 if channel == radio::Channel::Yandex && app.store.accounts.yandex.is_none() {
                     continue;
@@ -247,13 +246,13 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
     }
     if s.shared_wave {
         ui.add_space(8.);
-        ui.label(RichText::new("Добавляйте треки из своих волн в очередь. Они будут чередоваться между участниками.").size(13.).color(c.text));
+        ui.label(RichText::new(crate::i18n::tr("Добавляйте треки из своих волн в очередь. Они будут чередоваться между участниками.", "Add tracks from your Waves to the queue. Each participant's tracks will play in turn.")).size(13.).color(c.text));
     }
     ui.add_space(9.);
     let options = [
-        ("host", "Только хост"),
-        ("collaborative", "Общий DJ"),
-        ("round-robin", "По очереди"),
+        ("host", crate::i18n::tr("Только хост", "Host only")),
+        ("collaborative", crate::i18n::tr("Общий DJ", "Shared DJ")),
+        ("round-robin", crate::i18n::tr("По очереди", "Take turns")),
     ];
     let mode = options
         .iter()
@@ -274,7 +273,7 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
         medium(
             ui,
             r.left_center(),
-            &format!("Режим DJ · {}", mode.1),
+            &crate::i18n::format_tr!("Режим DJ · {}", "DJ mode · {}", mode.1),
             13.,
             c.text,
             w,

@@ -164,14 +164,13 @@ impl Mora {
             let st = catalog::yandex::uncensored::status();
             let c = palette(ui.ctx());
             let info = if st.loading && !st.ready {
-                "Загрузка каталога восстановленных треков…".to_owned()
+                crate::i18n::tr("Загрузка каталога восстановленных треков…", "Loading restored track catalog…").to_owned()
             } else if st.ready {
-                format!(
-                    "Каталог готов · {} треков (FckCensorData: {}, FkCensorData: {})",
+                crate::i18n::format_tr!("Каталог готов · {} треков (FckCensorData: {}, FkCensorData: {})", "Catalog ready · {} tracks (FckCensorData: {}, FkCensorData: {})",
                     st.entries, st.fck, st.fk
                 )
             } else if let Some(err) = st.error {
-                format!("Каталог недоступен: {err}")
+                crate::i18n::format_tr!("Каталог недоступен: {err}", "Catalog unavailable: {err}")
             } else {
                 String::new()
             };
@@ -305,7 +304,7 @@ fn destination(ui: &mut Ui, lists: &[store::Playlist], target: &mut Destination)
         label(
             ui,
             selector.left_top() + vec2(0., 10.),
-            "Куда сохранить",
+            crate::i18n::tr("Куда сохранить", "Save to"),
             14.,
             c.primary,
             width,
@@ -313,7 +312,7 @@ fn destination(ui: &mut Ui, lists: &[store::Playlist], target: &mut Destination)
         if let Some(id) = select_at(
             ui,
             rect(selector.min + vec2(0., 25.), width, 44.),
-            "Куда сохранить",
+            crate::i18n::tr("Куда сохранить", "Save to"),
             current.as_str(),
             &choices,
             true,
@@ -332,7 +331,7 @@ fn destination(ui: &mut Ui, lists: &[store::Playlist], target: &mut Destination)
             label(
                 ui,
                 field.left_top() + vec2(0., 10.),
-                "Название плейлиста",
+                crate::i18n::tr("Название плейлиста", "Playlist name"),
                 14.,
                 c.primary,
                 width,
@@ -345,8 +344,8 @@ fn destination(ui: &mut Ui, lists: &[store::Playlist], target: &mut Destination)
             );
             entry(
                 &mut input,
-                "Название плейлиста",
-                "Любимое из Яндекса",
+                crate::i18n::tr("Название плейлиста", "Playlist name"),
+                crate::i18n::tr("Любимое из Яндекса", "Yandex favorites"),
                 name,
                 true,
                 false,

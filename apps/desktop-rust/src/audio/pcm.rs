@@ -181,7 +181,13 @@ pub(super) fn decode(
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let len = file.as_file().metadata()?.len() as usize;
     if len == 0 || len % 8 != 0 {
-        bail!("Пустой или неполный аудиофайл")
+        bail!(
+            "{}",
+            crate::i18n::tr(
+                "Пустой или неполный аудиофайл",
+                "Empty or incomplete audio file"
+            )
+        )
     }
     Ok(Pcm {
         file,
@@ -197,7 +203,8 @@ pub enum Update {
     Failed(String),
 }
 pub struct Preparation {
-    pub rx: mpsc::Receiver<Update>,
+    rx: mpsc::Receiver<Update>,
+    startup: Option<(catalog::Catalog, std::time::Instant)>,
     cancelled: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -209,6 +216,34 @@ impl Drop for Preparation {
 }
 
 impl Preparation {
+    // Limit time to the first playable PCM, not the duration of a download.
+    // Individual HTTP read deadlines do not catch a server trickling bytes.
+    pub fn poll(&mut self) -> Option<Update> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let status = self.rx.try_recv();
+        if let Ok(update) = status {
+            self.startup = None;
+            return Some(update);
+        }
+        let (kind, deadline) = self.startup?;
+        if matches!(status, Err(mpsc::TryRecvError::Empty)) && std::time::Instant::now() < deadline
+        {
+            return None;
+        }
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.task.abort();
+        Some(Update::Failed(format!(
+            "{} · {}",
+            kind.name(),
+            crate::i18n::tr(
+                "Не удалось начать воспроизведение. Проверьте сеть и повторите попытку.",
+                "Playback could not start. Check your connection and try again."
+            )
+        )))
+    }
+
     pub fn start(
         track: &Track,
         analyze: bool,
@@ -222,12 +257,27 @@ impl Preparation {
         let flag = cancelled.clone();
         let source = track.source.clone();
         let cached = track.cached.clone();
+        let startup = match source {
+            Source::Remote(
+                kind @ (catalog::Catalog::Music
+                | catalog::Catalog::YouTube
+                | catalog::Catalog::SoundCloud),
+                _,
+            ) => Some((
+                kind,
+                std::time::Instant::now() + std::time::Duration::from_secs(40),
+            )),
+            _ => None,
+        };
         let accounts = accounts.clone();
         let task = tokio::spawn(async move {
             let result = async {
                 let (input, path): (Box<dyn mora_decode::MediaSource>, _) = match source {
                     Source::File(path) => (
-                        Box::new(File::open(&path).context("Не удалось открыть аудиофайл")?),
+                        Box::new(File::open(&path).context(crate::i18n::tr(
+                            "Не удалось открыть аудиофайл",
+                            "Could not open audio file",
+                        ))?),
                         path,
                     ),
                     Source::Remote(kind, item) => {
@@ -249,7 +299,13 @@ impl Preparation {
                             (Box::new(data), Default::default())
                         }
                     }
-                    Source::Spotify(_) => bail!("Spotify использует отдельный плеер"),
+                    Source::Spotify(_) => bail!(
+                        "{}",
+                        crate::i18n::tr(
+                            "Spotify использует отдельный плеер",
+                            "Spotify uses a separate player"
+                        )
+                    ),
                 };
                 let stop = flag.clone();
                 let output = tx.clone();
@@ -277,6 +333,7 @@ impl Preparation {
         });
         Self {
             rx,
+            startup,
             cancelled,
             task,
         }
@@ -327,7 +384,14 @@ async fn cached_provider_track_decodes_without_an_account() {
         "Cached".into(),
     );
     t.cached = Some(path);
-    let job = Preparation::start(&t, false, &Default::default(), Default::default(), false, None);
+    let job = Preparation::start(
+        &t,
+        false,
+        &Default::default(),
+        Default::default(),
+        false,
+        None,
+    );
     loop {
         match job
             .rx
@@ -342,6 +406,55 @@ async fn cached_provider_track_decodes_without_an_account() {
             Update::Failed(e) => panic!("{e}"),
             Update::Analyzed(_) => panic!("unexpected analysis"),
         }
+    }
+}
+
+#[tokio::test]
+async fn duration_only_transitions_keep_the_normalization_of_both_decks() {
+    use super::{Deck, Session, mix_settings, sound::Sound};
+    let store = crate::store::Store::open(None).unwrap();
+    let queue =
+        ["a", "b"].map(|id| Track::new(id.into(), Source::File("fixture.wav".into()), id.into()));
+    let sound = Sound::read(&Value::Null);
+    for (streaming, crossfade, method) in [
+        (false, false, "gapless"),
+        (false, true, "crossfade"),
+        (true, true, "fallback_crossfade"),
+    ] {
+        let settings = mix_settings(&json!({
+            "enabled": streaming, "crossfadeEnabled": crossfade, "loudnessTarget": -16
+        }));
+        let mut session = Session::new(0, &queue, &store, 0., &settings, &sound, false);
+        session.decks[1] = Some(Deck::new(
+            1,
+            &queue[1],
+            None,
+            &store,
+            sound.quality,
+            false,
+            false,
+        ));
+        for (slot, lufs) in [-8, -12].into_iter().enumerate() {
+            let deck = session.decks[slot].as_mut().unwrap();
+            deck.analysis = Arc::new(json!({"loudness":{"integratedLufs":lufs,"truePeakDb":-1}}));
+            let mut pcm = Pcm::empty(60 * RATE as usize);
+            if streaming && slot == 1 {
+                pcm.committed = Some(Arc::new(AtomicUsize::new(12 * RATE as usize / CHUNK)));
+            }
+            deck.pcm = Some(pcm);
+        }
+        session.schedule(&queue, 52., &store).unwrap();
+        let plan = session.next_plan().unwrap();
+        assert_eq!(plan["method"], method);
+        assert_eq!(plan["gainA"].as_f64(), Some(-8.), "{method}");
+        assert_eq!(plan["gainB"].as_f64(), Some(-4.), "{method}");
+        let mut disabled = settings;
+        disabled["loudnessTarget"] = Value::Null;
+        session.configure(&disabled);
+        session.schedule(&queue, 52., &store).unwrap();
+        let plan = session.next_plan().unwrap();
+        assert_eq!(plan["gainA"].as_f64(), Some(0.), "{method}");
+        assert_eq!(plan["gainB"].as_f64(), Some(0.), "{method}");
     }
 }
 
@@ -373,7 +486,11 @@ async fn decoder_publishes_audio_while_server_holds_back_the_tail() {
         .await
         .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
-    let input = catalog::Media::new(response, stop.clone()).unwrap();
+    let input = catalog::Media::new(response, stop.clone())
+        .unwrap()
+        .prime()
+        .await
+        .unwrap();
     let (tx, rx) = mpsc::channel();
     let job = tokio::task::spawn_blocking(move || {
         decode(Box::new(input), Path::new("test.wav"), &stop, &tx)
@@ -463,7 +580,11 @@ async fn segmented_source_preserves_frame_count_across_unaligned_boundaries() {
     }
     drop(send);
     let flag = Arc::new(AtomicBool::new(false));
-    let source = catalog::Media::segmented(first, remaining, flag.clone()).unwrap();
+    let source = catalog::Media::segmented(first, remaining, flag.clone())
+        .unwrap()
+        .prime()
+        .await
+        .unwrap();
     let (tx, _rx) = mpsc::channel();
     let pcm =
         tokio::task::spawn_blocking(move || decode(Box::new(source), Path::new(""), &flag, &tx))
@@ -472,4 +593,42 @@ async fn segmented_source_preserves_frame_count_across_unaligned_boundaries() {
             .unwrap();
     assert_eq!(pcm.frames, 3 * RATE as usize);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stalled_public_streams_fail_once_and_cancel_the_worker() {
+    for kind in [
+        catalog::Catalog::Music,
+        catalog::Catalog::YouTube,
+        catalog::Catalog::SoundCloud,
+    ] {
+        let (_tx, rx) = mpsc::channel();
+        let mut job = Preparation {
+            task: tokio::spawn(std::future::pending()),
+            rx,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            startup: Some((kind, std::time::Instant::now())),
+        };
+        let Some(Update::Failed(message)) = job.poll() else {
+            panic!("no startup timeout")
+        };
+        assert!(message.contains(kind.name()));
+        assert!(job.cancelled.load(Ordering::Relaxed));
+        assert!(job.poll().is_none());
+    }
+}
+
+#[tokio::test]
+async fn already_buffered_pcm_wins_over_the_startup_deadline() {
+    let (tx, rx) = mpsc::channel();
+    let mut job = Preparation {
+        task: tokio::spawn(std::future::pending()),
+        rx,
+        cancelled: Arc::new(AtomicBool::new(false)),
+        startup: Some((catalog::Catalog::Music, std::time::Instant::now())),
+    };
+    tx.send(Update::Primed(Pcm::empty(10))).ok().unwrap();
+    assert!(matches!(job.poll(), Some(Update::Primed(_))));
+    assert!(job.poll().is_none());
+    assert!(!job.cancelled.load(Ordering::Relaxed));
 }

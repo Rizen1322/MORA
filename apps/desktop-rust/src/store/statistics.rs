@@ -249,7 +249,7 @@ fn period(
         let t = tracks[id.as_str()];
         out.ms += ms;
         if let Some(year) = t.year.filter(|v| (1900..=year as u32).contains(v)) {
-            *decades.entry(format!("{}-е", year / 10 * 10)).or_default() += ms;
+            *decades.entry(crate::i18n::format_tr!("{}-е", "{}s", year / 10 * 10)).or_default() += ms;
         }
         for (map, name) in [
             (&mut genres, t.genre.trim()),
@@ -441,7 +441,7 @@ impl Store {
             while let Some(row) = rows.next()? {
                 let name = row
                     .get::<_, Option<String>>(0)?
-                    .unwrap_or_else(|| "Другой переход".into());
+                    .unwrap_or_else(|| crate::i18n::tr("Другой переход", "Other transition").into());
                 let item = styles.entry(name.clone()).or_insert(Style {
                     name,
                     ..Default::default()

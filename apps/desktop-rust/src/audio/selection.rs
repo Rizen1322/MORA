@@ -264,10 +264,10 @@ pub fn choose(mut input: Value, a: &Pcm, b: &Pcm) -> Result<Value, String> {
     }
     input["mode"] = json!("finalists");
     let Value::Array(mut plans) = plan(&input)? else {
-        return Err("Нет вариантов перехода".into());
+        return Err(crate::i18n::tr("Нет вариантов перехода", "No transition options").into());
     };
     if plans.is_empty() {
-        return Err("Пустой план перехода".into());
+        return Err(crate::i18n::tr("Пустой план перехода", "Empty transition plan").into());
     }
     if let Some(p) = creative(&mut input, &plans[0]) {
         if input["preferredStyle"].is_string()

@@ -119,7 +119,7 @@ impl Mora {
                     self.queue_empty(ui);
                     return;
                 }
-                queue_label(ui, "Сейчас играет");
+                queue_label(ui, crate::i18n::tr("Сейчас играет", "Now playing"));
                 let r = row(ui, ui.available_width(), 66.);
                 if self.queue_item(ui, current, r, true, editable) {
                     return;
@@ -131,7 +131,7 @@ impl Mora {
                     let p = r.min + vec2(34., 24.);
                     symbol(ui, p, icon::SPARKLE, 12., c.soft, true);
                     let prefix = if session.transitioning {
-                        "Сейчас: "
+                        crate::i18n::tr("Сейчас: ", "Now: ")
                     } else {
                         ""
                     };
@@ -147,7 +147,7 @@ impl Mora {
                     label(
                         ui,
                         p + vec2(14., 18.),
-                        &format!("Вход следующего с {start}"),
+                        &crate::i18n::format_tr!("Вход следующего с {start}", "Next track starts at {start}"),
                         11.,
                         c.text,
                         r.width() - 56.,
@@ -157,9 +157,9 @@ impl Mora {
                     queue_label(
                         ui,
                         if self.player.radio.is_some() {
-                            "Дальше в «Моей волне»"
+                            crate::i18n::tr("Дальше в «Моей волне»", "Up next in My Wave")
                         } else {
-                            "Далее · очередь"
+                            crate::i18n::tr("Далее · очередь", "Up next · queue")
                         },
                     );
                     for (i, r) in visible_rows(ui, ui.available_width(), upcoming, 64.) {
@@ -179,12 +179,12 @@ impl Mora {
             ui,
             title,
             "queue-actions",
-            "Порядок, AutoMix и сохранение очереди",
+            crate::i18n::tr("Порядок, AutoMix и сохранение очереди", "Order, AutoMix and saving the queue"),
         );
         bold(
             ui,
             title.left_center() + vec2(4., 0.),
-            "Очередь",
+            crate::i18n::tr("Очередь", "Queue"),
             23.,
             c.primary,
             103.,
@@ -209,9 +209,9 @@ impl Mora {
             |ui| self.queue_menu(ui),
         );
         let subtitle = if n > 0 {
-            format!("{} впереди", home::count_text(n))
+            crate::i18n::format_tr!("{} впереди", "{} ahead", home::count_text(n))
         } else {
-            "Всё, что звучит дальше".into()
+            crate::i18n::tr("Всё, что звучит дальше", "Everything coming up").into()
         };
         label(
             ui,
@@ -224,7 +224,7 @@ impl Mora {
         if icon_button(
             ui,
             r.right_top() + vec2(-35., 43.),
-            "Закрыть очередь",
+            crate::i18n::tr("Закрыть очередь", "Close queue"),
             icon::X,
             20.,
             false,
@@ -236,7 +236,7 @@ impl Mora {
         if editable {
             if n > 0 {
                 let area = rect(r.right_top() + vec2(-158., 26.), 100., 34.);
-                let clear = hit(ui, area, "clear-queue", "Очистить очередь");
+                let clear = hit(ui, area, "clear-queue", crate::i18n::tr("Очистить очередь", "Clear queue"));
                 ui.painter().rect_filled(
                     area,
                     17,
@@ -252,7 +252,7 @@ impl Mora {
                 medium(
                     ui,
                     area.left_center() + vec2(32., 0.),
-                    "Очистить",
+                    crate::i18n::tr("Очистить", "Clear"),
                     12.,
                     c.text,
                     65.,
@@ -265,7 +265,7 @@ impl Mora {
                 && icon_button(
                     ui,
                     r.right_bottom() - vec2(35., 23.),
-                    "Отменить последнее изменение",
+                    crate::i18n::tr("Отменить последнее изменение", "Undo last change"),
                     icon::ARROW_COUNTER_CLOCKWISE,
                     17.,
                     false,
@@ -287,11 +287,11 @@ impl Mora {
         ui.painter().text(
             p + vec2(0., 107.),
             Align2::CENTER_CENTER,
-            "Здесь будет продолжение",
+            crate::i18n::tr("Здесь будет продолжение", "Your queue will appear here"),
             font("medium", 18.),
             c.primary,
         );
-        for (i, line) in ["Включите альбом или добавьте", "треки из поиска."]
+        for (i, line) in [crate::i18n::tr("Включите альбом или добавьте", "Play an album or add"), crate::i18n::tr("треки из поиска.", "tracks from Search.")]
             .iter()
             .enumerate()
         {
@@ -306,7 +306,7 @@ impl Mora {
         let area = Rect::from_center_size(p + vec2(0., 211.), vec2(142., 34.));
         if ui
             .new_child(UiBuilder::new().max_rect(r))
-            .put(area, Button::new("Найти музыку").corner_radius(17))
+            .put(area, Button::new(crate::i18n::tr("Найти музыку", "Find music")).corner_radius(17))
             .clicked()
         {
             self.shell.queue = false;
@@ -419,7 +419,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     r.right_center() - vec2(22., 0.),
-                    "Убрать из очереди",
+                    crate::i18n::tr("Убрать из очереди", "Remove from queue"),
                     icon::X,
                     16.,
                     false,

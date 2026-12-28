@@ -106,9 +106,40 @@ fn create_pick_rename_and_cancel_delete_use_the_real_modal() {
     click(&mut app, "Сохранить");
     assert_eq!(app.store.playlists().unwrap()[0].name, "Проверка 2");
     app.lists.delete_playlist(&list);
-    frame(&mut app, vec![]);
-    frame(&mut app, vec![]);
-    frame(&mut app, vec![]);
+    let request = frame(&mut app, vec![]);
+    let user_data = request.viewport_output[&ViewportId::ROOT]
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            ViewportCommand::Screenshot(data) => Some(data.clone()),
+            _ => None,
+        })
+        .unwrap();
+    frame(
+        &mut app,
+        vec![Event::Screenshot {
+            viewport_id: ViewportId::ROOT,
+            user_data,
+            image: ColorImage::new([900, 600], Color32::BLACK).into(),
+        }],
+    );
+    let output = frame(&mut app, vec![]);
+    let blur = output
+        .shapes
+        .iter()
+        .position(|s| matches!(&s.shape, Shape::Mesh(m) if m.texture_id != TextureId::default()))
+        .unwrap();
+    let visible: Vec<_> = output.shapes[blur + 1..]
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for label in ["Удалить плейлист?", "Отмена", "Удалить"] {
+        assert!(visible.contains(&label), "{label} hidden by blur");
+    }
+    assert!(visible.iter().any(|text| text.contains(&list.name)));
     frame(&mut app, key(Key::Escape));
     assert!(app.lists.dialog.is_none());
     assert_eq!(app.store.playlists().unwrap()[0].count, 2);

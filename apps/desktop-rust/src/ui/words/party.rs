@@ -101,13 +101,13 @@ impl Mora {
             if let Some(t) = next.and_then(|i| self.player.queue.get(i)) {
                 let w = (cover.width() * 1.2).min(area.width() - 48.);
                 let p = cover.center_bottom() + vec2(-w / 2., 26.);
-                let text = format!("Дальше · {} · {}", t.title, t.artist);
+                let text = crate::i18n::format_tr!("Дальше · {} · {}", "Next · {} · {}", t.title, t.artist);
                 label(ui, p, &text, 12., colors.text, w);
                 if hit(
                     ui,
                     rect(p - vec2(0., 10.), w, 20.),
                     "party-next",
-                    "Перейти к очереди",
+                    crate::i18n::tr("Перейти к очереди", "Go to queue"),
                 )
                 .clicked()
                 {
@@ -153,7 +153,7 @@ impl Mora {
             let at = area.left_bottom() + vec2(side, -56.);
             let wide = area.width() > 480.;
             let button = rect(at - vec2(8., 18.), if wide { 100. } else { 36. }, 36.);
-            let response = hit(ui, button, "party-queue", "Очередь");
+            let response = hit(ui, button, "party-queue", crate::i18n::tr("Очередь", "Queue"));
             let hover = motion::hover(&response);
             let ink = blend(
                 blend(colors.muted, colors.primary, hover),
@@ -164,7 +164,7 @@ impl Mora {
                 .rect_filled(button, 18, colors.tint((hover * 18.) as u8));
             glyph(ui, at + vec2(10., 0.), icon::QUEUE, 18., ink);
             if wide {
-                label(ui, at + vec2(28., 0.), "Очередь", 13., ink, 64.);
+                label(ui, at + vec2(28., 0.), crate::i18n::tr("Очередь", "Queue"), 13., ink, 64.);
             }
             if response.clicked() {
                 self.show_queue(!self.shell.queue);
@@ -196,7 +196,7 @@ impl Mora {
         if icon_button(
             ui,
             top + vec2(48., 38.),
-            "Закрыть режим вечеринки",
+            crate::i18n::tr("Закрыть режим вечеринки", "Exit party mode"),
             icon::CARET_DOWN,
             24.,
             false,
@@ -218,7 +218,7 @@ impl Mora {
         label(
             ui,
             top + vec2(80., 25.),
-            "Режим вечеринки",
+            crate::i18n::tr("Режим вечеринки", "Party mode"),
             12.,
             colors.muted,
             180.,

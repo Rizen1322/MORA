@@ -19,7 +19,7 @@ pub fn compile(
         || number("bEntry") + time("tempoB", number("duration") - number("bDelay"))
             > seconds_b + 0.025
     {
-        return Err("Переход выходит за границы аудиозаписи".into());
+        return Err(crate::i18n::tr("Переход выходит за границы аудиозаписи", "Transition exceeds track boundaries").into());
     }
     Ok(plan)
 }

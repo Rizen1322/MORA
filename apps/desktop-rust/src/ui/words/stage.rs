@@ -14,10 +14,10 @@ pub(super) enum Variant {
 impl Variant {
     fn title(self) -> &'static str {
         match self {
-            Self::Original => "Оригинал",
-            Self::Dual => "Оригинал + перевод",
-            Self::Translation => "Перевод",
-            Self::Romanized => "Романизация",
+            Self::Original => crate::i18n::tr("Оригинал", "Original"),
+            Self::Dual => crate::i18n::tr("Оригинал + перевод", "Original + translation"),
+            Self::Translation => crate::i18n::tr("Перевод", "Translation"),
+            Self::Romanized => crate::i18n::tr("Романизация", "Romanization"),
         }
     }
 
@@ -94,9 +94,9 @@ impl Lyrics {
         };
         let Some(data) = self.data.as_ref() else {
             let text = if self.pending.is_some() {
-                "Загружаем текст…"
-            } else if self.note.is_empty() || self.note == "Текст не найден" {
-                "Текст для этого трека не найден."
+                crate::i18n::tr("Загружаем текст…", "Loading lyrics…")
+            } else if self.note.is_empty() || self.note == crate::i18n::tr("Текст не найден", "Lyrics not found") {
+                crate::i18n::tr("Текст для этого трека не найден.", "No lyrics found for this track.")
             } else {
                 &self.note
             };
@@ -110,9 +110,9 @@ impl Lyrics {
                 ui.add_space(12.);
                 let area = row(ui, ui.available_width().min(190.), 36.);
                 let label = if self.online {
-                    "Поискать снова"
+                    crate::i18n::tr("Поискать снова", "Search again")
                 } else {
-                    "Найти в LRCLIB"
+                    crate::i18n::tr("Найти в LRCLIB", "Search LRCLIB")
                 };
                 if solid_button(
                     ui,

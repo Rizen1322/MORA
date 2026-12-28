@@ -31,7 +31,7 @@ fn api(
     let token = accounts
         .yandex
         .as_deref()
-        .context("Войдите в Яндекс Музыку")?;
+        .context(crate::i18n::tr("Войдите в Яндекс Музыку", "Sign in to Yandex Music"))?;
     Ok(
         c.request(method, format!("https://api.music.yandex.net/{path}"))
             .header("Authorization", format!("OAuth {token}"))
@@ -40,7 +40,7 @@ fn api(
 }
 async fn result(r: RequestBuilder) -> Result<Value> {
     let mut v = fetch(r).await?;
-    ensure!(!v["result"].is_null(), "Яндекс Музыка не вернула результат");
+    ensure!(!v["result"].is_null(), "{}", crate::i18n::tr("Яндекс Музыка не вернула результат", "Yandex Music returned no results"));
     Ok(v["result"].take())
 }
 fn track(v: &Value) -> Option<Track> {
@@ -100,7 +100,7 @@ async fn details(c: &Client, accounts: &Accounts, ids: &[String]) -> Result<Vec<
     }
     ensure!(
         ids.iter().all(|id| Catalog::Yandex.valid_id(id)),
-        "Неверный ID Яндекс Музыки"
+        "{}", crate::i18n::tr("Неверный ID Яндекс Музыки", "Invalid Yandex Music ID")
     );
     let v = result(
         api(c, accounts, reqwest::Method::POST, "tracks")?.form(&[("track-ids", ids.join(","))]),
@@ -123,7 +123,7 @@ async fn user_id(c: &Client, accounts: &Accounts) -> Result<String> {
     let token = accounts
         .yandex
         .as_deref()
-        .context("Войдите в Яндекс Музыку")?;
+        .context(crate::i18n::tr("Войдите в Яндекс Музыку", "Sign in to Yandex Music"))?;
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
     if let Some((cached_token, uid)) = cache.lock().unwrap().as_ref()
         && cached_token == token
@@ -139,7 +139,7 @@ fn playlists_from(uid: &str, data: &Value) -> Result<Vec<Playlist>> {
     let items = data
         .as_array()
         .filter(|v| v.len() <= 1000)
-        .context("Не удалось получить плейлисты Яндекса")?;
+        .context(crate::i18n::tr("Не удалось получить плейлисты Яндекса", "Could not get Yandex playlists"))?;
     Ok(items
         .iter()
         .filter_map(|row| {
@@ -241,7 +241,7 @@ fn sequence(
 fn session_path(id: &str, event: &str) -> Result<String> {
     ensure!(
         !id.is_empty() && id.len() <= 256 && !matches!(id, "." | ".."),
-        "Некорректный сеанс"
+        "{}", crate::i18n::tr("Некорректный сеанс", "Invalid session")
     );
     let mut u = Url::parse("https://api.music.yandex.net/rotor/session")?;
     u.path_segments_mut().unwrap().push(id).push(event);
@@ -321,7 +321,7 @@ async fn collect<F: Future<Output = Result<Value>> + Send>(
             Ok(Ok(v)) => v,
             _ if !out.is_empty() => break,
             Ok(Err(e)) => return Err(e),
-            Err(_) => bail!("Яндекс Музыка не ответила вовремя"),
+            Err(_) => bail!("{}", crate::i18n::tr("Яндекс Музыка не ответила вовремя", "Yandex Music timed out")),
         };
         if v["unknownSession"] == true {
             if restarted || station.is_none() || !out.is_empty() {
@@ -374,21 +374,21 @@ pub async fn stream(accounts: &Accounts, id: &str, quality: Quality) -> Result<U
     let token = accounts
         .yandex
         .as_deref()
-        .context("Войдите в Яндекс Музыку")?;
+        .context(crate::i18n::tr("Войдите в Яндекс Музыку", "Sign in to Yandex Music"))?;
     let client = yamuse::Client::builder().token(token).build()?;
     let variants = client
         .track_download_info(id)
         .await
-        .map_err(|_| anyhow::anyhow!("Нет доступа к треку Яндекс Музыки"))?;
+        .map_err(|_| anyhow::anyhow!("{}", crate::i18n::tr("Нет доступа к треку Яндекс Музыки", "No access to this Yandex Music track")))?;
     let (variant, info) = select_stream(variants, quality)
-        .context("Для этой записи нет доступной полной версии. Проверьте подписку")?;
+        .context(crate::i18n::tr("Для этой записи нет доступной полной версии. Проверьте подписку", "Full track unavailable. Check your subscription"))?;
     if variant.direct == Some(true) {
         return Ok(info);
     }
     let link = variant
         .direct_link(client.transport())
         .await
-        .map_err(|_| anyhow::anyhow!("Не удалось получить ссылку Яндекс Музыки"))?;
+        .map_err(|_| anyhow::anyhow!("{}", crate::i18n::tr("Не удалось получить ссылку Яндекс Музыки", "Could not get Yandex Music link")))?;
     Ok(Url::parse(&link)?)
 }
 #[cfg(test)]

@@ -27,12 +27,12 @@ impl Provider {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Yandex => "Яндекс Музыка",
+            Self::Yandex => crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
             Self::Subsonic => "Navidrome / Subsonic",
             Self::Lastfm => "Last.fm",
             Self::ListenBrainz => "ListenBrainz",
             #[cfg(feature = "discord-voice")]
-            Self::Discord => "Музыкальный бот Discord",
+            Self::Discord => crate::i18n::tr("Музыкальный бот Discord", "Discord music bot"),
         }
     }
 }
@@ -124,7 +124,7 @@ impl Store {
         let db = self
             .legacy
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Профиль недоступен"))?;
+            .ok_or_else(|| anyhow::anyhow!("{}", crate::i18n::tr("Профиль недоступен", "Profile unavailable")))?;
         let provider = offer.provider;
         #[cfg(feature = "discord-voice")]
         if provider == Provider::Discord {
@@ -147,7 +147,7 @@ impl Store {
         if provider == Provider::Subsonic {
             ensure!(
                 server_origin(&config).as_deref() == Some(offer.origin.as_str()),
-                "Адрес сервера изменился"
+                "{}", crate::i18n::tr("Адрес сервера изменился", "Server URL changed")
             );
         }
         Ok(Record {

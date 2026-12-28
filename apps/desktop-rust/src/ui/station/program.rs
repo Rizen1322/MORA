@@ -5,20 +5,20 @@ impl Mora {
         let c = palette(ui.ctx());
         let p = r.min + vec2(0., 10.);
         let w = r.width();
-        bold(ui, p, "В эфире", 16., c.primary, w);
+        bold(ui, p, crate::i18n::tr("В эфире", "On air"), 16., c.primary, w);
         let source = self.active_channel();
         let current = source.and(self.player.current());
         let playing = current.is_some() && !self.player.paused;
         let status = if self.pending.is_some() {
-            "Подбираю музыку…"
+            crate::i18n::tr("Подбираю музыку…", "Picking music…")
         } else if playing && self.player.loading() {
-            "Загружаю трек…"
+            crate::i18n::tr("Загружаю трек…", "Loading track…")
         } else if playing {
-            "Играет"
+            crate::i18n::tr("Играет", "Playing")
         } else if current.is_some() {
-            "На паузе"
+            crate::i18n::tr("На паузе", "Paused")
         } else {
-            "В ожидании запуска"
+            crate::i18n::tr("В ожидании запуска", "Waiting to start")
         };
         let label_rect = ui.painter().text(
             p + vec2(w, 0.),
@@ -40,7 +40,7 @@ impl Mora {
         let gap = (container * 0.025).clamp(12., 22.);
         let center = p.y + 25. + side.max(135.) * 0.5;
         let art = rect(pos2(p.x, center - side * 0.5), side, side);
-        let resp = hit(ui, art, "wave-full", "Открыть плеер");
+        let resp = hit(ui, art, "wave-full", crate::i18n::tr("Открыть плеер", "Open player"));
         if resp.clicked() {
             self.shell.full = true;
         }
@@ -94,8 +94,8 @@ impl Mora {
         );
         let mut reaction = None;
         for (x, val, name, ico) in [
-            (19., 1, "Нравится", icon::HEART),
-            (61., -1, "Не нравится, убрать из волны", icon::HEART_BREAK),
+            (19., 1, crate::i18n::tr("Нравится", "Like"), icon::HEART),
+            (61., -1, crate::i18n::tr("Не нравится, убрать из волны", "Dislike and remove from My Wave"), icon::HEART_BREAK),
         ] {
             if icon_button(
                 content,
@@ -141,7 +141,7 @@ impl Mora {
             label(
                 ui,
                 progress + vec2(11., 42.),
-                &format!("Следующий переход · {}", discord::style(plan)),
+                &crate::i18n::format_tr!("Следующий переход · {}", "Next transition · {}", discord::style(plan)),
                 11.,
                 c.text,
                 w - 15.,
@@ -196,9 +196,9 @@ impl Mora {
         let w = r.right() - text.x - 12.;
         let detail = match self.choice.channel {
             Channel::Own if n > 0 => home::count_text(n),
-            Channel::Own => "Добавьте музыку в медиатеку".into(),
-            Channel::Online => "Подборка по вашему вкусу".into(),
-            _ => "Рекомендации вашего аккаунта".into(),
+            Channel::Own => crate::i18n::tr("Добавьте музыку в медиатеку", "Add music to your library").into(),
+            Channel::Online => crate::i18n::tr("Подборка по вашему вкусу", "Picked for you").into(),
+            _ => crate::i18n::tr("Рекомендации вашего аккаунта", "Your account recommendations").into(),
         };
         bold(
             ui,
@@ -215,7 +215,7 @@ impl Mora {
         let c = palette(ui.ctx());
         let p = r.min + vec2(0., 10.);
         let w = r.width();
-        bold(ui, p, "На подходе", 16., c.primary, w);
+        bold(ui, p, crate::i18n::tr("На подходе", "Up next"), 16., c.primary, w);
         let active = self.active_channel() == Some(self.choice.channel);
         let filling = active
             && self
@@ -228,7 +228,7 @@ impl Mora {
                 p + vec2(w, 0.),
                 Align2::RIGHT_CENTER,
                 if filling {
-                    "Готовим продолжение…".into()
+                    crate::i18n::tr("Готовим продолжение…", "Finding more tracks…").into()
                 } else {
                     home::count_text(count)
                 },
@@ -291,9 +291,9 @@ impl Mora {
         if upcoming.is_empty() && !filling {
             let text = ui.painter().layout(
                 if active {
-                    "Пока нет следующих треков."
+                    crate::i18n::tr("Пока нет следующих треков.", "Nothing up next yet.")
                 } else {
-                    "Запустите волну, чтобы увидеть следующие треки."
+                    crate::i18n::tr("Запустите волну, чтобы увидеть следующие треки.", "Start My Wave to see upcoming tracks.")
                 }
                 .into(),
                 FontId::proportional(12.),
@@ -304,7 +304,7 @@ impl Mora {
         }
         if active && count > 5 {
             let area = rect(r.left_bottom() - vec2(0., 39.), 145., 39.);
-            let response = hit(ui, area, "wave-to-queue", "Вся очередь");
+            let response = hit(ui, area, "wave-to-queue", crate::i18n::tr("Вся очередь", "Full queue"));
             ui.painter().rect_filled(
                 area,
                 20,
@@ -313,7 +313,7 @@ impl Mora {
             medium(
                 ui,
                 area.left_center() + vec2(18., 0.),
-                "Вся очередь",
+                crate::i18n::tr("Вся очередь", "Full queue"),
                 13.,
                 c.primary,
                 95.,

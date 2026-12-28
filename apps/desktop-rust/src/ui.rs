@@ -180,7 +180,7 @@ impl Mora {
         }
         if self.pending.is_none()
             && let Some(cursor) = &self.sc_next
-            && ui.button("Показать ещё").clicked()
+            && ui.button(crate::i18n::tr("Показать ещё", "Show more")).clicked()
         {
             self.browse_soundcloud(soundcloud::View::More(cursor.clone()));
         }

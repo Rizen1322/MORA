@@ -78,7 +78,10 @@ fn collection(c: &Client, token: &str, urn: &str) -> Result<(RequestBuilder, Kin
                 Kind::Ordered,
             )
         } else {
-            bail!("Неверная ссылка SoundCloud")
+            bail!(
+                "{}",
+                crate::i18n::tr("Неверная ссылка SoundCloud", "Invalid SoundCloud link")
+            )
         };
     Ok((
         api(c, token, &path).query(&[("access", "playable"), ("linked_partitioning", "true")]),
@@ -87,6 +90,15 @@ fn collection(c: &Client, token: &str, urn: &str) -> Result<(RequestBuilder, Kin
 }
 
 pub(super) async fn fetch_page(c: &Client, token: &str, view: View) -> Result<Page> {
+    tokio::time::timeout(Duration::from_secs(12), request_page(c, token, view))
+        .await
+        .context(crate::i18n::tr(
+            "SoundCloud не ответил вовремя",
+            "SoundCloud timed out",
+        ))?
+}
+
+async fn request_page(c: &Client, token: &str, view: View) -> Result<Page> {
     use Kind::*;
     let paging = [("limit", "100"), ("linked_partitioning", "true")];
     let (request, kind) = match view {
@@ -129,7 +141,10 @@ pub(super) async fn fetch_page(c: &Client, token: &str, view: View) -> Result<Pa
                     );
                 }
             };
-            let id = id(&data, group).context("Неверный ID SoundCloud")?;
+            let id = id(&data, group).context(crate::i18n::tr(
+                "Неверный ID SoundCloud",
+                "Invalid SoundCloud ID",
+            ))?;
             collection(c, token, &format!("soundcloud:{group}:{id}"))?
         }
         View::Query(q) => (

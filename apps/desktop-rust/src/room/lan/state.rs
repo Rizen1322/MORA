@@ -125,7 +125,7 @@ impl State {
         let member = id();
         let token = id();
         let name = if name.is_empty() {
-            format!("Гость {}", self.room.members.len() + 1)
+            crate::i18n::format_tr!("Гость {}", "Guest {}", self.room.members.len() + 1)
         } else {
             name
         };
@@ -221,7 +221,7 @@ impl State {
             let host = text(&data["hostName"], 48);
             return Ok(self.add(
                 if host.is_empty() {
-                    "Хост".into()
+                    crate::i18n::tr("Хост", "Host").into()
                 } else {
                     host
                 },

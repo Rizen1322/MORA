@@ -20,7 +20,7 @@ impl Tab {
             Tab::Artists => (t.artist.as_str(), ""),
             Tab::Genres => (
                 if t.genre.trim_matches([' ', ';']).is_empty() {
-                    "Без жанра"
+                    crate::i18n::tr("Без жанра", "No genre")
                 } else {
                     t.genre.as_str()
                 },
@@ -70,14 +70,14 @@ pub(super) enum Sort {
 impl Sort {
     pub(super) fn name(self, desc: bool) -> &'static str {
         match (self, desc) {
-            (Self::Added, true) => "Сначала новые",
-            (Self::Added, false) => "Сначала старые",
-            (Self::Title, _) => "Название",
-            (Self::Artist, _) => "Исполнитель",
-            (Self::Album, _) => "Альбом",
-            (Self::Duration, _) => "Длительность",
-            (Self::Bpm, _) => "Темп",
-            (Self::Plays, _) => "Прослушивания",
+            (Self::Added, true) => crate::i18n::tr("Сначала новые", "Newest first"),
+            (Self::Added, false) => crate::i18n::tr("Сначала старые", "Oldest first"),
+            (Self::Title, _) => crate::i18n::tr("Название", "Title"),
+            (Self::Artist, _) => crate::i18n::tr("Исполнитель", "Artist"),
+            (Self::Album, _) => crate::i18n::tr("Альбом", "Album"),
+            (Self::Duration, _) => crate::i18n::tr("Длительность", "Duration"),
+            (Self::Bpm, _) => crate::i18n::tr("Темп", "Tempo"),
+            (Self::Plays, _) => crate::i18n::tr("Прослушивания", "Plays"),
         }
     }
 }

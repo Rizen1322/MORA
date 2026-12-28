@@ -108,7 +108,7 @@ impl Mora {
             .map_err(anyhow::Error::msg)
             .and_then(store::Store::open)
             .unwrap_or_else(|e| {
-                error = format!("Профиль недоступен. Настройки не сохраняются · {e}");
+                error = crate::i18n::format_tr!("Профиль недоступен. Настройки не сохраняются · {e}", "Profile unavailable. Settings will not be saved · {e}");
                 store::Store::open(None).expect("in-memory profile")
             });
         Self::from_store(store, error, std::env::args_os().skip(1).map(Into::into))
@@ -118,12 +118,14 @@ impl Mora {
         mut error: String,
         files: impl IntoIterator<Item = std::path::PathBuf>,
     ) -> Self {
+        // Apply the saved language before creating startup messages and loading tracks.
+        let settings = store.settings().unwrap_or_default();
+        let shell = ui::Shell::new(&store, &settings);
         let mut tracks = store.tracks().unwrap_or_else(|e| {
-            error = format!("Ошибка чтения медиатеки · {e}");
+            error = crate::i18n::format_tr!("Ошибка чтения медиатеки · {e}", "Could not read library · {e}");
             vec![]
         });
         let history = store.history().unwrap_or_default();
-        let settings = store.settings().unwrap_or_default();
         let mut player = Playback::new(&settings);
         player.error = error;
         let wave_settings = serde_json::from_value(settings["wave"].clone()).unwrap_or_default();
@@ -137,7 +139,7 @@ impl Mora {
             }
         }
         if let Err(e) = store.restore_queue(&mut player, &tracks) {
-            player.error = format!("Не удалось открыть очередь · {e}");
+            player.error = crate::i18n::format_tr!("Не удалось открыть очередь · {e}", "Could not open queue · {e}");
         }
         let mut scan = audio::Scan::default();
         scan.power.only_idle = settings["analysis"]["onlyWhenIdle"] != false;
@@ -158,7 +160,7 @@ impl Mora {
             #[cfg(windows)]
             updates: update::Updates::new(auto_update),
             page: Page::Home,
-            shell: ui::Shell::new(&store, &settings),
+            shell,
             instance: None,
             tracks,
             lists: Default::default(),
@@ -241,12 +243,12 @@ impl Mora {
         self.picker = Some(rx);
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Добавить в медиатеку MORA");
+            let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tr("Добавить в медиатеку MORA", "Add to MORA library"));
             let selection = if folders {
                 dialog.pick_folders().await
             } else {
                 dialog
-                    .add_filter("Музыка", library::EXTENSIONS)
+                    .add_filter(crate::i18n::tr("Музыка", "Music"), library::EXTENSIONS)
                     .pick_files()
                     .await
             };
@@ -401,7 +403,7 @@ impl Mora {
         self.query.clear();
         self.results.clear();
         self.online_playlists.clear();
-        self.status = "Загрузка плейлистов…".into();
+        self.status = crate::i18n::tr("Загрузка плейлистов…", "Loading playlists…").into();
         tokio::spawn(async move {
             let loaded = catalog::yandex::playlists(&accounts)
                 .await
@@ -412,7 +414,7 @@ impl Mora {
 
     fn browse_soundcloud(&mut self, view: soundcloud::View) {
         let Some(token) = self.store.accounts.soundcloud.clone() else {
-            self.status = "Войдите в SoundCloud".into();
+            self.status = crate::i18n::tr("Войдите в SoundCloud", "Sign in to SoundCloud").into();
             return;
         };
         if !matches!(view, soundcloud::View::More(_)) {
@@ -425,7 +427,7 @@ impl Mora {
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.status = "Загрузка…".into();
+        self.status = crate::i18n::tr("Загрузка…", "Loading…").into();
         tokio::spawn(async move {
             let result = soundcloud::browse(token, view)
                 .await
@@ -471,7 +473,7 @@ impl Mora {
         if kind == Catalog::Yandex {
             return self.request_yandex();
         }
-        self.status = "Загрузка…".into();
+        self.status = crate::i18n::tr("Загрузка…", "Loading…").into();
         let query = self.query.clone();
         let accounts = self.store.accounts.clone();
         let (tx, rx) = mpsc::channel();
@@ -515,7 +517,7 @@ impl Mora {
             Err(_) => {
                 *slot = None;
                 self.sp.importing = None;
-                self.status = "Подключение прервано".into();
+                self.status = crate::i18n::tr("Подключение прервано", "Connection interrupted").into();
                 return;
             }
         };
@@ -528,7 +530,7 @@ impl Mora {
                 self.results.extend(page.tracks);
                 self.online_playlists.extend(page.lists);
                 if self.results.is_empty() && self.online_playlists.is_empty() {
-                    self.status = "Нет доступных записей".into();
+                    self.status = crate::i18n::tr("Нет доступных записей", "No tracks available").into();
                 }
             }
             Reply::SoundCloud(Err(message)) => self.status = message,
@@ -536,7 +538,7 @@ impl Mora {
             Reply::YandexLikes(Err(message), _) => self.status = message,
             Reply::YandexPlaylists(Ok(lists)) => {
                 if lists.is_empty() {
-                    self.status = "Нет плейлистов".into()
+                    self.status = crate::i18n::tr("Нет плейлистов", "No playlists").into()
                 }
                 self.online_playlists = lists;
             }
@@ -551,9 +553,9 @@ impl Mora {
                 self.results = items;
                 if self.results.is_empty() {
                     self.status = if self.page == Page::Online(Catalog::Wave) {
-                        "Добавьте треки или измените настройки волны"
+                        crate::i18n::tr("Добавьте треки или измените настройки волны", "Add tracks or adjust My Wave settings")
                     } else {
-                        "Нет треков"
+                        crate::i18n::tr("Нет треков", "No tracks")
                     }
                     .into()
                 }
@@ -567,7 +569,7 @@ impl Mora {
                 {
                     self.results = self.local_wave(&[], true);
                     if !self.results.is_empty() {
-                        self.status.push_str(" · показана локальная волна")
+                        self.status.push_str(crate::i18n::tr(" · показана локальная волна", " · showing local Wave"))
                     }
                 }
             }
@@ -844,7 +846,7 @@ fn main() -> eframe::Result {
         match runtime.block_on(instance::acquire(&dir, &paths)) {
             Ok(None) => return Ok(()),
             Ok(owner) => instance = owner,
-            Err(e) => eprintln!("Ошибка регистрации окна MORA · {e}"),
+            Err(e) => eprintln!("{}", crate::i18n::format_tr!("Ошибка регистрации окна MORA · {e}", "Could not register MORA window · {e}")),
         }
     }
     let viewport = ViewportBuilder::default()

@@ -27,7 +27,7 @@ struct Deck<'a> {
 impl<'a> Deck<'a> {
     fn open(track: &'a Track, db: &Store, stop: &AtomicBool) -> Result<Self> {
         let Source::File(path) = &track.source else {
-            bail!("Для экспорта нужны локальные файлы");
+            bail!("{}", crate::i18n::tr("Для экспорта нужны локальные файлы", "Export requires local files"));
         };
         let (updates, _rx) = mpsc::channel();
         let audio = pcm::decode(Box::new(File::open(path)?), path, stop, &updates)?;
@@ -97,7 +97,7 @@ fn wav_header(mut dest: impl Write, frames: u32) -> Result<()> {
     let len = frames
         .checked_mul(4)
         .filter(|n| *n <= u32::MAX - 36)
-        .context("Размер WAV превышает 4 ГБ. Разделите плейлист на части.")?;
+        .context(crate::i18n::tr("Размер WAV превышает 4 ГБ. Разделите плейлист на части.", "WAV exceeds 4 GB. Split the playlist into parts."))?;
     dest.write_all(b"RIFF")?;
     dest.write_all(&(36 + len).to_le_bytes())?;
     dest.write_all(b"WAVEfmt \x10\0\0\0\x01\0\x02\0")?;
@@ -116,10 +116,10 @@ pub(crate) fn render(
     stop: &AtomicBool,
     progress: impl Fn(usize),
 ) -> Result<NamedTempFile> {
-    ensure!(tracks.len() >= 2, "Для микса нужно минимум два трека");
+    ensure!(tracks.len() >= 2, "{}", crate::i18n::tr("Для микса нужно минимум два трека", "A mix requires at least two tracks"));
     ensure!(
         tracks.iter().all(|t| matches!(t.source, Source::File(_))),
-        "Для экспорта нужны локальные файлы"
+        "{}", crate::i18n::tr("Для экспорта нужны локальные файлы", "Export requires local files")
     );
     let mut out = BufWriter::with_capacity(64 * 1024, file.as_file_mut());
     wav_header(&mut out, 0)?;
@@ -130,9 +130,9 @@ pub(crate) fn render(
     let mut history = db.dj_history();
     let read = |i: usize| {
         let track = &tracks[i];
-        ensure!(!stop.load(Ordering::Relaxed), "Экспорт отменён");
+        ensure!(!stop.load(Ordering::Relaxed), "{}", crate::i18n::tr("Экспорт отменён", "Export canceled"));
         let deck = Deck::open(track, db, stop)
-            .with_context(|| format!("Не удалось прочитать «{}»", track.title))?;
+            .with_context(|| crate::i18n::format_tr!("Не удалось прочитать «{}»", "Could not read “{}”", track.title))?;
         Ok::<_, anyhow::Error>(deck)
     };
     let mut current = read(0)?;
@@ -187,7 +187,7 @@ pub(crate) fn render(
         let mut buf = [0u8; 2048];
         let mut remaining = current.audio.frames * 2 + RATE as usize * 60;
         'deck: loop {
-            ensure!(!stop.load(Ordering::Relaxed), "Экспорт отменён");
+            ensure!(!stop.load(Ordering::Relaxed), "{}", crate::i18n::tr("Экспорт отменён", "Export canceled"));
             mixer
                 .pending(&events, &reader)
                 .map_err(anyhow::Error::msg)?;
@@ -206,14 +206,14 @@ pub(crate) fn render(
                     Some("ended" | "underrun" | "fallback")
                         if event["type"] != "ended" || event["token"] == token =>
                     {
-                        bail!("Не удалось свести трек «{}» без пропусков", track.title)
+                        bail!("{}", crate::i18n::format_tr!("Не удалось свести трек «{}» без пропусков", "Could not mix “{}” without gaps", track.title))
                     }
                     _ => {}
                 }
             }
             remaining = remaining
                 .checked_sub(512)
-                .context("Не удалось завершить переход")?;
+                .context(crate::i18n::tr("Не удалось завершить переход", "Could not complete the transition"))?;
             mixer.mixer.process(&mut left, &mut right);
             for (dst, sample) in buf
                 .chunks_exact_mut(2)
@@ -227,7 +227,7 @@ pub(crate) fn render(
             frames += 512;
             ensure!(
                 frames < u32::MAX / 4 - 9,
-                "Размер WAV превышает 4 ГБ. Разделите плейлист на части."
+                "{}", crate::i18n::tr("Размер WAV превышает 4 ГБ. Разделите плейлист на части.", "WAV exceeds 4 GB. Split the playlist into parts.")
             );
         }
         if let Some(b) = next {

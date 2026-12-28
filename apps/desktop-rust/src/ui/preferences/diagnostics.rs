@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::automix;
 use store::statistics::Transition;
 
 #[derive(Default)]
@@ -50,11 +51,11 @@ impl Mora {
             .and_then(audio::Session::active_plan)
             .is_some();
         let status = if active {
-            "Идёт сейчас"
+            crate::i18n::tr("Идёт сейчас", "In progress")
         } else if current.is_some() {
-            "Запланирован"
+            crate::i18n::tr("Запланирован", "Scheduled")
         } else {
-            "Последний"
+            crate::i18n::tr("Последний", "Last")
         };
         let find = |id: &Value| {
             self.player
@@ -77,7 +78,7 @@ impl Mora {
         bold(
             ui,
             r.left_center() + vec2(2., -4.),
-            "Переходы",
+            crate::i18n::tr("Переходы", "Transitions"),
             13.,
             c.text,
             w,
@@ -97,9 +98,9 @@ impl Mora {
                 }
                 if data.entries.len() > 3 {
                     let more = if data.expanded {
-                        "Свернуть историю".into()
+                        crate::i18n::tr("Свернуть историю", "Collapse history").into()
                     } else {
-                        format!("Ещё {}", data.entries.len() - 3)
+                        crate::i18n::format_tr!("Ещё {}", "{} more", data.entries.len() - 3)
                     };
                     if chip(ui, &more, "extend", false) {
                         data.expanded = !data.expanded;
@@ -135,7 +136,7 @@ impl Mora {
                     button,
                     "listen-pair",
                     icon::PLAY,
-                    "Послушать переход",
+                    crate::i18n::tr("Послушать переход", "Preview transition"),
                     true,
                     true,
                 ) {
@@ -144,7 +145,7 @@ impl Mora {
                 }
                 let hint = wrapped(
                     ui,
-                    "Переход пересчитается с текущими настройками. Очередь заменится этими двумя треками.",
+                    crate::i18n::tr("Переход пересчитается с текущими настройками. Очередь заменится этими двумя треками.", "The transition will be recalculated with your current settings. These two tracks will replace the queue."),
                     FontId::proportional(13.),
                     c.text,
                     (w - 224.).min(488.),
@@ -167,15 +168,15 @@ impl Mora {
                     } else {
                         setting(
                             ui,
-                            "Из прежней версии MORA",
-                            "Переход доступен только для просмотра.",
+                            crate::i18n::tr("Из прежней версии MORA", "From an earlier MORA version"),
+                            crate::i18n::tr("Переход доступен только для просмотра.", "This transition is read-only."),
                             0.,
                         );
                     }
                 }
             });
             if data.details {
-                group(ui, "Параметры перехода", |ui| {
+                group(ui, crate::i18n::tr("Параметры перехода", "Transition settings"), |ui| {
                     plan_info(ui, plan)
                 });
             }
@@ -192,11 +193,11 @@ impl Mora {
             ui.painter().text(
                 center - vec2(0., 57.),
                 Align2::CENTER_CENTER,
-                "Послушайте пару треков",
+                crate::i18n::tr("Послушайте пару треков", "Listen to a couple of tracks"),
                 font("bold", 22.),
                 c.primary,
             );
-            let text = "Выберите музыку в медиатеке и включите AutoMix. Здесь появятся выбранные точки входа и выхода, волны треков и причины перехода.";
+            let text = crate::i18n::tr("Выберите музыку в медиатеке и включите AutoMix. Здесь появятся выбранные точки входа и выхода, волны треков и причины перехода.", "Choose music in your library and enable AutoMix. Entry and exit points, waveforms and the reasons for each transition will appear here.");
             let galley = wrapped(
                 ui,
                 text,
@@ -208,45 +209,44 @@ impl Mora {
             ui.painter()
                 .galley(center - vec2(galley.size().x / 2., 32.), galley, c.text);
             let open = Rect::from_center_size(center + vec2(0., 60.), vec2(192., 42.));
-            library = solid_button(ui, open, "open-tracks", "", "Открыть медиатеку", true, true);
+            library = solid_button(ui, open, "open-tracks", "", crate::i18n::tr("Открыть медиатеку", "Open library"), true, true);
         }
         ui.add_space(16.);
         ui.set_width(w.min(760.));
         let more = if data.details {
-            "Свернуть"
+            crate::i18n::tr("Свернуть", "Minimize")
         } else {
-            "Показать"
+            crate::i18n::tr("Показать", "Show")
         };
         if action(
             ui,
-            "Технические подробности",
-            "Аудиодвижок, состояние очереди и версии анализа.",
+            crate::i18n::tr("Технические подробности", "Technical details"),
+            crate::i18n::tr("Аудиодвижок, состояние очереди и версии анализа.", "Audio engine, queue status and analysis versions."),
             more,
             true,
         ) {
             data.details = !data.details;
         }
         if data.details {
-            group(ui, "Воспроизведение", |ui| {
+            group(ui, crate::i18n::tr("Воспроизведение", "Playback"), |ui| {
                 let decoder = if self.player.streaming() {
                     if self.player.native().is_some() {
-                        "Spotify · встроенный плеер"
+                        crate::i18n::tr("Spotify · встроенный плеер", "Spotify · built-in player")
                     } else {
                         "Spotify Connect"
                     }
                 } else if self.player.local.is_some() {
-                    "Аудиодвижок MORA"
+                    crate::i18n::tr("Аудиодвижок MORA", "MORA audio engine")
                 } else {
-                    "Нет воспроизведения"
+                    crate::i18n::tr("Нет воспроизведения", "Nothing playing")
                 };
                 setting(
                     ui,
                     decoder,
-                    &format!("В очереди · {}", home::count_text(self.player.queue.len())),
+                    &crate::i18n::format_tr!("В очереди · {}", "Queued · {}", home::count_text(self.player.queue.len())),
                     0.,
                 );
-                let details = format!(
-                    "Анализатор {} · планировщик {}\nГотово {} из {total} · в очереди {}",
+                let details = crate::i18n::format_tr!("Анализатор {} · планировщик {}\nГотово {} из {total} · в очереди {}", "Analyzer {} · planner {}\nDone {} of {total} · queued {}",
                     library::ANALYZER,
                     mora_audio::plan::VERSION,
                     total - missing,
@@ -255,12 +255,12 @@ impl Mora {
                 if action(
                     ui,
                     if self.scan.busy() {
-                        "Идёт анализ"
+                        crate::i18n::tr("Идёт анализ", "Analyzing")
                     } else {
-                        "Анализ звука"
+                        crate::i18n::tr("Анализ звука", "Audio analysis")
                     },
                     &details,
-                    "Доанализировать",
+                    crate::i18n::tr("Доанализировать", "Finish analysis"),
                     missing > 0,
                 ) {
                     self.scan.request(&self.tracks, false);
@@ -268,16 +268,16 @@ impl Mora {
                 let discord = if self.discord.settings.discord_rpc {
                     self.discord.status()
                 } else {
-                    "Отключён"
+                    crate::i18n::tr("Отключён", "Off")
                 };
-                if action(ui, "Discord Rich Presence", discord, "Настроить", true) {
+                if action(ui, "Discord Rich Presence", discord, crate::i18n::tr("Настроить", "Configure"), true) {
                     destination = Some(Section::Discord);
                 }
                 if action(
                     ui,
                     "AutoMix",
-                    "Параметры переходов, стили и ограничения.",
-                    "Настроить",
+                    crate::i18n::tr("Параметры переходов, стили и ограничения.", "Transition settings, styles and limits."),
+                    crate::i18n::tr("Настроить", "Configure"),
                     true,
                 ) {
                     destination = Some(Section::Transitions);
@@ -338,21 +338,20 @@ fn summary(
         checks.push((icon::WARNING_CIRCLE, c.glow, player.error.clone()));
     }
     if player.mix["enabled"] != true {
-        checks.push((icon::INFO, c.muted, "AutoMix выключен в настройках.".into()));
+        checks.push((icon::INFO, c.muted, crate::i18n::tr("AutoMix выключен в настройках.", "AutoMix is off in settings.").into()));
     }
     if player.streaming() {
         checks.push((
             icon::INFO,
             c.muted,
-            "Spotify управляет потоком напрямую.".into(),
+            crate::i18n::tr("Spotify управляет потоком напрямую.", "Spotify controls the stream directly.").into(),
         ));
     }
     if missing > 0 {
         checks.push((
             icon::INFO,
             c.muted,
-            format!(
-                "Осталось проанализировать {}. Пока анализ не готов, переходы проще.",
+            crate::i18n::format_tr!("Осталось проанализировать {}. Пока анализ не готов, переходы проще.", "{} left to analyze. Transitions are simpler until analysis finishes.",
                 home::count_text(missing)
             ),
         ));
@@ -360,32 +359,33 @@ fn summary(
         checks.push((
             icon::CHECK_CIRCLE,
             c.soft,
-            "Все доступные файлы проанализированы.".into(),
+            crate::i18n::tr("Все доступные файлы проанализированы.", "All available files analyzed.").into(),
         ));
     } else {
         checks.push((
             icon::INFO,
             c.muted,
-            "Нет локальных файлов для анализа.".into(),
+            crate::i18n::tr("Нет локальных файлов для анализа.", "No local files to analyze.").into(),
         ));
     }
     if let Some(plan) = plan {
         if let Some(reason) = plan["fallbackReason"].as_str() {
-            checks.push((icon::INFO, c.muted, format!("Переход упрощён · {reason}")));
+            let reason = automix::reason(reason);
+            checks.push((icon::INFO, c.muted, crate::i18n::format_tr!("Переход упрощён · {reason}", "Simplified transition · {reason}")));
         } else if let Some(confidence) = plan["confidence"].as_f64() {
             checks.push((
                 icon::CHECK_CIRCLE,
                 c.soft,
-                format!("Переход рассчитан, уверенность {:.0} %.", confidence * 100.),
+                crate::i18n::format_tr!("Переход рассчитан, уверенность {:.0} %.", "Transition calculated with {:.0}% confidence.", confidence * 100.),
             ));
         }
     }
     let heading = if warning {
-        "Есть что проверить"
+        crate::i18n::tr("Есть что проверить", "Needs attention")
     } else if checks.iter().any(|c| c.0 == icon::INFO) {
-        "Всё работает"
+        crate::i18n::tr("Всё работает", "All systems working")
     } else {
-        "Всё в порядке"
+        crate::i18n::tr("Всё в порядке", "All clear")
     };
     Frame::NONE
         .fill(c.card)
@@ -412,7 +412,7 @@ fn summary(
             label(
                 ui,
                 r.min + vec2(44., 37.),
-                "Коротко о звуке и переходах прямо сейчас.",
+                crate::i18n::tr("Коротко о звуке и переходах прямо сейчас.", "A quick look at your current audio and transitions."),
                 13.,
                 c.muted,
                 w - 44.,
@@ -447,17 +447,17 @@ fn rate(ui: &mut Ui, item: &Transition) -> Option<(Option<&'static str>, Option<
         }
         _ => 0,
     };
-    let mut options = vec![(0, "Без оценки"), (1, "Понравился"), (2, "Не понравился")];
+    let mut options = vec![(0, crate::i18n::tr("Без оценки", "Unrated")), (1, crate::i18n::tr("Понравился", "Liked it")), (2, crate::i18n::tr("Не понравился", "Disliked it"))];
     options.extend(
         store::REASONS
             .into_iter()
             .enumerate()
-            .map(|(i, name)| (i + 3, name)),
+            .map(|(i, name)| (i + 3, crate::i18n::label(name))),
     );
     let chosen = super::choice(
         ui,
-        "Оценить переход",
-        "MORA учтёт оценку при следующем подборе.",
+        crate::i18n::tr("Оценить переход", "Rate transition"),
+        crate::i18n::tr("MORA учтёт оценку при следующем подборе.", "MORA will use your rating when choosing the next transition."),
         choice,
         &options,
         true,
@@ -472,8 +472,7 @@ fn rate(ui: &mut Ui, item: &Transition) -> Option<(Option<&'static str>, Option<
 
 fn transition(ui: &mut Ui, plan: &Value, db: &store::Store, pair: [Option<&Track>; 2]) {
     let secs = |key: &str| plan[key].as_f64().unwrap_or_default() as f32;
-    let desc = format!(
-        "Выход {} · вход {} · длительность {:.1} с",
+    let desc = crate::i18n::format_tr!("Выход {} · вход {} · длительность {:.1} с", "Exit {} · entry {} · duration {:.1} s",
         time(secs("aExit")),
         time(secs("bEntry")),
         secs("duration")
@@ -483,12 +482,12 @@ fn transition(ui: &mut Ui, plan: &Value, db: &store::Store, pair: [Option<&Track
     if let (Some(a), Some(b)) = (beat["bpmA"].as_f64(), beat["bpmB"].as_f64()) {
         let mut tempo = format!("{a:.1} → {b:.1} BPM");
         if let Some(rate) = beat["stretchPercent"].as_f64() {
-            tempo += &format!(" · изменение темпа {rate:.1} %");
+            tempo += &crate::i18n::format_tr!(" · изменение темпа {rate:.1} %", " · tempo change {rate:.1}%");
         }
-        setting(ui, "Сведение по ритму", &tempo, 0.);
+        setting(ui, crate::i18n::tr("Сведение по ритму", "Beat matching"), &tempo, 0.);
     }
     if let Some(reason) = plan["fallbackReason"].as_str().filter(|s| !s.is_empty()) {
-        setting(ui, "Причина упрощения", reason, 0.);
+        setting(ui, crate::i18n::tr("Причина упрощения", "Why it was simplified"), &automix::reason(reason), 0.);
     }
     if secs("duration") > 0. {
         for (i, t) in pair.into_iter().enumerate() {
@@ -501,27 +500,26 @@ fn transition(ui: &mut Ui, plan: &Value, db: &store::Store, pair: [Option<&Track
 fn plan_info(ui: &mut Ui, plan: &Value) {
     let value = |k: &str| plan[k].as_f64().unwrap_or_default();
     let confidence = format!("{:.0} %", value("confidence") * 100.);
-    setting(ui, "Уверенность", &confidence, 0.);
-    let times = format!(
-        "Выход A {:.3} с · вход B {:.3} с · смена {:.2} с · пауза {:.2} с",
+    setting(ui, crate::i18n::tr("Уверенность", "Confidence"), &confidence, 0.);
+    let times = crate::i18n::format_tr!("Выход A {:.3} с · вход B {:.3} с · смена {:.2} с · пауза {:.2} с", "A exit {:.3} s · B entry {:.3} s · switch {:.2} s · pause {:.2} s",
         value("aExit"),
         value("bEntry"),
         value("swapAt"),
         value("gap")
     );
-    setting(ui, "Точки перехода", &times, 0.);
+    setting(ui, crate::i18n::tr("Точки перехода", "Cue points"), &times, 0.);
     if let (Some(a), Some(b)) = (plan["keyInfo"]["a"].as_str(), plan["keyInfo"]["b"].as_str()) {
-        let label = plan["keyInfo"]["label"].as_str().unwrap_or_default();
-        setting(ui, "Тональность", &format!("{a} → {b}  {label}"), 0.);
+        let label = automix::label(plan["keyInfo"]["label"].as_str().unwrap_or_default());
+        setting(ui, crate::i18n::tr("Тональность", "Key"), &format!("{a} → {b}  {label}"), 0.);
     }
-    let gain = format!("A {:+.1} дБ · B {:+.1} дБ", value("gainA"), value("gainB"));
-    setting(ui, "Громкость", &gain, 0.);
-    for (field, title) in [("tempoA", "Карта темпа A"), ("tempoB", "Карта темпа B")]
+    let gain = crate::i18n::format_tr!("A {:+.1} дБ · B {:+.1} дБ", "A {:+.1} dB · B {:+.1} dB", value("gainA"), value("gainB"));
+    setting(ui, crate::i18n::tr("Громкость", "Volume"), &gain, 0.);
+    for (field, title) in [("tempoA", crate::i18n::tr("Карта темпа A", "Tempo map A")), ("tempoB", crate::i18n::tr("Карта темпа B", "Tempo map B"))]
     {
         if let Some(points) = plan[field].as_array().filter(|v| !v.is_empty()) {
             let map = points
                 .iter()
-                .filter_map(|p| Some(format!("{:.1} с ×{:.4}", p[0].as_f64()?, p[1].as_f64()?)))
+                .filter_map(|p| Some(crate::i18n::format_tr!("{:.1} с ×{:.4}", "{:.1} s ×{:.4}", p[0].as_f64()?, p[1].as_f64()?)))
                 .collect::<Vec<_>>()
                 .join(" → ");
             setting(ui, title, &map, 0.);
@@ -531,15 +529,16 @@ fn plan_info(ui: &mut Ui, plan: &Value) {
         let reasons = reasons
             .iter()
             .filter_map(Value::as_str)
+            .map(automix::reason)
             .collect::<Vec<_>>()
             .join("\n");
-        setting(ui, "Причины выбора", &reasons, 0.);
+        setting(ui, crate::i18n::tr("Причины выбора", "Why this transition"), &reasons, 0.);
     }
     if action(
         ui,
-        "План перехода",
-        "Точки, темп и автоматизация обеих дек.",
-        "Скопировать JSON",
+        crate::i18n::tr("План перехода", "Transition plan"),
+        crate::i18n::tr("Точки, темп и автоматизация обеих дек.", "Cue points, tempo and automation for both decks."),
+        crate::i18n::tr("Скопировать JSON", "Copy JSON"),
         true,
     ) {
         ui.ctx()
@@ -728,9 +727,9 @@ fn waveform(ui: &mut Ui, plan: &Value, db: &store::Store, t: Option<&Track>, inc
             data
         });
     let point = if incoming {
-        "B · вход"
+        crate::i18n::tr("B · вход", "B · entry")
     } else {
-        "A · выход"
+        crate::i18n::tr("A · выход", "A · exit")
     };
     let cue = plan[if incoming { "bEntry" } else { "aExit" }]
         .as_f64()

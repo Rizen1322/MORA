@@ -5,27 +5,27 @@ mod collections;
 
 fn title(view: &View) -> &'static str {
     match view {
-        View::Home => "Недавние и любимые треки",
-        View::Music | View::Top => "Мой топ",
-        View::Podcasts | View::Episodes => "Мои выпуски",
-        View::Saved => "Любимые треки Spotify",
-        View::Playlists => "Мои плейлисты",
-        View::Albums => "Мои альбомы",
-        View::Artists => "Мои артисты",
-        View::TopArtists => "Мои топ-артисты",
-        View::Shows => "Мои подкасты",
-        View::Recent => "Недавно слушали",
-        View::Search(Kind::Album, q) if q == "tag:new" => "Новинки",
-        View::Find => "Поиск Spotify",
-        View::SearchAll(_) => "Треки",
-        View::Search(kind, _) => KINDS.iter().find(|(k, _)| k == kind).unwrap().1,
+        View::Home => crate::i18n::tr("Недавние и любимые треки", "Recent and liked tracks"),
+        View::Music | View::Top => crate::i18n::tr("Мой топ", "My top tracks"),
+        View::Podcasts | View::Episodes => crate::i18n::tr("Мои выпуски", "My episodes"),
+        View::Saved => crate::i18n::tr("Любимые треки Spotify", "Spotify liked tracks"),
+        View::Playlists => crate::i18n::tr("Мои плейлисты", "My playlists"),
+        View::Albums => crate::i18n::tr("Мои альбомы", "My albums"),
+        View::Artists => crate::i18n::tr("Мои артисты", "My artists"),
+        View::TopArtists => crate::i18n::tr("Мои топ-артисты", "My top artists"),
+        View::Shows => crate::i18n::tr("Мои подкасты", "My podcasts"),
+        View::Recent => crate::i18n::tr("Недавно слушали", "Recently played"),
+        View::Search(Kind::Album, q) if q == "tag:new" => crate::i18n::tr("Новинки", "New releases"),
+        View::Find => crate::i18n::tr("Поиск Spotify", "Search Spotify"),
+        View::SearchAll(_) => crate::i18n::tr("Треки", "Tracks"),
+        View::Search(kind, _) => crate::i18n::label(KINDS.iter().find(|(k, _)| k == kind).unwrap().1),
         View::Open(uri) => match uri.split(':').nth(1) {
-            Some("artist") => "Релизы",
-            Some("playlist") => "Плейлист Spotify",
-            Some("album") => "Альбом Spotify",
-            Some("show") => "Подкаст Spotify",
-            Some("episode") => "Выпуск Spotify",
-            _ => "Трек Spotify",
+            Some("artist") => crate::i18n::tr("Релизы", "Releases"),
+            Some("playlist") => crate::i18n::tr("Плейлист Spotify", "Spotify playlist"),
+            Some("album") => crate::i18n::tr("Альбом Spotify", "Spotify album"),
+            Some("show") => crate::i18n::tr("Подкаст Spotify", "Spotify podcast"),
+            Some("episode") => crate::i18n::tr("Выпуск Spotify", "Spotify episode"),
+            _ => crate::i18n::tr("Трек Spotify", "Spotify track"),
         },
     }
 }
@@ -125,7 +125,7 @@ fn search(
             .frame(false)
             .margin(Margin::symmetric(0, 12))
             .desired_width(field.width())
-            .hint_text("Поиск Spotify"),
+            .hint_text(crate::i18n::tr("Поиск Spotify", "Search Spotify")),
     );
     if resp.has_focus() {
         ui.painter()
@@ -135,7 +135,7 @@ fn search(
         && icon_button(
             ui,
             submit.left_center() - vec2(17., 0.),
-            "Очистить запрос",
+            crate::i18n::tr("Очистить запрос", "Clear search"),
             icon::X,
             15.,
             false,
@@ -155,7 +155,7 @@ fn search(
         submit,
         "spotify-submit",
         "",
-        "Найти",
+        crate::i18n::tr("Найти", "Search"),
         true,
         !query.trim().is_empty(),
     );
@@ -163,9 +163,9 @@ fn search(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.);
         ui.spacing_mut().button_padding = vec2(10., 7.);
-        ui.selectable_value(kind, None, "Всё");
+        ui.selectable_value(kind, None, crate::i18n::tr("Всё", "All"));
         for (k, name) in KINDS {
-            ui.selectable_value(kind, Some(k), name);
+            ui.selectable_value(kind, Some(k), crate::i18n::label(name));
         }
     });
     (!query.trim().is_empty() && (go || entered || old != *kind))
@@ -196,7 +196,7 @@ impl Mora {
                 next = Some(View::Find);
             } else if next.is_none() {
                 self.sp.search_due = Some(now + 0.35);
-                self.status = "Поиск…".into();
+                self.status = crate::i18n::tr("Поиск…", "Search…").into();
             }
         }
         if let Some(due) = self.sp.search_due
@@ -213,17 +213,17 @@ impl Mora {
         let mut back = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.);
-            if !self.sp.previous.is_empty() && tab(ui, "Назад", icon::ARROW_LEFT, false).clicked()
+            if !self.sp.previous.is_empty() && tab(ui, crate::i18n::tr("Назад", "Back"), icon::ARROW_LEFT, false).clicked()
             {
                 back = true;
                 next = self.sp.previous.pop();
             }
             for (name, ico, view) in [
-                ("Главная", icon::HOUSE, View::Home),
-                ("Мои плейлисты", icon::PLAYLIST, View::Playlists),
-                ("Любимое", icon::HEART, View::Saved),
-                ("Мои альбомы", icon::DISC, View::Albums),
-                ("Мои артисты", icon::MICROPHONE_STAGE, View::Artists),
+                (crate::i18n::tr("Главная", "Home"), icon::HOUSE, View::Home),
+                (crate::i18n::tr("Мои плейлисты", "My playlists"), icon::PLAYLIST, View::Playlists),
+                (crate::i18n::tr("Любимое", "Favorites"), icon::HEART, View::Saved),
+                (crate::i18n::tr("Мои альбомы", "My albums"), icon::DISC, View::Albums),
+                (crate::i18n::tr("Мои артисты", "My artists"), icon::MICROPHONE_STAGE, View::Artists),
             ] {
                 let active =
                     self.sp.current == view || view == View::Home && self.sp.current.home();
@@ -231,7 +231,7 @@ impl Mora {
                     next = Some(view);
                 }
             }
-            let more = tab(ui, "Ещё", icon::CARET_DOWN, false);
+            let more = tab(ui, crate::i18n::tr("Ещё", "More"), icon::CARET_DOWN, false);
             popup_menu(ui, &more, |m| {
                 for view in [
                     View::Shows,
@@ -247,7 +247,7 @@ impl Mora {
                     }
                 }
                 m.separator();
-                if m.item(icon::MUSIC_NOTES_PLUS, "Создать плейлист") {
+                if m.item(icon::MUSIC_NOTES_PLUS, crate::i18n::tr("Создать плейлист", "Create playlist")) {
                     self.choose_spotify_playlist(None);
                     return Some(());
                 }
@@ -271,7 +271,7 @@ impl Mora {
             if icon_button(
                 ui,
                 btn.center(),
-                "Очередь",
+                crate::i18n::tr("Очередь", "Queue"),
                 icon::QUEUE,
                 20.,
                 self.shell.queue,
@@ -294,7 +294,7 @@ impl Mora {
                 area,
                 "spotify-shelf",
                 &mut active,
-                &[(0, "Все"), (1, "Музыка"), (2, "Подкасты")],
+                &[(0, crate::i18n::tr("Все", "All")), (1, crate::i18n::tr("Музыка", "Music")), (2, crate::i18n::tr("Подкасты", "Podcasts"))],
             ) {
                 next = Some([View::Home, View::Music, View::Podcasts][active].clone());
             }
@@ -354,11 +354,11 @@ impl Mora {
             };
             let cancel = self.sp.importing.is_some();
             let (ico, name) = if create {
-                (icon::PLUS, "Создать плейлист")
+                (icon::PLUS, crate::i18n::tr("Создать плейлист", "Create playlist"))
             } else if cancel {
-                (icon::X, "Отменить импорт")
+                (icon::X, crate::i18n::tr("Отменить импорт", "Cancel import"))
             } else {
-                (icon::PLUS, "В плейлист MORA")
+                (icon::PLUS, crate::i18n::tr("В плейлист MORA", "Add to MORA playlist"))
             };
             if solid_button(
                 ui,
@@ -406,7 +406,7 @@ impl Mora {
                 ui.label(&sp.notice);
                 if sp.native.is_none()
                     && !sp.connecting()
-                    && ui.button("Подключить плеер заново").clicked()
+                    && ui.button(crate::i18n::tr("Подключить плеер заново", "Reconnect player")).clicked()
                 {
                     sp.connect_player(self.player.volume, self.player.sound.quality);
                 }
@@ -414,13 +414,13 @@ impl Mora {
             ui.add_space(12.);
         }
         if self.sp.current == View::Find && self.sp.search_due.is_none() {
-            ui.label("Введите запрос или выберите раздел медиатеки Spotify.");
+            ui.label(crate::i18n::tr("Введите запрос или выберите раздел медиатеки Spotify.", "Enter a search term or choose a section of your Spotify library."));
             return;
         }
         let empty = self.results.is_empty() && self.sp.collections.is_empty();
         let overview = matches!(self.sp.current, View::SearchAll(_));
         if overview && !self.results.is_empty() {
-            if home::section(ui, "Треки", "Показать все") {
+            if home::section(ui, crate::i18n::tr("Треки", "Tracks"), crate::i18n::tr("Показать все", "Show all")) {
                 self.browse_spotify(View::Search(Kind::Track, self.query.clone()), false, true);
                 return;
             }
@@ -431,13 +431,13 @@ impl Mora {
         }
         if artist {
             if !self.results.is_empty() {
-                ui.heading("Треки");
+                ui.heading(crate::i18n::tr("Треки", "Tracks"));
                 ui.add_space(8.);
                 self.provider_tracks(ui);
             }
             if !self.sp.collections.is_empty() {
                 ui.add_space(20.);
-                ui.heading("Дискография");
+                ui.heading(crate::i18n::tr("Дискография", "Discography"));
                 ui.add_space(12.);
                 self.spotify_collections(ui);
             }
@@ -468,12 +468,12 @@ impl Mora {
                 .inner_margin(16)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let message = if self.status.is_empty() || self.status == "Ничего не найдено"
+                    let message = if self.status.is_empty() || self.status == crate::i18n::tr("Ничего не найдено", "Nothing found")
                     {
                         if self.sp.current == View::Playlists {
-                            "У вас пока нет плейлистов."
+                            crate::i18n::tr("У вас пока нет плейлистов.", "You have no playlists yet.")
                         } else {
-                            "Ничего не найдено"
+                            crate::i18n::tr("Ничего не найдено", "Nothing found")
                         }
                     } else {
                         &self.status
@@ -486,7 +486,7 @@ impl Mora {
                         if wait.is_none()
                             && self.sp.search_due.is_none()
                             && self.pending.is_none()
-                            && ui.button("Повторить").clicked()
+                            && ui.button(crate::i18n::tr("Повторить", "Retry")).clicked()
                         {
                             retry = true;
                         }
@@ -507,7 +507,7 @@ impl Mora {
                 rect(r.right_top() - vec2(154., 0.), 154., 34.),
                 "spotify-more",
                 icon::CARET_DOWN,
-                "Показать ещё",
+                crate::i18n::tr("Показать ещё", "Show more"),
                 false,
                 true,
             ) {

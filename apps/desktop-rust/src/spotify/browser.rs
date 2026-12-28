@@ -134,7 +134,7 @@ impl PlaylistPicker {
                 self.lists.extend(page.collections);
             }
             Ok(Err(message)) => self.error = message,
-            _ => self.error = "Не удалось загрузить плейлисты".into(),
+            _ => self.error = crate::i18n::tr("Не удалось загрузить плейлисты", "Could not load playlists").into(),
         }
         self.pending = None;
     }
@@ -142,7 +142,7 @@ impl PlaylistPicker {
 impl Mora {
     pub fn choose_spotify_playlist(&mut self, track: Option<String>) {
         let Some(sp) = &self.player.spotify else {
-            self.player.error = "Войдите в Spotify".into();
+            self.player.error = crate::i18n::tr("Войдите в Spotify", "Sign in to Spotify").into();
             return;
         };
         if self.sp.mutation.is_some() {
@@ -175,13 +175,13 @@ impl Mora {
                 if let Some(track) = picker.track {
                     if let Err(e) = api.add_to_playlist(&uri, &track).await {
                         if new_list {
-                            anyhow::bail!("Плейлист создан, но трек не добавлен · {e}");
+                            anyhow::bail!("{}", crate::i18n::format_tr!("Плейлист создан, но трек не добавлен · {e}", "Playlist created but track not added · {e}"));
                         }
                         return Err(e);
                     }
-                    Ok("Добавлено в плейлист Spotify".into())
+                    Ok(crate::i18n::tr("Добавлено в плейлист Spotify", "Added to Spotify playlist").into())
                 } else {
-                    Ok("Приватный плейлист создан".into())
+                    Ok(crate::i18n::tr("Приватный плейлист создан", "Private playlist created").into())
                 }
             }
             .await;
@@ -212,7 +212,7 @@ impl Mora {
             let result = api
                 .remove_from_playlist(&list, &item)
                 .await
-                .map(|_| "Убрано из плейлиста Spotify".into())
+                .map(|_| crate::i18n::tr("Убрано из плейлиста Spotify", "Removed from Spotify playlist").into())
                 .map_err(|e| e.to_string());
             let _ = tx.send(result);
         });
@@ -228,7 +228,7 @@ impl Mora {
         let api = sp.api.clone();
         let (tx, rx) = mpsc::channel();
         self.sp.check = Some(rx);
-        self.sp.login_status = "Проверяем доступ к Web API…".into();
+        self.sp.login_status = crate::i18n::tr("Проверяем доступ к Web API…", "Checking Web API access…").into();
         tokio::spawn(async move {
             let _ = tx.send(api.check_access().await.map_err(|e| e.to_string()));
         });
@@ -244,7 +244,7 @@ impl Mora {
             .as_deref()
             .unwrap_or(&self.sp.client_input);
         if !restore && id.trim().is_empty() {
-            self.sp.login_status = "Вставьте Client ID из своего приложения Spotify.".into();
+            self.sp.login_status = crate::i18n::tr("Вставьте Client ID из своего приложения Spotify.", "Paste the Client ID from your Spotify app.").into();
             return;
         }
         let client_id = match super::auth::client_id(id) {
@@ -255,9 +255,9 @@ impl Mora {
             }
         };
         self.sp.login_status = if restore {
-            "Вход в Spotify…"
+            crate::i18n::tr("Вход в Spotify…", "Signing in to Spotify…")
         } else {
-            "Завершите вход в браузере"
+            crate::i18n::tr("Завершите вход в браузере", "Complete sign-in in your browser")
         }
         .into();
         let remember = self.sp.remember;
@@ -318,7 +318,7 @@ impl Mora {
                         .logout()
                         .await
                         .map(|_| String::new())
-                        .map_err(|_| "Не удалось удалить токен из системного хранилища".into()),
+                        .map_err(|_| crate::i18n::tr("Не удалось удалить токен из системного хранилища", "Could not remove token from system storage").into()),
                 );
             });
         }
@@ -327,7 +327,7 @@ impl Mora {
     pub fn spotify_save(&mut self, source: &Source, add: bool) {
         let Source::Spotify(uri) = source else { return };
         let Some(sp) = &self.player.spotify else {
-            self.player.error = "Войдите в Spotify".into();
+            self.player.error = crate::i18n::tr("Войдите в Spotify", "Sign in to Spotify").into();
             return;
         };
         if self.sp.mutation.is_some() {
@@ -343,9 +343,9 @@ impl Mora {
                     .await
                     .map(|_| {
                         if add {
-                            "Сохранено в Spotify"
+                            crate::i18n::tr("Сохранено в Spotify", "Saved to Spotify")
                         } else {
-                            "Убрано из Spotify"
+                            crate::i18n::tr("Убрано из Spotify", "Removed from Spotify")
                         }
                         .into()
                     })
@@ -359,7 +359,7 @@ impl Mora {
             return;
         };
         if self.sp.mutation.is_some() {
-            self.player.error = "Подождите завершения предыдущей команды Spotify".into();
+            self.player.error = crate::i18n::tr("Подождите завершения предыдущей команды Spotify", "Wait for the previous Spotify command to finish").into();
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -369,7 +369,7 @@ impl Mora {
             let _ = tx.send(
                 api.enqueue(&device, &uri)
                     .await
-                    .map(|_| "Добавлено в очередь Spotify".into())
+                    .map(|_| crate::i18n::tr("Добавлено в очередь Spotify", "Added to Spotify queue").into())
                     .map_err(|e| e.to_string()),
             );
         });
@@ -435,7 +435,7 @@ impl Mora {
         let Some(rx) = &self.sp.fetching else { return };
         let result = match rx.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(_) => Err("Подключение прервано".into()),
+            Err(_) => Err(crate::i18n::tr("Подключение прервано", "Connection interrupted").into()),
             Ok(result) => result,
         };
         self.sp.fetching = None;
@@ -458,9 +458,9 @@ impl Mora {
                     return;
                 }
                 if self.sp.devices.is_empty() {
-                    "Откройте Spotify на устройстве и обновите список Connect.".to_owned()
+                    crate::i18n::tr("Откройте Spotify на устройстве и обновите список Connect.", "Open Spotify on a device and refresh the Connect list.").to_owned()
                 } else if start {
-                    "Выберите устройство Spotify Connect для воспроизведения.".into()
+                    crate::i18n::tr("Выберите устройство Spotify Connect для воспроизведения.", "Choose a Spotify Connect device for playback.").into()
                 } else {
                     return;
                 }
@@ -490,7 +490,7 @@ impl Mora {
             }
             if let Some(sp) = p.spotify.as_mut() {
                 sp.native = None;
-                sp.notice = "Соединение с плеером Spotify потеряно".into();
+                sp.notice = crate::i18n::tr("Соединение с плеером Spotify потеряно", "Lost connection to Spotify player").into();
             }
         }
         let selected = p.streaming() && !p.dormant && p.remote().is_none();
@@ -499,7 +499,7 @@ impl Mora {
         let answer = match rx.try_recv() {
             Ok(answer) => answer,
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
-            Err(_) => Err("Подключение плеера прервано".into()),
+            Err(_) => Err(crate::i18n::tr("Подключение плеера прервано", "Player connection interrupted").into()),
         };
         sp.connecting = None;
         match answer {
@@ -508,7 +508,7 @@ impl Mora {
                 sp.notice = if native.connected() {
                     String::new()
                 } else {
-                    "Выбран встроенный плеер MORA.".into()
+                    crate::i18n::tr("Выбран встроенный плеер MORA.", "MORA’s built-in player selected.").into()
                 };
                 sp.native = Some(native);
                 if selected {
@@ -601,7 +601,7 @@ impl Mora {
                             summary
                         }
                         Ok(Err(e)) => e,
-                        Err(_) => "Проверка прервана".into(),
+                        Err(_) => crate::i18n::tr("Проверка прервана", "Check interrupted").into(),
                     };
                 }
             }
@@ -649,7 +649,7 @@ impl Mora {
                             }
                         }
                         Ok(Err(message)) => self.player.error = message,
-                        _ => self.player.error = "Соединение с Spotify прервано".into(),
+                        _ => self.player.error = crate::i18n::tr("Соединение с Spotify прервано", "Spotify connection interrupted").into(),
                     }
                 }
             }
@@ -657,7 +657,7 @@ impl Mora {
         let Some(login) = &self.sp.login else { return };
         let reply = match login.answer.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(_) => Err("Вход в Spotify прерван".into()),
+            Err(_) => Err(crate::i18n::tr("Вход в Spotify прерван", "Spotify sign-in interrupted").into()),
             Ok(reply) => reply,
         };
         let restore = login.restore;
@@ -674,7 +674,7 @@ impl Mora {
                 }
                 if self.sp.remember && !sp.remembered {
                     self.player.error =
-                        "Вход только на этот сеанс. Хранилище паролей недоступно.".into();
+                        crate::i18n::tr("Вход только на этот сеанс. Хранилище паролей недоступно.", "Signed in for this session only. Password manager unavailable.").into();
                 }
                 // Discover Connect devices lazily on the first Play.
                 self.player.spotify = Some(sp);
@@ -734,7 +734,7 @@ impl Mora {
                 self.player.tail = None;
             }
             Ok(Err(message)) => self.player.error = message,
-            Err(_) => self.player.error = "Spotify не вернул очередь".into(),
+            Err(_) => self.player.error = crate::i18n::tr("Spotify не вернул очередь", "Spotify returned no queue").into(),
         }
         self.sp.device_queue = None;
     }
@@ -763,7 +763,7 @@ impl Mora {
                 result => {
                     p.error = match result {
                         Ok(Err(e)) => e,
-                        _ => "Не удалось продолжить очередь Spotify".into(),
+                        _ => crate::i18n::tr("Не удалось продолжить очередь Spotify", "Could not continue Spotify queue").into(),
                     };
                     p.tail = None;
                 }
@@ -849,7 +849,7 @@ impl Mora {
         let cursor = if more { self.sp.cursor.clone() } else { None };
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.status = "Загрузка…".into();
+        self.status = crate::i18n::tr("Загрузка…", "Loading…").into();
         let artist = self.sp.artist.clone();
         self.sp.catalog_task = Some(tokio::spawn(async move {
             let result = if !more && view.artist_uri().is_some() {
@@ -886,7 +886,7 @@ impl Mora {
         if let Some(message) = items.partial {
             self.status = message;
         } else if self.results.is_empty() && self.sp.collections.is_empty() {
-            self.status = "Ничего не найдено".into();
+            self.status = crate::i18n::tr("Ничего не найдено", "Nothing found").into();
         }
     }
 
@@ -894,16 +894,16 @@ impl Mora {
         if let Some(cursor) = &self.sp.cursor {
             let visited = self.sp.importing.get_or_insert_with(Default::default);
             if !visited.insert(cursor.path.clone()) {
-                self.status = "Spotify повторил страницу. Импорт остановлен.".into();
+                self.status = crate::i18n::tr("Spotify повторил страницу. Импорт остановлен.", "Spotify repeated a page. Import stopped.").into();
                 self.sp.importing = None;
                 return;
             }
             self.browse_spotify(self.sp.current.clone(), true, false);
-            self.status = format!("Загружено треков · {}", self.results.len());
+            self.status = crate::i18n::format_tr!("Загружено треков · {}", "Tracks loaded · {}", self.results.len());
         } else {
             self.sp.importing = None;
             if self.results.is_empty() {
-                self.status = "Нет доступных треков для импорта".into();
+                self.status = crate::i18n::tr("Нет доступных треков для импорта", "No tracks available for import").into();
             } else {
                 self.lists.import_spotify(self.results.clone());
             }

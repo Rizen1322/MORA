@@ -9,12 +9,12 @@ impl Mora {
             .iter()
             .any(|o| self.can_transfer(o.provider))
         {
-            group(ui, "Из MORA 0.5.24", |ui| {
+            group(ui, crate::i18n::tr("Из MORA 0.5.24", "From MORA 0.5.24"), |ui| {
                 if action(
                     ui,
-                    "Перенести подключения",
-                    "Выберите, какие входы сохранить в хранилище учётных данных Windows.",
-                    "Выбрать",
+                    crate::i18n::tr("Перенести подключения", "Transfer connections"),
+                    crate::i18n::tr("Выберите, какие входы сохранить в хранилище учётных данных Windows.", "Choose which sign-ins to save in Windows Credential Manager."),
+                    crate::i18n::tr("Выбрать", "Choose"),
                     true,
                 ) {
                     self.migration.open = true;
@@ -42,7 +42,7 @@ impl Mora {
             bold(
                 ui,
                 heading.left_center(),
-                "Подключения MORA 0.5.24",
+                crate::i18n::tr("Подключения MORA 0.5.24", "MORA 0.5.24 connections"),
                 21.,
                 c.primary,
                 width,
@@ -51,15 +51,12 @@ impl Mora {
             if finished {
                 note(ui, &self.migration.message, c.text);
                 ui.add_space(18.);
-                close = button(ui, "Готово", true, true);
+                close = button(ui, crate::i18n::tr("Готово", "Done"), true, true);
                 return;
             }
             note(
                 ui,
-                concat!(
-                    "Выберите подключения из старого профиля. MORA сохранит их в хранилище ",
-                    "учётных данных текущего пользователя Windows. Старый профиль останется без изменений."
-                ),
+                crate::i18n::tr("Выберите подключения из старого профиля. MORA сохранит их в хранилище учётных данных текущего пользователя Windows. Старый профиль останется без изменений.", "Select connections from the old profile. MORA will save them in Windows Credential Manager for the current user. The old profile will stay unchanged."),
                 c.text,
             );
             ui.add_space(10.);
@@ -77,26 +74,26 @@ impl Mora {
                             Provider::Yandex => "",
                             Provider::Subsonic => offer.origin.as_str(),
                             Provider::Lastfm | Provider::ListenBrainz => {
-                                "Скробблинг останется выключен."
+                                crate::i18n::tr("Скробблинг останется выключен.", "Scrobbling will stay off.")
                             }
                             #[cfg(feature = "discord-voice")]
-                            Provider::Discord => "Бот запускается только вручную.",
+                            Provider::Discord => crate::i18n::tr("Бот запускается только вручную.", "Start the bot manually."),
                         };
                         toggle(ui, provider.label(), detail, &mut offer.selected, !busy);
                         selected |= offer.selected;
                     }
                 });
             ui.add_space(10.);
-            note(ui, "К переносу можно вернуться в Настройках → Источники.", c.muted);
+            note(ui, crate::i18n::tr("К переносу можно вернуться в Настройках → Источники.", "You can transfer connections later in Settings → Sources."), c.muted);
             ui.add_space(16.);
             ui.horizontal_wrapped(|ui| {
                 if busy {
                     ui.spinner();
-                    ui.label("Сохраняем подключения…");
+                    ui.label(crate::i18n::tr("Сохраняем подключения…", "Saving connections…"));
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 } else {
-                    submit = button(ui, "Перенести выбранные", true, selected);
-                    close = button(ui, "Позже", false, true);
+                    submit = button(ui, crate::i18n::tr("Перенести выбранные", "Transfer selected"), true, selected);
+                    close = button(ui, crate::i18n::tr("Позже", "Later"), false, true);
                 }
             });
         });

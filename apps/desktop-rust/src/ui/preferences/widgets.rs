@@ -208,7 +208,7 @@ pub(in crate::ui) fn select_at<T: Copy + PartialEq>(
     let text = items
         .iter()
         .find(|(value, _)| *value == selected)
-        .map_or("Свой вариант", |(_, s)| *s);
+        .map_or(crate::i18n::tr("Свой вариант", "Custom"), |(_, s)| *s);
     let button = enabled.then(|| hit(ui, r, ("choice", title), text));
     let hover = button.as_ref().map_or(0., motion::hover);
     let bg = blend(c.control, c.hover, hover);

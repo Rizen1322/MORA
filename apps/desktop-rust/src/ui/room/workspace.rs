@@ -52,7 +52,7 @@ fn chat(ui: &mut Ui, s: &mut Session) {
     bold(
         ui,
         header.left_center(),
-        "Чат комнаты",
+        crate::i18n::tr("Чат комнаты", "Room chat"),
         17.,
         c.primary,
         w - 40.,
@@ -74,7 +74,7 @@ fn chat(ui: &mut Ui, s: &mut Session) {
             if s.view.messages.is_empty() {
                 ui.add_space(84.);
                 ui.label(
-                    RichText::new("Напишите участникам комнаты.")
+                    RichText::new(crate::i18n::tr("Напишите участникам комнаты.", "Send a message to the room."))
                         .size(13.)
                         .color(c.muted),
                 );
@@ -129,10 +129,10 @@ fn chat(ui: &mut Ui, s: &mut Session) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(5.);
         for (ico, text) in [
-            (icon::FIRE, "Огонь"),
-            (icon::HEADPHONES, "На повтор"),
-            (icon::HANDS_CLAPPING, "В очередь"),
-            (icon::LIGHTNING, "Скип"),
+            (icon::FIRE, crate::i18n::tr("Огонь", "Fire")),
+            (icon::HEADPHONES, crate::i18n::tr("На повтор", "Play again")),
+            (icon::HANDS_CLAPPING, crate::i18n::tr("В очередь", "Queue")),
+            (icon::LIGHTNING, crate::i18n::tr("Скип", "Skip")),
         ] {
             if pill(ui, ico, text, false) {
                 s.chat(text)
@@ -145,7 +145,7 @@ fn chat(ui: &mut Ui, s: &mut Session) {
         ui,
         rect(form.min, w - 52., 42.),
         &mut s.draft,
-        "Написать в комнату…",
+        crate::i18n::tr("Написать в комнату…", "Message the room…"),
         240,
         false,
     );
@@ -171,7 +171,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
     bold(
         ui,
         head.left_center(),
-        &format!("Очередь комнаты  ·  {}", s.view.queue.len()),
+        &crate::i18n::format_tr!("Очередь комнаты  ·  {}", "Room queue  ·  {}", s.view.queue.len()),
         17.,
         c.primary,
         w,
@@ -182,11 +182,11 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(7.);
         if let Some(t) = app.player.current()
-            && pill(ui, icon::PLUS, "Текущий трек", false)
+            && pill(ui, icon::PLUS, crate::i18n::tr("Текущий трек", "Current track"), false)
         {
             add = Some(t.clone())
         }
-        if s.shared_wave && pill(ui, icon::SPARKLE, "Из моей волны", s.suggestions.is_some())
+        if s.shared_wave && pill(ui, icon::SPARKLE, crate::i18n::tr("Из моей волны", "From My Wave"), s.suggestions.is_some())
         {
             if s.suggestions.is_some() {
                 s.suggestions = None
@@ -196,13 +196,13 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
             }
         }
         if !s.view.queue.is_empty() && s.can_control() {
-            if pill(ui, icon::PLAY, "Играть очередь", true) {
+            if pill(ui, icon::PLAY, crate::i18n::tr("Играть очередь", "Play queue"), true) {
                 play = Some(0)
             }
-            if tool(ui, icon::SHUFFLE, "Перемешать очередь", false) {
+            if tool(ui, icon::SHUFFLE, crate::i18n::tr("Перемешать очередь", "Shuffle queue"), false) {
                 s.action("queue/shuffle", json!({}))
             }
-            if s.host() && tool(ui, icon::TRASH, "Очистить очередь", false) {
+            if s.host() && tool(ui, icon::TRASH, crate::i18n::tr("Очистить очередь", "Clear queue"), false) {
                 s.action("queue/clear", json!({}))
             }
         }
@@ -213,7 +213,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
         ui,
         search,
         &mut s.search,
-        "Трек или артист из медиатеки",
+        crate::i18n::tr("Трек или артист из медиатеки", "Track or artist in your library"),
         160,
         false,
     )
@@ -247,7 +247,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
                 {
                     found = true;
                     let r = row(ui, ui.available_width(), 50.);
-                    let resp = hit(ui, r, ("room-add", i), "Добавить в очередь");
+                    let resp = hit(ui, r, ("room-add", i), crate::i18n::tr("Добавить в очередь", "Add to queue"));
                     ui.painter().rect_filled(
                         r,
                         10,
@@ -282,7 +282,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
                 }
                 if !found {
                     ui.label(
-                        RichText::new("Треки не найдены. Можно добавить текущий трек плеера.")
+                        RichText::new(crate::i18n::tr("Треки не найдены. Можно добавить текущий трек плеера.", "No tracks found. You can add the track now playing."))
                             .color(c.muted),
                     );
                 }
@@ -297,7 +297,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
                         if icon_button(
                             ui,
                             pos2(x, r.center().y),
-                            "Удалить из очереди",
+                            crate::i18n::tr("Удалить из очереди", "Remove from queue"),
                             icon::X,
                             16.,
                             false,
@@ -313,7 +313,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
                             if icon_button(
                                 ui,
                                 pos2(x, r.center().y),
-                                "Следующим в очереди",
+                                crate::i18n::tr("Следующим в очереди", "Play next"),
                                 icon::ARROW_LINE_UP,
                                 16.,
                                 false,
@@ -324,7 +324,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
                             }
                             x -= 33.;
                         }
-                        if icon_button(ui, pos2(x, r.center().y), "Играть", icon::PLAY, 17., false)
+                        if icon_button(ui, pos2(x, r.center().y), crate::i18n::tr("Играть", "Play"), icon::PLAY, 17., false)
                             .clicked()
                         {
                             play = Some(i)
@@ -358,7 +358,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
                 bold(
                     ui,
                     header.left_center(),
-                    "Далее в эфире (волна хоста)",
+                    crate::i18n::tr("Далее в эфире (волна хоста)", "Up next (host's Wave)"),
                     13.,
                     c.text,
                     header.width(),
@@ -388,7 +388,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
                 ui.painter().text(
                     r.center(),
                     Align2::CENTER_CENTER,
-                    "Очередь пока пуста",
+                    crate::i18n::tr("Очередь пока пуста", "Queue is empty"),
                     FontId::proportional(13.),
                     c.muted,
                 );
@@ -400,7 +400,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
     if let Some(i) = play {
         if s.host() {
             if !s.view.play_queue(i, &mut app.player, &app.tracks) {
-                *notice = "В очереди нет доступных записей.".into()
+                *notice = crate::i18n::tr("В очереди нет доступных записей.", "No tracks available in this queue.").into()
             } else {
                 s.resync()
             }
@@ -414,7 +414,7 @@ fn queue(app: &mut Mora, ui: &mut Ui, s: &mut Session, notice: &mut String) {
             s.suggestions = None;
         } else {
             *notice =
-                "Не удалось добавить трек. Для локального файла нужны музыкальные теги.".into()
+                crate::i18n::tr("Не удалось добавить трек. Для локального файла нужны музыкальные теги.", "Could not add track. Local files need music tags.").into()
         }
     }
 }

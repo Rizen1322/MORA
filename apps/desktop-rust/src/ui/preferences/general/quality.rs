@@ -26,6 +26,8 @@ impl Mora {
         let cols = (((w + 6.) / 164.).floor() as usize).clamp(1, MODES.len());
         let width = (w + 6.) / cols as f32 - 6.;
         let cards = MODES.map(|(mode, title, description)| {
+            let title = crate::i18n::label(title);
+            let description = crate::i18n::label(description);
             let name = wrapped(ui, title, font("medium", 12.), c.primary, width - 41., 16.);
             let desc = wrapped(
                 ui,
@@ -47,14 +49,14 @@ impl Mora {
             .collect();
         let h = heights.iter().map(|h| h + 6.).sum::<f32>() - 6.;
         let status = self.player.sample_rate().map_or_else(
-            || "Частота появится при воспроизведении.".to_string(),
+            || crate::i18n::tr("Частота появится при воспроизведении.", "Sample rate will appear during playback.").to_string(),
             |rate| {
-                let khz = (rate as f64 / 1000.).to_string().replace('.', ",");
+                let khz = (rate as f64 / 1000.).to_string().replace('.', crate::i18n::tr(",", "."));
                 let system = if cfg!(windows) { " Windows" } else { "" };
-                format!("Текущий вывод{system} · {khz} кГц")
+                crate::i18n::format_tr!("Текущий вывод{system} · {khz} кГц", "Current output{system} · {khz} kHz")
             },
         );
-        let r = control_rect(ui, "Качество звука", &status, vec2(w, h + 4.));
+        let r = control_rect(ui, crate::i18n::tr("Качество звука", "Audio quality"), &status, vec2(w, h + 4.));
         let before = self.player.sound.quality;
         let mut start = r.min + vec2(0., 4.);
         for (row, h) in cards.chunks(cols).zip(heights) {
@@ -65,7 +67,7 @@ impl Mora {
                     ui,
                     card,
                     ("audio-quality", label),
-                    "Для Spotify выбор применяется при следующем запуске трека на этом компьютере.",
+                    crate::i18n::tr("Для Spotify выбор применяется при следующем запуске трека на этом компьютере.", "For Spotify, changes take effect the next time a track starts on this computer."),
                 );
                 if response.clicked() {
                     self.player.set_quality(*mode);

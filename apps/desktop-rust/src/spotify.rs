@@ -59,7 +59,7 @@ impl Spotify {
         }
         let (mut tx, rx) = tokio::sync::oneshot::channel();
         self.connecting = Some(rx);
-        self.notice = "Подключение плеера Spotify…".into();
+        self.notice = crate::i18n::tr("Подключение плеера Spotify…", "Connecting to Spotify player…").into();
         let api = self.api.clone();
         let device_id = self.device_id.clone();
         let client_id = self.client_id.clone();
@@ -69,7 +69,7 @@ impl Spotify {
                 Native::new(&token, volume, &device_id, &client_id, quality)
                     .await
                     .map_err(|_| {
-                        "Для звука на этом компьютере проверьте сеть и Premium.".to_string()
+                        crate::i18n::tr("Для звука на этом компьютере проверьте сеть и Premium.", "Check your network and Premium subscription for audio on this computer.").to_string()
                     })
             };
             tokio::select! {
@@ -88,7 +88,7 @@ impl Spotify {
         quality: Quality,
     ) -> Result<()> {
         if playable(&queue[index]).is_none() {
-            bail!("Некорректный трек Spotify");
+            bail!("{}", crate::i18n::tr("Некорректный трек Spotify", "Invalid Spotify track"));
         }
         if let Some(remote) = &self.remote {
             let (start, uris) = context(queue, index);
@@ -333,7 +333,7 @@ impl Native {
         position_ms: u32,
         playing: bool,
     ) -> Result<()> {
-        let sp = self.connect.as_ref().context("Connect недоступен")?;
+        let sp = self.connect.as_ref().context(crate::i18n::tr("Connect недоступен", "Connect unavailable"))?;
         let (start, uris) = context(queue, index);
         let end = start + uris.len();
         let request = LoadRequest::from_tracks(
@@ -374,9 +374,9 @@ impl Native {
         position_ms: u32,
     ) -> Result<()> {
         let Source::Spotify(uri) = &queue[index].source else {
-            bail!("Неверный источник")
+            bail!("{}", crate::i18n::tr("Неверный источник", "Invalid source"))
         };
-        let id = SpotifyUri::from_uri(uri).context("Неверная ссылка Spotify")?;
+        let id = SpotifyUri::from_uri(uri).context(crate::i18n::tr("Неверная ссылка Spotify", "Invalid Spotify link"))?;
         while self.events.try_recv().is_ok() {}
         self.request_id = None;
         self.loading_track = None;
@@ -438,7 +438,7 @@ impl Native {
     pub fn take_over(&self) -> Result<()> {
         self.connect
             .as_ref()
-            .context("Connect недоступен")?
+            .context(crate::i18n::tr("Connect недоступен", "Connect unavailable"))?
             .transfer(None)?;
         Ok(())
     }

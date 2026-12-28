@@ -54,11 +54,11 @@ impl Store {
             let target = binding.as_ref().unwrap_or(selected);
             anyhow::ensure!(
                 t.source.mixable() && target.source.mixable() && target.available,
-                "Запись недоступна для замены"
+                "{}", crate::i18n::tr("Запись недоступна для замены", "Track unavailable for replacement")
             );
             anyhow::ensure!(
                 target.id != t.id && !target.source.same_recording(&t.source),
-                "Это уже исходная запись"
+                "{}", crate::i18n::tr("Это уже исходная запись", "This is already the original track")
             );
             let mut item = target.clone();
             item.cover = None;

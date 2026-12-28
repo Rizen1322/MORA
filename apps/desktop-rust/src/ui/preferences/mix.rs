@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::automix;
 use mora_audio::plan::dj::STYLES;
 
 impl Mora {
@@ -6,56 +7,56 @@ impl Mora {
         let mix = &mut self.player.mix;
         let mut changed = false;
         match section {
-            Section::Transitions => group(ui, "Переходы", |ui| {
+            Section::Transitions => group(ui, crate::i18n::tr("Переходы", "Transitions"), |ui| {
                 changed |= option(
                     ui,
                     &mut mix["enabled"],
                     "AutoMix",
-                    "Плавные музыкальные переходы между треками.",
+                    crate::i18n::tr("Плавные музыкальные переходы между треками.", "Smooth musical transitions between tracks."),
                     true,
                 );
                 let on = mix["enabled"] == true;
                 changed |= option(
                     ui,
                     &mut mix["crossfadeEnabled"],
-                    "Кроссфейд без AutoMix",
-                    "Смешивать конец текущего и начало следующего трека, когда AutoMix выключен.",
+                    crate::i18n::tr("Кроссфейд без AutoMix", "Crossfade without AutoMix"),
+                    crate::i18n::tr("Смешивать конец текущего и начало следующего трека, когда AutoMix выключен.", "Mix the end of the current track with the start of the next when AutoMix is off."),
                     true,
                 );
                 let crossfade = on || mix["crossfadeEnabled"] == true;
                 changed |= range(
                     ui,
                     &mut mix["fallbackSeconds"],
-                    "Длительность кроссфейда",
-                    "Используется для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ.",
+                    crate::i18n::tr("Длительность кроссфейда", "Crossfade duration"),
+                    crate::i18n::tr("Используется для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ.", "Used for regular crossfades and simple transitions while AutoMix waits for analysis."),
                     1. ..=12.,
-                    "с",
+                    crate::i18n::tr("с", "s"),
                     crossfade,
                 );
                 changed |= option(
                     ui,
                     &mut mix["respectAlbums"],
-                    "Альбомы без наложения",
-                    "Соседние треки одного альбома играют подряд, как задумал автор.",
+                    crate::i18n::tr("Альбомы без наложения", "Play albums without overlap"),
+                    crate::i18n::tr("Соседние треки одного альбома играют подряд, как задумал автор.", "Consecutive tracks on the same album play back to back as intended."),
                     true,
                 );
                 changed |= option(
                     ui,
                     &mut mix["mixOnNext"],
-                    "Сводить по кнопке «Следующий»",
-                    "Первое нажатие — короткий переход, второе переключает сразу.",
+                    crate::i18n::tr("Сводить по кнопке «Следующий»", "Mix on Next"),
+                    crate::i18n::tr("Первое нажатие — короткий переход, второе переключает сразу.", "Press once for a short transition, twice to skip immediately."),
                     on,
                 );
                 changed |= profiles(ui, &mut mix["djProfile"], on);
                 if let Some(style) = choice(
                     ui,
-                    "Характер переходов",
-                    "В режиме «Авто» способ и длина зависят от музыки.",
+                    crate::i18n::tr("Характер переходов", "Transition style"),
+                    crate::i18n::tr("В режиме «Авто» способ и длина зависят от музыки.", "In Auto mode, the music determines the method and duration."),
                     mix["style"].as_str().unwrap_or("auto"),
                     &[
-                        ("auto", "Авто · рекомендуется"),
-                        ("smooth", "Длинные и плавные"),
-                        ("tight", "Короткие, по фразе"),
+                        ("auto", crate::i18n::tr("Авто · рекомендуется", "Auto · recommended")),
+                        ("smooth", crate::i18n::tr("Длинные и плавные", "Long and smooth")),
+                        ("tight", crate::i18n::tr("Короткие, по фразе", "Short, phrase-aligned")),
                     ],
                     on,
                 ) {
@@ -64,10 +65,10 @@ impl Mora {
                 }
                 if let Some(entry) = choice(
                     ui,
-                    "Начало следующего трека",
-                    "«Умный вход» может пропустить часть вступления ради лучшего перехода.",
+                    crate::i18n::tr("Начало следующего трека", "Next track start"),
+                    crate::i18n::tr("«Умный вход» может пропустить часть вступления ради лучшего перехода.", "Smart entry may skip part of the intro for a better transition."),
                     mix["entryMode"].as_str().unwrap_or("smart"),
-                    &[("smart", "Умный вход"), ("preserve", "Сохранять начало")],
+                    &[("smart", crate::i18n::tr("Умный вход", "Smart entry")), ("preserve", crate::i18n::tr("Сохранять начало", "Keep intro"))],
                     on,
                 ) {
                     mix["entryMode"] = json!(entry);
@@ -76,17 +77,17 @@ impl Mora {
             }),
             Section::Styles => {
                 let on = mix["enabled"] == true;
-                group(ui, "Разрешённые DJ-стили", |ui| {
+                group(ui, crate::i18n::tr("Разрешённые DJ-стили", "Allowed DJ styles"), |ui| {
                     changed |= styles(ui, mix, on);
                 });
-                group(ui, "Правила по жанрам", |ui| {
+                group(ui, crate::i18n::tr("Правила по жанрам", "Genre rules"), |ui| {
                     let selected = &mut self.shell.prefs.genre_style;
                     let options: Vec<_> =
-                        STYLES.iter().map(|&(id, _, name, _)| (id, name)).collect();
+                        STYLES.iter().map(|&(id, _, name, _)| (id, automix::label(name))).collect();
                     if let Some(id) = choice(
                         ui,
-                        "Эффекты по жанрам",
-                        "Правила действуют при автоматическом подборе переходов.",
+                        crate::i18n::tr("Эффекты по жанрам", "Effects by genre"),
+                        crate::i18n::tr("Правила действуют при автоматическом подборе переходов.", "These rules apply when transitions are selected automatically."),
                         selected.unwrap_or("club-vinyl-brake"),
                         &options,
                         true,
@@ -98,8 +99,8 @@ impl Mora {
                     if !allowed {
                         setting(
                             ui,
-                            "Эффект выключен",
-                            "Включите его в списке разрешённых DJ-стилей.",
+                            crate::i18n::tr("Эффект выключен", "Effect disabled"),
+                            crate::i18n::tr("Включите его в списке разрешённых DJ-стилей.", "Enable it in the list of allowed DJ styles."),
                             0.,
                         );
                     }
@@ -108,56 +109,56 @@ impl Mora {
                     });
                 });
             }
-            Section::Techniques => group(ui, "DJ-приёмы", |ui| {
+            Section::Techniques => group(ui, crate::i18n::tr("DJ-приёмы", "DJ techniques"), |ui| {
                 let on = mix["enabled"] == true;
                 changed |= option(
                     ui,
                     &mut mix["eqHandoff"],
-                    "Обмен басом",
-                    "Передавать бас от одного трека к другому и приглушать средние частоты, если мелодии конфликтуют.",
+                    crate::i18n::tr("Обмен басом", "Bass swap"),
+                    crate::i18n::tr("Передавать бас от одного трека к другому и приглушать средние частоты, если мелодии конфликтуют.", "Shift bass between tracks and reduce midrange frequencies when melodies clash."),
                     on,
                 );
                 let eq = on && mix["eqHandoff"] == true;
                 changed |= option(
                     ui,
                     &mut mix["djPhrasing"],
-                    "DJ-подводки",
-                    "Фильтр, смена баса на сильной доле и короткое эхо в конце фразы.",
+                    crate::i18n::tr("DJ-подводки", "DJ phrasing"),
+                    crate::i18n::tr("Фильтр, смена баса на сильной доле и короткое эхо в конце фразы.", "Use a filter, swap the bass on the downbeat and add a short echo at the end of the phrase."),
                     eq,
                 );
                 changed |= option(
                     ui,
                     &mut mix["masterTempo"],
-                    "Стабильный темп вокала",
-                    "При небольшой разнице темпа подстраивать следующий трек, сохраняя темп текущего.",
+                    crate::i18n::tr("Стабильный темп вокала", "Keep vocals in time"),
+                    crate::i18n::tr("При небольшой разнице темпа подстраивать следующий трек, сохраняя темп текущего.", "For small tempo differences, adjust the next track to match the current tempo."),
                     on,
                 );
                 changed |= option(
                     ui,
                     &mut mix["loopBridges"],
-                    "Инструментальные петли",
-                    "Поддерживать затухающий финал повтором подходящего такта.",
+                    crate::i18n::tr("Инструментальные петли", "Instrumental loops"),
+                    crate::i18n::tr("Поддерживать затухающий финал повтором подходящего такта.", "Repeat a suitable bar to sustain a fading outro."),
                     eq,
                 );
             }),
-            Section::Limits => group(ui, "Пределы переходов", |ui| {
+            Section::Limits => group(ui, crate::i18n::tr("Пределы переходов", "Transition limits"), |ui| {
                 let on = mix["enabled"] == true;
                 if mix["entryMode"] != "preserve" {
                     changed |= range(
                         ui,
                         &mut mix["maxEntrySkipSeconds"],
-                        "Пропуск вступления",
-                        "Насколько глубоко можно войти в следующий трек.",
+                        crate::i18n::tr("Пропуск вступления", "Skip intro"),
+                        crate::i18n::tr("Насколько глубоко можно войти в следующий трек.", "How far into the next track playback can start."),
                         0. ..=75.,
-                        "с",
+                        crate::i18n::tr("с", "s"),
                         on,
                     );
                 }
                 changed |= range(
                     ui,
                     &mut mix["maxStretchPercent"],
-                    "Изменение темпа",
-                    "Предел для каждого трека. Высота тона сохраняется.",
+                    crate::i18n::tr("Изменение темпа", "Tempo change"),
+                    crate::i18n::tr("Предел для каждого трека. Высота тона сохраняется.", "Maximum change per track. Pitch stays the same."),
                     0. ..=16.,
                     "%",
                     on,
@@ -165,10 +166,10 @@ impl Mora {
                 changed |= range(
                     ui,
                     &mut mix["maxBlendSeconds"],
-                    "Длина перехода",
-                    "Сколько максимум звучат два трека вместе.",
+                    crate::i18n::tr("Длина перехода", "Transition length"),
+                    crate::i18n::tr("Сколько максимум звучат два трека вместе.", "How long two tracks can play together."),
                     8. ..=48.,
-                    "с",
+                    crate::i18n::tr("с", "s"),
                     on,
                 );
             }),
@@ -209,8 +210,7 @@ impl Mora {
                     .and_then(audio::Session::next_plan);
                 let (title, details, extra) = if let Some(plan) = plan {
                     let secs = |k: &str| plan[k].as_f64().unwrap_or_default() as f32;
-                    let desc = format!(
-                        "Выход {} · вход {}\nДлина перехода {:.1} с",
+                    let desc = crate::i18n::format_tr!("Выход {} · вход {}\nДлина перехода {:.1} с", "Out {} · In {}\nTransition length {:.1} s",
                         time(secs("aExit")),
                         time(secs("bEntry")),
                         secs("duration")
@@ -218,19 +218,16 @@ impl Mora {
                     (discord::style(plan), desc, "")
                 } else if self.player.streaming() {
                     (
-                        "Воспроизведение Spotify",
-                        "Spotify управляет потоком напрямую.".to_owned(),
-                        "Настройки AutoMix применятся к совместимым трекам в очереди.",
+                        crate::i18n::tr("Воспроизведение Spotify", "Spotify playback"),
+                        crate::i18n::tr("Spotify управляет потоком напрямую.", "Spotify controls the stream directly.").to_owned(),
+                        crate::i18n::tr("Настройки AutoMix применятся к совместимым трекам в очереди.", "AutoMix settings will apply to compatible tracks in the queue."),
                     )
                 } else {
                     (
-                        "Переход начинается с музыки",
-                        concat!(
-                            "AutoMix ищет подходящий участок следующего трека ",
-                            "и может начать с него, пропустив часть вступления."
-                        )
+                        crate::i18n::tr("Переход начинается с музыки", "Transitions start with the music"),
+                        crate::i18n::tr("AutoMix ищет подходящий участок следующего трека и может начать с него, пропустив часть вступления.", "AutoMix finds a good starting point in the next track and may skip part of the intro.")
                         .to_owned(),
-                        "Включите несколько треков — здесь появятся реальные точки входа и выхода.",
+                        crate::i18n::tr("Включите несколько треков — здесь появятся реальные точки входа и выхода.", "Play a few tracks to see the actual in and out points here."),
                     )
                 };
                 for (s, font, fg, line_height, pad) in [
@@ -258,7 +255,7 @@ impl Mora {
                     .hline(p.x..=p.x + w, p.y, Stroke::new(1_f32, c.tint(42)));
                 ui.add_space(15.);
                 let link = row(ui, w, 18.);
-                let resp = hit(ui, link, "open-diagnostics", "Диагностика");
+                let resp = hit(ui, link, "open-diagnostics", crate::i18n::tr("Диагностика", "Diagnostics"));
                 let color = blend(c.text, c.primary, motion::hover(&resp));
                 glyph(
                     ui,
@@ -270,7 +267,7 @@ impl Mora {
                 medium(
                     ui,
                     link.left_center() + vec2(25., 0.),
-                    "Посмотреть, как сводятся треки",
+                    crate::i18n::tr("Посмотреть, как сводятся треки", "See how tracks are mixed"),
                     12.,
                     color,
                     w - 25.,
@@ -345,30 +342,30 @@ fn profiles(ui: &mut Ui, selected: &mut Value, enabled: bool) -> bool {
     let profiles = [
         (
             "chill",
-            "Фон",
-            "Мягкие длинные переходы без резких эффектов.",
+            crate::i18n::tr("Фон", "Background"),
+            crate::i18n::tr("Мягкие длинные переходы без резких эффектов.", "Long, smooth transitions with subtle effects."),
         ),
         (
             "balanced",
-            "Баланс",
-            "Естественный микс под темп и настроение треков.",
+            crate::i18n::tr("Баланс", "Balance"),
+            crate::i18n::tr("Естественный микс под темп и настроение треков.", "A natural mix that fits the tempo and mood of each track."),
         ),
         (
             "club",
-            "Клуб",
-            "Плотный битматч, фильтры, лупы и дроп-переходы.",
+            crate::i18n::tr("Клуб", "Club"),
+            crate::i18n::tr("Плотный битматч, фильтры, лупы и дроп-переходы.", "Tight beatmatching, filters, loops and drop transitions."),
         ),
         (
             "chaos",
-            "Хаос",
-            "Смелые эксперименты, бэкспины и неожиданные приёмы.",
+            crate::i18n::tr("Хаос", "Chaos"),
+            crate::i18n::tr("Смелые эксперименты, бэкспины и неожиданные приёмы.", "Bold experiments, backspins and unexpected techniques."),
         ),
     ];
     let c = palette(ui.ctx());
     setting(
         ui,
-        "Профиль диджея",
-        "Определяет смелость подбора стилей и эффектов в DJ-лаборатории.",
+        crate::i18n::tr("Профиль диджея", "DJ profile"),
+        crate::i18n::tr("Определяет смелость подбора стилей и эффектов в DJ-лаборатории.", "Controls how adventurous DJ Lab gets with styles and effects."),
         0.,
     );
     let w = ui.available_width();
@@ -436,10 +433,10 @@ fn styles(ui: &mut Ui, mix: &mut Value, enabled: bool) -> bool {
         .iter()
         .filter(|(id, _, _, _)| controls::dj_enabled(mix, id))
         .count();
-    let title = format!("Разрешено {count} из {}", STYLES.len());
-    let hint = "Отключите приёмы, которые не хотите слышать в автоматических переходах.";
+    let title = crate::i18n::format_tr!("Разрешено {count} из {}", "{count} of {} enabled", STYLES.len());
+    let hint = crate::i18n::tr("Отключите приёмы, которые не хотите слышать в автоматических переходах.", "Turn off techniques you want to exclude from automatic transitions.");
     if count < STYLES.len() {
-        if action(ui, &title, hint, "Включить все", enabled) {
+        if action(ui, &title, hint, crate::i18n::tr("Включить все", "Enable all"), enabled) {
             mix["disabledDjStyles"] = json!([]);
             changed = true;
         }
@@ -455,8 +452,8 @@ fn styles(ui: &mut Ui, mix: &mut Value, enabled: bool) -> bool {
         let cells: Vec<_> = line
             .iter()
             .map(|&(id, _, name, hint)| {
-                let title = wrapped(ui, name, font("medium", 13.), c.primary, text_w, 17.5);
-                let desc = wrapped(ui, hint, FontId::proportional(12.), c.text, text_w, 16.);
+                let title = wrapped(ui, automix::label(name), font("medium", 13.), c.primary, text_w, 17.5);
+                let desc = wrapped(ui, automix::label(hint), FontId::proportional(12.), c.text, text_w, 16.);
                 h = h.max(22. + title.size().y + desc.size().y);
                 (id, title, desc)
             })

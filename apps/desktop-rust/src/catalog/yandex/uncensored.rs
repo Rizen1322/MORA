@@ -106,21 +106,21 @@ pub fn base_track_id(track_id: &str) -> Option<&str> {
 }
 
 pub fn validate_media_url(value: &str, expected_id: Option<&str>) -> Result<Url> {
-    let url = Url::parse(value).context("Некорректный адрес восстановленного аудио")?;
+    let url = Url::parse(value).context(crate::i18n::tr("Некорректный адрес восстановленного аудио", "Invalid restored audio URL"))?;
     ensure!(
         url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
             && url.port().is_none(),
-        "Некорректный адрес восстановленного аудио"
+        "{}", crate::i18n::tr("Некорректный адрес восстановленного аудио", "Invalid restored audio URL")
     );
     ensure!(
         url.host_str() == Some("raw.githubusercontent.com"),
-        "Неподдерживаемый источник восстановленного аудио"
+        "{}", crate::i18n::tr("Неподдерживаемый источник восстановленного аудио", "Unsupported restored audio source")
     );
     ensure!(
         !url.path().contains("..") && url.query().is_none() && url.fragment().is_none(),
-        "Некорректный адрес восстановленного аудио"
+        "{}", crate::i18n::tr("Некорректный адрес восстановленного аудио", "Invalid restored audio URL")
     );
     let id = if let Some(rest) = url.path().strip_prefix(FCK_PATH) {
         fck_file_re()
@@ -133,9 +133,9 @@ pub fn validate_media_url(value: &str, expected_id: Option<&str>) -> Result<Url>
             .and_then(|c| c.get(1))
             .map(|m| m.as_str())
     }
-    .context("Неподдерживаемый источник восстановленного аудио")?;
+    .context(crate::i18n::tr("Неподдерживаемый источник восстановленного аудио", "Unsupported restored audio source"))?;
     if let Some(expected) = expected_id {
-        ensure!(id == expected, "Адрес аудио не совпадает с треком");
+        ensure!(id == expected, "{}", crate::i18n::tr("Адрес аудио не совпадает с треком", "Audio URL does not match the track"));
     }
     Ok(url)
 }
@@ -192,10 +192,10 @@ fn cache_path(data_dir: &Path) -> PathBuf {
 
 fn parse_catalog(text: &str, origin: Origin) -> Result<HashMap<String, Vec<Candidate>>> {
     let body: Value =
-        serde_json::from_str(text).context("Некорректный каталог восстановленных треков")?;
+        serde_json::from_str(text).context(crate::i18n::tr("Некорректный каталог восстановленных треков", "Invalid restored track catalog"))?;
     let sources = body["sources"]
         .as_array()
-        .context("Некорректный каталог восстановленных треков")?;
+        .context(crate::i18n::tr("Некорректный каталог восстановленных треков", "Invalid restored track catalog"))?;
     let mut entries = HashMap::new();
     for source in sources {
         let Some(storages) = source["tracksStorages"].as_array() else {
@@ -231,14 +231,14 @@ fn parse_catalog(text: &str, origin: Origin) -> Result<HashMap<String, Vec<Candi
             }
         }
     }
-    ensure!(!entries.is_empty(), "Пустой каталог восстановленных треков");
+    ensure!(!entries.is_empty(), "{}", crate::i18n::tr("Пустой каталог восстановленных треков", "Empty restored track catalog"));
     Ok(entries)
 }
 
 async fn read_text(client: &Client, url: &str) -> Result<String> {
     ensure!(
         url.starts_with("https://raw.githubusercontent.com/"),
-        "Некорректный адрес каталога"
+        "{}", crate::i18n::tr("Некорректный адрес каталога", "Invalid catalog URL")
     );
     let mut resp = client
         .get(url)
@@ -246,21 +246,21 @@ async fn read_text(client: &Client, url: &str) -> Result<String> {
         .send()
         .await
         .map_err(|e| e.without_url())
-        .context("Каталог восстановленных треков недоступен")?;
+        .context(crate::i18n::tr("Каталог восстановленных треков недоступен", "Restored track catalog unavailable"))?;
     ensure!(
         resp.status().is_success(),
-        "Каталог восстановленных треков недоступен (HTTP {})",
+        "{}", crate::i18n::format_tr!("Каталог восстановленных треков недоступен (HTTP {})", "Restored track catalog unavailable (HTTP {})",
         resp.status().as_u16()
-    );
+    ));
     let mut bytes = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
         ensure!(
             bytes.len() + chunk.len() <= MAX_CATALOG_BYTES,
-            "Каталог восстановленных треков слишком большой"
+            "{}", crate::i18n::tr("Каталог восстановленных треков слишком большой", "Restored track catalog too large")
         );
         bytes.extend_from_slice(&chunk);
     }
-    String::from_utf8(bytes).context("Некорректная кодировка каталога")
+    String::from_utf8(bytes).context(crate::i18n::tr("Некорректная кодировка каталога", "Invalid catalog encoding"))
 }
 
 fn read_cache(path: &Path) -> Option<Snapshot> {

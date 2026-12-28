@@ -78,7 +78,7 @@ impl Bot {
         }
         let guild = self.guild_input.trim();
         if !guild.is_empty() && guild.parse::<Id>().is_err() {
-            self.notice = "Укажите числовой ID сервера или оставьте поле пустым.";
+            self.notice = crate::i18n::tr("Укажите числовой ID сервера или оставьте поле пустым.", "Enter a numeric server ID or leave blank.");
             return;
         }
         let replacing = !self.input.trim().is_empty();
@@ -94,7 +94,7 @@ impl Bot {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
         {
-            self.notice = "Вставьте Bot Token из Discord Developer Portal.";
+            self.notice = crate::i18n::tr("Вставьте Bot Token из Discord Developer Portal.", "Paste the Bot Token from the Discord Developer Portal.");
             return;
         }
         settings.guild_id = guild.to_string();
@@ -190,7 +190,7 @@ impl Bot {
     pub fn poll(&mut self, settings: &mut VoiceSettings, player: &mut Playback) -> bool {
         if self.login.poll(&mut self.token).is_err() {
             self.remember = false;
-            self.notice = "Проверьте системное хранилище паролей. Токен не записан в настройки.";
+            self.notice = crate::i18n::tr("Проверьте системное хранилище паролей. Токен не записан в настройки.", "Check the system password manager. The token was not saved in settings.");
         }
         if let Some(client) = &mut self.client
             && client.status.has_changed().unwrap_or(true)
@@ -239,7 +239,7 @@ impl Bot {
             } else if self.idle.elapsed() >= Duration::from_secs(300) {
                 self.leave();
                 self.idle = Instant::now();
-                self.notice = "Бот вышел из канала после пяти минут без слушателей или музыки.";
+                self.notice = crate::i18n::tr("Бот вышел из канала после пяти минут без слушателей или музыки.", "Bot left the channel after five minutes without listeners or music.");
             }
         }
         let changed = settings.saved_token != self.login.saved;

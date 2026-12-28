@@ -85,7 +85,7 @@ impl Report {
             .collect();
         Self {
             source,
-            name: format!("Плейлист {source}"),
+            name: crate::i18n::format_tr!("Плейлист {source}", "{source} playlist"),
             rows,
             partial,
             ..Self::default()
@@ -100,7 +100,7 @@ impl Report {
     ) -> Result<String> {
         ensure!(
             !self.partial || self.confirm_partial,
-            "Подтвердите создание из доступной части списка"
+            "{}", crate::i18n::tr("Подтвердите создание из доступной части списка", "Confirm you want to use the available part of the list")
         );
         let tracks: Vec<_> = self
             .rows
@@ -109,12 +109,12 @@ impl Report {
             .filter_map(|r| r.track(library))
             .cloned()
             .collect();
-        ensure!(!tracks.is_empty(), "Выберите треки для плейлиста");
+        ensure!(!tracks.is_empty(), "{}", crate::i18n::tr("Выберите треки для плейлиста", "Choose tracks for the playlist"));
         if let Some(id) = &self.target {
             let list = playlists
                 .iter()
                 .find(|p| p.native && &p.id == id)
-                .context("Плейлист недоступен")?;
+                .context(crate::i18n::tr("Плейлист недоступен", "Playlist unavailable"))?;
             // This helper skips IDs already present and keeps source repeats.
             db.import_spotify(Some(list), &list.name, tracks)
         } else {
@@ -154,7 +154,7 @@ impl PlaylistImport {
         let Some(rx) = &mut self.pending else { return };
         match rx.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return,
-            Err(_) => self.error = "Чтение прервано".into(),
+            Err(_) => self.error = crate::i18n::tr("Чтение прервано", "Loading interrupted").into(),
             Ok(Ok(Some(report))) => self.report = Some(report),
             Ok(Ok(None)) => {}
             Ok(Err(e)) => self.error = e.to_string(),
@@ -175,8 +175,8 @@ impl PlaylistImport {
         let library: Vec<_> = tracks(app).map(matching::snapshot).collect();
         self.start(ctx, async move {
             let file = rfd::AsyncFileDialog::new()
-                .set_title("Импорт плейлиста")
-                .add_filter("Плейлисты", &["csv", "json", "m3u", "m3u8", "txt"])
+                .set_title(crate::i18n::tr("Импорт плейлиста", "Import playlist"))
+                .add_filter(crate::i18n::tr("Плейлисты", "Playlists"), &["csv", "json", "m3u", "m3u8", "txt"])
                 .pick_file()
                 .await;
             let Some(file) = file else { return Ok(None) };
@@ -184,7 +184,7 @@ impl PlaylistImport {
                 let (name, items) = file::read(file.path())?;
                 Ok(Some(Report {
                     name,
-                    source: "Файл",
+                    source: crate::i18n::tr("Файл", "File"),
                     partial: items.len() > LIMIT,
                     rows: matching::resolve(items, &library),
                     ..Report::default()
@@ -203,15 +203,17 @@ impl PlaylistImport {
         display(
             ui,
             title.left_center(),
-            "Импорт плейлиста",
+            crate::i18n::tr("Импорт плейлиста", "Import playlist"),
             size * 0.985,
             c.primary,
             w,
         );
         ui.add_space(16.);
-        let intro = "Вставьте ссылку на плейлист Яндекс Музыки, Spotify, YouTube или SoundCloud. \
+        let intro = crate::i18n::tr("Вставьте ссылку на плейлист Яндекс Музыки, Spotify, YouTube или SoundCloud. \
             С подключённым Spotify или Яндексом треки переносятся напрямую. \
-            Можно также загрузить CSV, JSON или M3U.";
+            Можно также загрузить CSV, JSON или M3U.", "Paste a Yandex Music, Spotify, YouTube or SoundCloud playlist link. \
+            If Spotify or Yandex is connected, tracks transfer directly. \
+            You can also upload a CSV, JSON or M3U file.");
         ui.allocate_ui_with_layout(vec2(w.min(580.), 0.), Layout::top_down(Align::Min), |ui| {
             ui.label(
                 RichText::new(intro)
@@ -234,7 +236,7 @@ impl PlaylistImport {
         let response = ui.put(
             input,
             TextEdit::singleline(&mut self.url)
-                .hint_text("Ссылка на плейлист")
+                .hint_text(crate::i18n::tr("Ссылка на плейлист", "Playlist link"))
                 .char_limit(4096)
                 .desired_width(input.width())
                 .interactive(!busy),
@@ -252,9 +254,9 @@ impl PlaylistImport {
             "read-link",
             "",
             if busy {
-                "Читаем…"
+                crate::i18n::tr("Читаем…", "Reading…")
             } else {
-                "Прочитать"
+                crate::i18n::tr("Прочитать", "Read")
             },
             true,
             true,
@@ -269,7 +271,7 @@ impl PlaylistImport {
             file,
             "open-import",
             icon::FILE_ARROW_UP,
-            "Выбрать файл",
+            crate::i18n::tr("Выбрать файл", "Choose file"),
             false,
             !busy,
         ) {
@@ -278,8 +280,8 @@ impl PlaylistImport {
         if self.pending.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.weak("Читаем список…");
-                if ui.button("Отмена").clicked() {
+                ui.weak(crate::i18n::tr("Читаем список…", "Reading list…"));
+                if ui.button(crate::i18n::tr("Отмена", "Cancel")).clicked() {
                     self.pending = None;
                 }
             });
@@ -322,7 +324,7 @@ impl PlaylistImport {
             for id in recent {
                 if let Some(list) = app.shell.playlists.iter().find(|p| p.id == *id) {
                     if first {
-                        heading(ui, "Недавние импорты");
+                        heading(ui, crate::i18n::tr("Недавние импорты", "Recent imports"));
                         first = false;
                     }
                     if ui
@@ -338,20 +340,20 @@ impl PlaylistImport {
         // Keep local audio ingestion independent of playlist metadata.
         ui.add_space(16.);
         ui.collapsing(
-            "Добавить музыку с компьютера",
+            crate::i18n::tr("Добавить музыку с компьютера", "Add music from your computer"),
             |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Выбрать файлы").clicked() {
+                    if ui.button(crate::i18n::tr("Выбрать файлы", "Choose files")).clicked() {
                         app.choose_music(ui.ctx(), false);
                     }
-                    if ui.button("Добавить папку").clicked() {
+                    if ui.button(crate::i18n::tr("Добавить папку", "Add folder")).clicked() {
                         app.choose_music(ui.ctx(), true);
                     }
                 });
-                ui.weak("Можно перетащить файлы и папки прямо в окно MORA.");
+                ui.weak(crate::i18n::tr("Можно перетащить файлы и папки прямо в окно MORA.", "You can drag files and folders directly into MORA."));
             },
         );
-        ui.collapsing("Музыкальные сервисы", |ui| {
+        ui.collapsing(crate::i18n::tr("Музыкальные сервисы", "Music services"), |ui| {
             app.source_links(ui)
         });
     }

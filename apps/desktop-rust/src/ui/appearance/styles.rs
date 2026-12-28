@@ -6,10 +6,10 @@ use fields::*;
 pub(super) fn style(ui: &mut Ui, cfg: &mut Config) {
     let c = palette(ui.ctx());
     let w = ui.available_width();
-    heading(ui, "АКЦЕНТНЫЙ ЦВЕТ");
+    heading(ui, crate::i18n::tr("АКЦЕНТНЫЙ ЦВЕТ", "ACCENT COLOR"));
     ui.add_space(4.);
     let mut color = cfg.custom_vars.get("--accent").cloned();
-    accents(ui, "По теме", &mut color);
+    accents(ui, crate::i18n::tr("По теме", "Match theme"), &mut color);
     if let Some(col) = color {
         cfg.custom_vars.insert("--accent".into(), col);
     } else {
@@ -17,47 +17,48 @@ pub(super) fn style(ui: &mut Ui, cfg: &mut Config) {
     }
     font_select(
         ui,
-        "Шрифт приложения",
+        crate::i18n::tr("Шрифт приложения", "App font"),
         &mut cfg.app.font_family,
-        "Стандартный MORA",
+        crate::i18n::tr("Стандартный MORA", "MORA default"),
     );
     range(
         ui,
-        "Скругление карточек и панелей",
-        "Влияет на карточки, панели и док",
+        crate::i18n::tr("Скругление карточек и панелей", "Card and panel corners"),
+        crate::i18n::tr("Влияет на карточки, панели и док", "Applies to cards, panels and dock"),
         &mut cfg.app.radius,
         14,
         36,
     );
     range(
         ui,
-        "Глубина стекла (Blur)",
-        "Размытие док-панели, чата и всплывающих окон",
+        crate::i18n::tr("Глубина стекла (Blur)", "Glass blur"),
+        crate::i18n::tr("Размытие док-панели, чата и всплывающих окон", "Blur for the dock, chat and pop-ups"),
         &mut cfg.app.glass_blur,
         18,
         32,
     );
     range(
         ui,
-        "Интенсивность подсветки обложки",
-        "Насыщенность фонового свечения от обложки трека",
+        crate::i18n::tr("Интенсивность подсветки обложки", "Cover glow intensity"),
+        crate::i18n::tr("Насыщенность фонового свечения от обложки трека", "Strength of the background glow from the cover"),
         &mut cfg.app.ambient_intensity,
         100,
         100,
     );
     ui.add_space(4.);
-    heading(ui, "ПРЕСЕТЫ ПЛЕЕРА");
+    heading(ui, crate::i18n::tr("ПРЕСЕТЫ ПЛЕЕРА", "PLAYER PRESETS"));
     let desc = [
-        "Полоса, винил и живой фон",
-        "Простой прогресс-бар без визуального шума",
-        "Крупный винил, крупная обложка и волна",
-        "Максимум воздуха, тонкая линия и тишина",
-        "Волна по центру, живой градиент и геометрический гротеск",
-        "Классический винил, антиква и тёплая витрина",
+        crate::i18n::tr("Полоса, винил и живой фон", "Progress bar, vinyl and live background"),
+        crate::i18n::tr("Простой прогресс-бар без визуального шума", "Simple progress bar without distractions"),
+        crate::i18n::tr("Крупный винил, крупная обложка и волна", "Large vinyl, large cover and waveform"),
+        crate::i18n::tr("Максимум воздуха, тонкая линия и тишина", "Open space and a fine line"),
+        crate::i18n::tr("Волна по центру, живой градиент и геометрический гротеск", "Centered waveform, live gradient and geometric sans"),
+        crate::i18n::tr("Классический винил, антиква и тёплая витрина", "Classic vinyl, serif type and warm colors"),
     ];
     let area = row(ui, w, 282.);
     let step = (w + 10.) / 2.;
     for (i, (id, name)) in PRESETS.into_iter().enumerate() {
+        let name = crate::i18n::label(name);
         let p = area.min + vec2(step * (i % 2) as f32, 95. * (i / 2) as f32);
         let r = rect(p, step - 10., 85.);
         let resp = hit(ui, r, id, "");
@@ -83,7 +84,7 @@ pub(super) fn style(ui: &mut Ui, cfg: &mut Config) {
             cfg.use_preset(id);
         }
     }
-    heading(ui, "ПОЛОСА ТРЕКА");
+    heading(ui, crate::i18n::tr("ПОЛОСА ТРЕКА", "TRACK PROGRESS"));
     let r = row(ui, w, 40.);
     segments(
         ui,
@@ -91,16 +92,16 @@ pub(super) fn style(ui: &mut Ui, cfg: &mut Config) {
         "progress",
         &mut cfg.scrubber_style,
         &[
-            (Scrubber::Bar, "Обычная полоса"),
-            (Scrubber::Waveform, "Волна (Waveform)"),
-            (Scrubber::Minimal, "Тонкая линия"),
+            (Scrubber::Bar, crate::i18n::tr("Обычная полоса", "Standard bar")),
+            (Scrubber::Waveform, crate::i18n::tr("Волна (Waveform)", "Waveform")),
+            (Scrubber::Minimal, crate::i18n::tr("Тонкая линия", "Thin line")),
         ],
     );
     let mut radius = Some(cfg.layout.cover_radius);
     range(
         ui,
-        "Скругление обложки",
-        "Обложка в полном плеере",
+        crate::i18n::tr("Скругление обложки", "Cover corners"),
+        crate::i18n::tr("Обложка в полном плеере", "Cover in full player"),
         &mut radius,
         20,
         36,
@@ -114,6 +115,7 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
     let step = (w + 8.) / 4.;
     let bounds = row(ui, w, 88.);
     for (i, (a, name)) in Area::ALL.into_iter().enumerate() {
+        let name = crate::i18n::label(name);
         let r = rect(
             bounds.min + vec2(step * (i % 4) as f32, 48. * (i / 4) as f32),
             step - 8.,
@@ -141,17 +143,16 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
         "start-layout",
         icon::CROSSHAIR,
         if edit {
-            "Редактировать прямо в приложении"
+            crate::i18n::tr("Редактировать прямо в приложении", "Edit in the app")
         } else {
-            "Выберите трек, чтобы увидеть плеер"
+            crate::i18n::tr("Выберите трек, чтобы увидеть плеер", "Choose a track to see the player")
         },
         false,
         edit,
     );
     let r = row(ui, w, 43.);
     let (order, hidden) = cfg.parts(*area);
-    let name = format!(
-        "Видно {} из {}. Скрытое можно вернуть.",
+    let name = crate::i18n::format_tr!("Видно {} из {}. Скрытое можно вернуть.", "Showing {} of {}. Hidden blocks can be restored.",
         order.len() - hidden.len(),
         order.len()
     );
@@ -169,7 +170,7 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
     medium(
         ui,
         reset.left_center() + vec2(34., 0.),
-        "Сбросить порядок и видимость",
+        crate::i18n::tr("Сбросить порядок и видимость", "Reset order and visibility"),
         12.,
         c.primary,
         200.,
@@ -181,12 +182,12 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
     }
     match area {
         Area::Player => {
-            heading(ui, "АКЦЕНТ ПОЛНОГО ПЛЕЕРА");
+            heading(ui, crate::i18n::tr("АКЦЕНТ ПОЛНОГО ПЛЕЕРА", "FULL PLAYER ACCENT"));
             let p = &mut cfg.layout;
-            accents(ui, "Как в приложении", &mut p.accent);
-            font_select(ui, "Шрифт плеера", &mut p.font_family, "Как в приложении");
-            CollapsingHeader::new("Обложка и дополнительные элементы плеера").show(ui, |ui| {
-                heading(ui, "РАСПОЛОЖЕНИЕ ОБЛОЖКИ");
+            accents(ui, crate::i18n::tr("Как в приложении", "Match app"), &mut p.accent);
+            font_select(ui, crate::i18n::tr("Шрифт плеера", "Player font"), &mut p.font_family, crate::i18n::tr("Как в приложении", "Match app"));
+            CollapsingHeader::new(crate::i18n::tr("Обложка и дополнительные элементы плеера", "Cover and extra player elements")).show(ui, |ui| {
+                heading(ui, crate::i18n::tr("РАСПОЛОЖЕНИЕ ОБЛОЖКИ", "COVER POSITION"));
                 let r = row(ui, ui.available_width(), 40.);
                 segments(
                     ui,
@@ -194,45 +195,45 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
                     "cover-position",
                     &mut p.cover_position,
                     &[
-                        (Cover::Left, "Слева"),
-                        (Cover::Right, "Справа"),
-                        (Cover::Center, "По центру"),
-                        (Cover::Ambient, "Фон + компактно"),
+                        (Cover::Left, crate::i18n::tr("Слева", "Left")),
+                        (Cover::Right, crate::i18n::tr("Справа", "Right")),
+                        (Cover::Center, crate::i18n::tr("По центру", "Center")),
+                        (Cover::Ambient, crate::i18n::tr("Фон + компактно", "Compact overlay")),
                     ],
                 );
-                heading(ui, "ЭЛЕМЕНТЫ ИНТЕРФЕЙСА");
-                toggle(ui, "Виниловая пластинка за обложкой", &mut p.show_vinyl);
-                toggle(ui, "Обложка", &mut p.show_cover);
-                toggle(ui, "Статус-пилюля AutoMix", &mut p.show_automix_pill);
-                toggle(ui, "Строка текста в плеере (Whisper Bar)", &mut p.show_whisper_bar);
-                toggle(ui, "Подсветка зоны перехода на полосе", &mut p.show_transition_tail);
+                heading(ui, crate::i18n::tr("ЭЛЕМЕНТЫ ИНТЕРФЕЙСА", "INTERFACE ELEMENTS"));
+                toggle(ui, crate::i18n::tr("Виниловая пластинка за обложкой", "Vinyl behind cover"), &mut p.show_vinyl);
+                toggle(ui, crate::i18n::tr("Обложка", "Cover"), &mut p.show_cover);
+                toggle(ui, crate::i18n::tr("Статус-пилюля AutoMix", "AutoMix status badge"), &mut p.show_automix_pill);
+                toggle(ui, crate::i18n::tr("Строка текста в плеере (Whisper Bar)", "Lyrics line (Whisper Bar)"), &mut p.show_whisper_bar);
+                toggle(ui, crate::i18n::tr("Подсветка зоны перехода на полосе", "Highlight transition on progress bar"), &mut p.show_transition_tail);
                 toggle(
                     ui,
-                    "Регулятор громкости в полноэкранном плеере",
+                    crate::i18n::tr("Регулятор громкости в полноэкранном плеере", "Volume slider in full player"),
                     &mut p.show_volume,
                 );
                 toggle(
                     ui,
-                    "Панель за кнопками управления",
+                    crate::i18n::tr("Панель за кнопками управления", "Panel behind controls"),
                     &mut p.show_control_panel,
                 );
             });
         }
         Area::Home => {
-            heading(ui, "АКЦЕНТ ГЛАВНОЙ");
-            accents(ui, "Как в приложении", &mut cfg.home.accent);
+            heading(ui, crate::i18n::tr("АКЦЕНТ ГЛАВНОЙ", "HOME ACCENT"));
+            accents(ui, crate::i18n::tr("Как в приложении", "Match app"), &mut cfg.home.accent);
             font_select(
                 ui,
-                "Шрифт главной",
+                crate::i18n::tr("Шрифт главной", "Home font"),
                 cfg.home.font_family.get_or_insert_default(),
-                "Как в приложении",
+                crate::i18n::tr("Как в приложении", "Match app"),
             );
         }
         Area::Sidebar => {
             for (id, name) in [
-                ("wave", "Моя волна"),
-                ("liked", "Любимое"),
-                ("stats", "Статистика"),
+                ("wave", crate::i18n::tr("Моя волна", "My Wave")),
+                ("liked", crate::i18n::tr("Любимое", "Favorites")),
+                ("stats", crate::i18n::tr("Статистика", "Statistics")),
             ] {
                 let mut visible = cfg.sidebar.visible(id);
                 toggle(ui, name, &mut visible);
@@ -241,9 +242,9 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
         }
         Area::Dock => {
             for (name, value, default) in [
-                ("Действия AutoMix", &mut cfg.dock.show_mix_controls, true),
-                ("«Дальше»", &mut cfg.dock.show_next_preview, false),
-                ("Громкость", &mut cfg.dock.show_volume, true),
+                (crate::i18n::tr("Действия AutoMix", "AutoMix actions"), &mut cfg.dock.show_mix_controls, true),
+                (crate::i18n::tr("«Дальше»", "Up next"), &mut cfg.dock.show_next_preview, false),
+                (crate::i18n::tr("Громкость", "Volume"), &mut cfg.dock.show_volume, true),
             ] {
                 let mut v = value.unwrap_or(default);
                 toggle(ui, name, &mut v);
@@ -255,7 +256,7 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
         _ => {}
     }
     ui.add_space(10.);
-    heading(ui, "БЛОКИ И ПОРЯДОК");
+    heading(ui, crate::i18n::tr("БЛОКИ И ПОРЯДОК", "BLOCKS AND ORDER"));
     let titles: Vec<_> = cfg
         .blocks
         .iter()
@@ -270,7 +271,7 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
             .blocks()
             .iter()
             .find(|(key, _)| *key == id)
-            .map(|(_, label)| *label)
+            .map(|(_, label)| crate::i18n::label(label))
             .or_else(|| {
                 titles
                     .iter()
@@ -305,7 +306,7 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
                     ui,
                     Rect::from_center_size(p, Vec2::splat(30.)),
                     ("order", i, delta),
-                    "Изменить порядок",
+                    crate::i18n::tr("Изменить порядок", "Reorder"),
                 );
                 glyph(
                     ui,
@@ -339,12 +340,14 @@ fn visibility(hidden: &mut Vec<String>, id: &str, visible: bool) {
 pub(super) fn backdrops(ui: &mut Ui, cfg: &mut Config) {
     let c = palette(ui.ctx());
     let l = &mut cfg.layout;
-    toggle(ui, "Показывать фон полного плеера", &mut l.show_backdrop);
+    toggle(ui, crate::i18n::tr("Показывать фон полного плеера", "Show full player background"), &mut l.show_backdrop);
     ui.add_space(7.);
     let w = ui.available_width();
     let side = (w - 10.) * 0.5;
     let area = row(ui, w, 5. * 167.);
     for (i, (bg, title, subtitle)) in Background::ALL.into_iter().enumerate() {
+        let title = crate::i18n::label(title);
+        let subtitle = crate::i18n::label(subtitle);
         let p = area.min + vec2(i as f32 % 2. * (side + 10.), (i / 2) as f32 * 167.);
         let r = rect(p, side, 157.);
         if !ui.is_rect_visible(r) {
@@ -372,8 +375,8 @@ pub(super) fn backdrops(ui: &mut Ui, cfg: &mut Config) {
     let mut v = Some(l.backdrop_reaction);
     range(
         ui,
-        "Реакция на музыку",
-        "Интенсивность движения при воспроизведении",
+        crate::i18n::tr("Реакция на музыку", "React to music"),
+        crate::i18n::tr("Интенсивность движения при воспроизведении", "Motion intensity during playback"),
         &mut v,
         65,
         100,

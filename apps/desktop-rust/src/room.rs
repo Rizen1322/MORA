@@ -318,7 +318,7 @@ impl Room {
         if self.confirm_stop && self.hosting_in_background() {
             self.lan = None;
             self.confirm_stop = false;
-            self.notice = "Локальный сервер выключен.".into();
+            self.notice = crate::i18n::tr("Локальный сервер выключен.", "Local server is off.").into();
         }
     }
     pub fn address(&self) -> Option<&str> {
@@ -345,7 +345,7 @@ impl Room {
         }
         self.code = self.code.trim().to_ascii_uppercase();
         if !create && !valid_code(&self.code) {
-            self.notice = "Введите код комнаты.".into();
+            self.notice = crate::i18n::tr("Введите код комнаты.", "Enter a room code.").into();
             return;
         }
         let url = if self.local {
@@ -363,7 +363,7 @@ impl Room {
         self.confirm_stop = false;
         if create && self.uses_local_server() {
             if self.lan.as_ref().is_some_and(lan::Server::running) {
-                self.notice = "Сервер уже обслуживает локальную комнату.".into();
+                self.notice = crate::i18n::tr("Сервер уже обслуживает локальную комнату.", "Server already hosts a local room.").into();
                 return;
             }
             match lan::Server::start() {
@@ -379,7 +379,7 @@ impl Room {
             (
                 "create",
                 "create".to_owned(),
-                json!({"hostName":if name.is_empty(){"Хост"}else{name}}),
+                json!({"hostName":if name.is_empty(){crate::i18n::tr("Хост", "Host")}else{name}}),
             )
         } else {
             ("join", format!("{}/join", self.code), json!({"name":name}))
@@ -419,7 +419,7 @@ impl Room {
             if self.uses_local_server() && self.session.is_some() {
                 self.session = None;
                 self.pending = None;
-                self.notice = "Комната закрыта.".into();
+                self.notice = crate::i18n::tr("Комната закрыта.", "Room closed.").into();
             }
         }
         if let Some(pending) = self.pending.take() {
@@ -588,7 +588,7 @@ impl Room {
                 // Promotion by another listener must not start sharing our playback.
                 s.sync = false;
                 s.expanded = true;
-                self.notice = "Вы стали хостом. Включите синхронизацию, чтобы начать эфир.".into();
+                self.notice = crate::i18n::tr("Вы стали хостом. Включите синхронизацию, чтобы начать эфир.", "You are now the host. Enable sync to go live.").into();
             }
         } else {
             s.token = None

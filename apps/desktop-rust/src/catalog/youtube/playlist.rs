@@ -44,7 +44,7 @@ fn shelf(v: &Value) -> Option<(&[Value], Option<&str>)> {
 }
 
 fn append(v: &Value, kind: Catalog, tracks: &mut Vec<Track>) -> Result<Option<String>> {
-    let (items, mut continuation) = shelf(v).context("Плейлист YouTube недоступен")?;
+    let (items, mut continuation) = shelf(v).context(crate::i18n::tr("Плейлист YouTube недоступен", "YouTube playlist unavailable"))?;
     for entry in items {
         if let Some(item) = entry
             .get("musicResponsiveListItemRenderer")
@@ -60,7 +60,7 @@ fn append(v: &Value, kind: Catalog, tracks: &mut Vec<Track>) -> Result<Option<St
             continuation = Some(token);
         }
     }
-    ensure!(tracks.len() <= 5000, "В плейлисте больше 5000 треков");
+    ensure!(tracks.len() <= 5000, "{}", crate::i18n::tr("В плейлисте больше 5000 треков", "Playlist exceeds 5,000 tracks"));
     Ok(continuation.filter(|s| !s.is_empty()).map(String::from))
 }
 
@@ -75,7 +75,7 @@ pub(super) async fn open(c: &Client, kind: Catalog, id: &str) -> Result<Vec<Trac
         };
         ensure!(
             token.len() <= 16384 && seen.len() < 100 && seen.insert(token.clone()),
-            "Не удалось получить плейлист YouTube целиком"
+            "{}", crate::i18n::tr("Не удалось получить плейлист YouTube целиком", "Could not get the entire YouTube playlist")
         );
         body = json!({"continuation":token});
     }

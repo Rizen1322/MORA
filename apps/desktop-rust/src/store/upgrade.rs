@@ -19,7 +19,7 @@ pub(super) fn before_schema(db: &Connection, dir: Option<&Path>) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     anyhow::ensure!(
         version <= VERSION,
-        "Профиль создан более новой версией MORA"
+        "{}", crate::i18n::tr("Профиль создан более новой версией MORA", "Profile created by a newer version of MORA")
     );
     let Some(dir) = dir else { return Ok(()) };
     if version == VERSION || !has_table(db, "kv")? {

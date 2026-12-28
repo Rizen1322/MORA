@@ -139,7 +139,7 @@ impl Editor {
                     let name = names
                         .iter()
                         .find(|(k, _)| k == key)
-                        .map_or(key.as_str(), |(_, n)| *n);
+                        .map_or(key.as_str(), |(_, n)| crate::i18n::label(n));
                     let w = ui
                         .painter()
                         .layout_no_wrap(name.into(), font("bold", 12.), c.text)
@@ -281,12 +281,12 @@ impl Editor {
                     .show(ui, |ui| {
                         ui.spacing_mut().interact_size.y = 34.;
                         ui.horizontal(|ui| {
-                            ui.strong("Макет");
+                            ui.strong(crate::i18n::tr("Макет", "Layout"));
                             let current = self.selected.as_deref().unwrap_or("");
                             let label = names
                                 .iter()
                                 .find(|(key, _)| *key == current)
-                                .map_or("Блок", |(_, n)| *n);
+                                .map_or(crate::i18n::tr("Блок", "Block"), |(_, n)| crate::i18n::label(n));
                             ComboBox::from_id_salt("layout-block")
                                 .width(173.)
                                 .selected_text(label)
@@ -295,7 +295,7 @@ impl Editor {
                                         ui.selectable_value(
                                             &mut self.selected,
                                             Some((*key).into()),
-                                            *name,
+                                            crate::i18n::label(name),
                                         );
                                     }
                                 });
@@ -306,9 +306,9 @@ impl Editor {
                                     .add_enabled(
                                         !hide || hidden.len() + 1 < order.len(),
                                         Button::new(if hide {
-                                            "Скрыть"
+                                            crate::i18n::tr("Скрыть", "Hide")
                                         } else {
-                                            "Показать"
+                                            crate::i18n::tr("Показать", "Show")
                                         }),
                                     )
                                     .clicked()
@@ -326,7 +326,7 @@ impl Editor {
                                     ] {
                                         if ui
                                             .add_enabled(enabled, Button::new(icon))
-                                            .on_hover_text("Изменить порядок")
+                                            .on_hover_text(crate::i18n::tr("Изменить порядок", "Reorder"))
                                             .clicked()
                                         {
                                             order.swap(i, i.saturating_add_signed(step));
@@ -340,8 +340,8 @@ impl Editor {
                                     let mut span = frame.width(area, key);
                                     let range = if area == Area::Dock { 6..=18 } else { 2..=12 };
                                     if ui
-                                        .add(DragValue::new(&mut span).range(range).prefix("Шир. "))
-                                        .on_hover_text("Ширина блока в колонках")
+                                        .add(DragValue::new(&mut span).range(range).prefix(crate::i18n::tr("Шир. ", "W. ")))
+                                        .on_hover_text(crate::i18n::tr("Ширина блока в колонках", "Block width in columns"))
                                         .changed()
                                     {
                                         frame.span = Some(span);
@@ -360,7 +360,7 @@ impl Editor {
                                                 .range(30..=1200)
                                                 .suffix(" px"),
                                         )
-                                        .on_hover_text("Высота блока")
+                                        .on_hover_text(crate::i18n::tr("Высота блока", "Block height"))
                                         .changed()
                                     {
                                         frame.height = Some(height);
@@ -369,7 +369,7 @@ impl Editor {
                                 }
                                 if ui
                                     .button(icon::ARROW_COUNTER_CLOCKWISE)
-                                    .on_hover_text("Вернуть размер")
+                                    .on_hover_text(crate::i18n::tr("Вернуть размер", "Reset size"))
                                     .clicked()
                                 {
                                     frame = BlockFrame::default();
@@ -378,7 +378,7 @@ impl Editor {
                                     cfg.set_frame(area, key, frame);
                                 }
                             }
-                            if ui.button("Готово").clicked() {
+                            if ui.button(crate::i18n::tr("Готово", "Done")).clicked() {
                                 self.live = false;
                             }
                         });

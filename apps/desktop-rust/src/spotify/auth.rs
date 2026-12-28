@@ -47,7 +47,7 @@ pub(super) fn client_id(input: &str) -> Result<String> {
         return Ok(SessionConfig::default().client_id);
     }
     if !valid_id(id) {
-        bail!("Нужен Client ID из 32 шестнадцатеричных символов");
+        bail!("{}", crate::i18n::tr("Нужен Client ID из 32 шестнадцатеричных символов", "Client ID must be 32 hexadecimal characters"));
     }
     Ok(id.into())
 }
@@ -78,7 +78,7 @@ fn callback(line: &str, state: &str) -> Option<Result<AuthorizationCode>> {
         param("code")
             .filter(|s| !s.is_empty())
             .map(AuthorizationCode::new)
-            .context("Вход в Spotify отменён"),
+            .context(crate::i18n::tr("Вход в Spotify отменён", "Spotify sign-in canceled")),
     )
 }
 
@@ -107,10 +107,10 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<Authorizati
         let reply = match &code {
             None => "404 Not Found\r\nConnection: close\r\n\r\n",
             Some(Ok(_)) => {
-                "200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nМожно вернуться в MORA."
+                crate::i18n::tr("200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nМожно вернуться в MORA.", "200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nYou can return to MORA.")
             }
             Some(Err(_)) => {
-                "200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nВход отменён. Вернитесь в MORA."
+                crate::i18n::tr("200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nВход отменён. Вернитесь в MORA.", "200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nSign-in canceled. Return to MORA.")
             }
         };
         let _ = socket
@@ -146,14 +146,14 @@ async fn interactive(
         wait_for_code(listener, state.secret()),
     )
     .await
-    .context("Истекло время входа в Spotify")??;
+    .context(crate::i18n::tr("Истекло время входа в Spotify", "Spotify sign-in timed out"))??;
     link.send_replace(None);
     client
         .exchange_code(code)
         .set_pkce_verifier(verifier)
         .request_async(http)
         .await
-        .map_err(|_| anyhow::anyhow!("Spotify не подтвердил вход. Проверьте доступ приложения."))
+        .map_err(|_| anyhow::anyhow!("{}", crate::i18n::tr("Spotify не подтвердил вход. Проверьте доступ приложения.", "Spotify did not confirm sign-in. Check app access.")))
 }
 
 pub struct Token {
@@ -181,24 +181,23 @@ fn granted_scopes(response: &BasicTokenResponse) -> Option<Vec<&'static str>> {
 impl Token {
     pub(super) fn profile_summary(&self) -> String {
         let Some(granted) = &self.granted else {
-            return "Профиль доступен. Spotify не вернул список разрешений.".into();
+            return crate::i18n::tr("Профиль доступен. Spotify не вернул список разрешений.", "Profile accessible. Spotify returned no permission list.").into();
         };
         let missing: Vec<_> = [
-            ("user-read-recently-played", "история"),
-            ("user-library-read", "библиотека"),
-            ("user-top-read", "топ"),
-            ("playlist-read-private", "личные плейлисты"),
-            ("user-read-playback-state", "устройства"),
-            ("user-modify-playback-state", "управление плеером"),
+            ("user-read-recently-played", crate::i18n::tr("история", "history")),
+            ("user-library-read", crate::i18n::tr("библиотека", "library")),
+            ("user-top-read", crate::i18n::tr("топ", "top items")),
+            ("playlist-read-private", crate::i18n::tr("личные плейлисты", "private playlists")),
+            ("user-read-playback-state", crate::i18n::tr("устройства", "devices")),
+            ("user-modify-playback-state", crate::i18n::tr("управление плеером", "playback control")),
         ]
         .into_iter()
         .filter_map(|(scope, label)| (!granted.contains(&scope)).then_some(label))
         .collect();
         if missing.is_empty() {
-            "Профиль доступен. Разрешения на чтение медиатеки и управление плеером выданы.".into()
+            crate::i18n::tr("Профиль доступен. Разрешения на чтение медиатеки и управление плеером выданы.", "Profile accessible. Library read and playback control permissions granted.").into()
         } else {
-            format!(
-                "Профиль доступен. Не выданы права на следующие разделы — {}. Войдите заново и подтвердите доступ.",
+            crate::i18n::format_tr!("Профиль доступен. Не выданы права на следующие разделы — {}. Войдите заново и подтвердите доступ.", "Profile accessible. Missing permissions for {}. Sign in again and grant access.",
                 missing.join(", ")
             )
         }
@@ -215,7 +214,7 @@ impl Token {
         if restore {
             let saved = keychain("spotify", |entry| entry.get_password())
                 .await
-                .context("Войдите в Spotify заново")?;
+                .context(crate::i18n::tr("Войдите в Spotify заново", "Sign in to Spotify again"))?;
             let mut token = Self {
                 oauth,
                 access: String::new(),
@@ -230,12 +229,12 @@ impl Token {
         }
         let listener = TcpListener::bind("127.0.0.1:5588")
             .await
-            .context("Порт входа Spotify 5588 занят")?;
+            .context(crate::i18n::tr("Порт входа Spotify 5588 занят", "Spotify sign-in port 5588 is busy"))?;
         let response = interactive(http, &oauth, listener, link).await?;
         let refresh = response
             .refresh_token()
             .cloned()
-            .context("Spotify не выдал токен обновления")?;
+            .context(crate::i18n::tr("Spotify не выдал токен обновления", "Spotify returned no refresh token"))?;
         let mut token = Self {
             oauth,
             access: response.access_token().secret().clone(),
@@ -271,7 +270,7 @@ impl Token {
     // Only the request holding the stale token should refresh it on a 401.
     pub async fn access(&mut self, http: &Client, rejected: Option<&str>) -> Result<String> {
         if self.signed_out {
-            bail!("Вход в Spotify завершён");
+            bail!("{}", crate::i18n::tr("Вход в Spotify завершён", "Spotify sign-in complete"));
         }
         if self.expires <= Instant::now() + Duration::from_secs(30)
             || rejected == Some(&self.access)
@@ -282,7 +281,7 @@ impl Token {
                 .request_async(http)
                 .await
                 .map_err(|_| {
-                    anyhow::anyhow!("Не удалось обновить сеанс Spotify. Войдите заново.")
+                    anyhow::anyhow!("{}", crate::i18n::tr("Не удалось обновить сеанс Spotify. Войдите заново.", "Could not refresh Spotify session. Sign in again."))
                 })?;
             if let Some(scopes) = granted_scopes(&response) {
                 self.granted = Some(scopes);

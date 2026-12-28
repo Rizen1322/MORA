@@ -69,7 +69,7 @@ impl Listen {
         if at <= 0
             || t.title.trim().is_empty()
             || t.artist.trim().is_empty()
-            || t.artist == "Локальный файл"
+            || matches!(t.artist.as_str(), "Локальный файл" | "Local file")
         {
             return None;
         }
@@ -267,19 +267,19 @@ impl Service {
                 self.account = Some(account);
                 self.user = user;
                 self.reset_form();
-                self.notice = "Подключено".into();
+                self.notice = crate::i18n::tr("Подключено", "Connected").into();
             }
             Response::Verified(user) => {
                 self.notice = if user.is_empty() {
-                    "Проверка пройдена".into()
+                    crate::i18n::tr("Проверка пройдена", "Check passed").into()
                 } else {
-                    format!("Проверка пройдена · {user}")
+                    crate::i18n::format_tr!("Проверка пройдена · {user}", "Check passed · {user}")
                 };
             }
             Response::Confirm(token, link) => {
                 self.confirm = Some((token, link));
                 self.notice =
-                    "Подтвердите доступ на Last.fm и нажмите «Завершить подключение».".into();
+                    crate::i18n::tr("Подтвердите доступ на Last.fm и нажмите «Завершить подключение».", "Confirm access on Last.fm and click “Finish connecting”.").into();
             }
             Response::Sent => {}
         }
@@ -305,7 +305,7 @@ impl Service {
                 let account: Account = serde_json::from_str(&value)?;
                 ensure!(
                     matches!(account, Account::Lastfm { .. }) == self.lastfm,
-                    "Неверная запись в хранилище"
+                    "{}", crate::i18n::tr("Неверная запись в хранилище", "Invalid credential entry")
                 );
                 if let Some(data) = store.outbox(&account.storage_key())? {
                     self.queue = serde_json::from_str(&data)?;
@@ -318,7 +318,7 @@ impl Service {
         if let Some(req) = &mut self.request {
             let result = match req.answer.try_recv() {
                 Err(oneshot::error::TryRecvError::Empty) => None,
-                Err(_) => Some(Err(anyhow::anyhow!("Запрос прерван"))),
+                Err(_) => Some(Err(anyhow::anyhow!("{}", crate::i18n::tr("Запрос прерван", "Request interrupted")))),
                 Ok(result) => Some(result),
             };
             if let Some(result) = result {

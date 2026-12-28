@@ -64,7 +64,7 @@ impl Playback {
                 !self.paused,
             )
         {
-            self.error = format!("Не удалось обновить очередь Spotify · {e}");
+            self.error = crate::i18n::format_tr!("Не удалось обновить очередь Spotify · {e}", "Could not refresh Spotify queue · {e}");
         }
     }
     pub fn can_undo(&self) -> bool {

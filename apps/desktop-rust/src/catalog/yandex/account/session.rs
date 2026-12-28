@@ -20,7 +20,7 @@ impl Renewal {
         let access = grant
             .access_token
             .filter(|s| !s.trim().is_empty())
-            .context("Яндекс не вернул токен")?;
+            .context(crate::i18n::tr("Яндекс не вернул токен", "Yandex did not return a token"))?;
         let refresh = grant
             .refresh_token
             .filter(|s| !s.trim().is_empty())
@@ -124,7 +124,7 @@ impl Mora {
                     renewal.due = now() + 300_000;
                 }
                 a.error =
-                    "Не удалось обновить вход. Проверьте сеть или повторите вход в Яндекс Музыку."
+                    crate::i18n::tr("Не удалось обновить вход. Проверьте сеть или повторите вход в Яндекс Музыку.", "Could not refresh the session. Check your network or sign in to Yandex Music again.")
                         .into();
                 return;
             };

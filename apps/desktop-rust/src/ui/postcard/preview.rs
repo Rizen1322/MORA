@@ -15,7 +15,7 @@ struct Clip<'a> {
 impl Write for Clip<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.cancel.load(Ordering::Relaxed) || self.data.len() == LIMIT {
-            return Err(io::Error::other("Фрагмент завершён"));
+            return Err(io::Error::other(crate::i18n::tr("Фрагмент завершён", "Preview ended")));
         }
         let drop = self.skip.min(bytes.len());
         self.skip -= drop;
@@ -40,7 +40,7 @@ fn play(path: &Path, start: f32, volume: f32, cancel: &AtomicBool) -> Result<(),
         return Ok(());
     }
     if clip.data.is_empty() || result.is_err() && clip.data.len() < LIMIT {
-        return Err("Не удалось прочитать фрагмент.".into());
+        return Err(crate::i18n::tr("Не удалось прочитать фрагмент.", "Could not read the clip.").into());
     }
     let samples = clip
         .data

@@ -69,8 +69,8 @@ fn modes(ui: &Ui, area: Rect, local: &mut bool, enabled: bool) {
         c.control,
     );
     for (i, (ic, text)) in [
-        (icon::GLOBE, "Интернет · Relay"),
-        (icon::WIFI_HIGH, "Локальная сеть"),
+        (icon::GLOBE, crate::i18n::tr("Интернет · Relay", "Internet · Relay")),
+        (icon::WIFI_HIGH, crate::i18n::tr("Локальная сеть", "Local network")),
     ]
     .into_iter()
     .enumerate()
@@ -88,9 +88,9 @@ fn modes(ui: &Ui, area: Rect, local: &mut bool, enabled: bool) {
         let sz = if w < 118. { 10. } else { 12.5 };
         let text = if w < 120. {
             if i == 0 {
-                "Интернет"
+                crate::i18n::tr("Интернет", "Internet")
             } else {
-                "Локально"
+                crate::i18n::tr("Локально", "Local")
             }
         } else {
             text
@@ -116,16 +116,16 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
     let c = palette(ui.ctx());
     if room.hosting_in_background() {
         let prompt = if room.confirm_stop {
-            "Выключить сервер? Все участники потеряют связь с комнатой."
+            crate::i18n::tr("Выключить сервер? Все участники потеряют связь с комнатой.", "Shut down the server? Everyone will be disconnected from the room.")
         } else {
-            "Локальный сервер работает на этом компьютере. Комната доступна участникам, пока сервер и MORA запущены."
+            crate::i18n::tr("Локальный сервер работает на этом компьютере. Комната доступна участникам, пока сервер и MORA запущены.", "The local server runs on this computer. The room stays open while both the server and MORA are running.")
         };
         let note =
             preferences::wrapped(ui, prompt, FontId::proportional(13.), c.text, w - 40., 19.);
         let r = row(ui, w, 97. + note.size().y);
         panel(ui, r, None);
         let start = r.min + vec2(20., 22.);
-        bold(ui, start, "Локальная комната", 15., c.primary, w - 40.);
+        bold(ui, start, crate::i18n::tr("Локальная комната", "Local room"), 15., c.primary, w - 40.);
         ui.painter().galley(start + vec2(0., 15.), note, c.text);
         let p = r.left_bottom() + vec2(20., -50.);
         if room.confirm_stop {
@@ -134,7 +134,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
                 rect(p, 124., 34.),
                 "lan-stop-confirm",
                 "",
-                "Выключить",
+                crate::i18n::tr("Выключить", "Turn off"),
                 true,
                 true,
             ) {
@@ -145,7 +145,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
                 rect(p + vec2(134., 0.), 104., 34.),
                 "lan-stop-cancel",
                 "",
-                "Отмена",
+                crate::i18n::tr("Отмена", "Cancel"),
                 false,
                 true,
             ) {
@@ -156,7 +156,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
             rect(p, 178., 34.),
             "lan-stop",
             "",
-            "Выключить сервер",
+            crate::i18n::tr("Выключить сервер", "Shut down server"),
             false,
             true,
         ) {
@@ -168,7 +168,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
     }
     let sub = preferences::wrapped(
         ui,
-        "Единая очередь, волна и живые реакции в реальном времени — через интернет или локальную сеть.",
+        crate::i18n::tr("Единая очередь, волна и живые реакции в реальном времени — через интернет или локальную сеть.", "Share a queue and a Wave, and react live over the internet or a local network."),
         FontId::proportional(13.5),
         c.text,
         col.min(446.),
@@ -210,16 +210,16 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
         heading(
             ui,
             p + vec2(22., 8.),
-            "СОВМЕСТНОЕ ПРОСЛУШИВАНИЕ · ЭФИР",
+            crate::i18n::tr("СОВМЕСТНОЕ ПРОСЛУШИВАНИЕ · ЭФИР", "LISTEN TOGETHER · LIVE"),
             c.soft,
         )
     } else {
-        heading(ui, p + vec2(22., 8.), "СОВМЕСТНЫЙ ЭФИР", c.soft)
+        heading(ui, p + vec2(22., 8.), crate::i18n::tr("СОВМЕСТНЫЙ ЭФИР", "LISTEN TOGETHER"), c.soft)
     }
     display(
         ui,
         p + vec2(0., 50.),
-        "Слушайте вместе",
+        crate::i18n::tr("Слушайте вместе", "Listen together"),
         (col / 11.5).clamp(18., 32.),
         c.primary,
         col,
@@ -236,7 +236,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
     medium(
         ui,
         form + vec2(0., 24.),
-        "Ваше имя в комнате",
+        crate::i18n::tr("Ваше имя в комнате", "Your name in the room"),
         12.5,
         c.text,
         col,
@@ -245,7 +245,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
         ui,
         rect(form + vec2(0., 41.), col, 44.),
         &mut room.name,
-        "Например, Аяз",
+        crate::i18n::tr("Например, Аяз", "e.g. Alex"),
         32,
         false,
     );
@@ -254,7 +254,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
         rect(form + vec2(0., 101.), 179., 42.),
         "room-create",
         icon::USERS_THREE,
-        "Создать комнату",
+        crate::i18n::tr("Создать комнату", "Create room"),
         true,
         ready,
     ) {
@@ -268,7 +268,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
         medium(
             ui,
             line.left_center(),
-            "Адрес LAN-сервера",
+            crate::i18n::tr("Адрес LAN-сервера", "LAN server address"),
             12.5,
             c.text,
             col,
@@ -284,7 +284,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
         if icon_button(
             ui,
             base + vec2(col - 16., 53.),
-            "Свой сервер",
+            crate::i18n::tr("Свой сервер", "Custom server"),
             icon::ARROW_COUNTER_CLOCKWISE,
             17.,
             false,
@@ -310,7 +310,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
         medium(
             ui,
             line.left_center() + vec2(14., 0.),
-            "Настройки Relay-сервера",
+            crate::i18n::tr("Настройки Relay-сервера", "Relay server settings"),
             12.5,
             blend(c.text, c.primary, motion::hover(&resp)),
             col - 14.,
@@ -332,7 +332,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
                 rect(base + vec2(0., 82.), 111., 32.),
                 "relay-save",
                 "",
-                "Сохранить",
+                crate::i18n::tr("Сохранить", "Save"),
                 true,
                 ready,
             ) {
@@ -343,7 +343,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
                 rect(base + vec2(121., 82.), (col - 121.).min(147.), 32.),
                 "relay-reset",
                 "",
-                "По умолчанию",
+                crate::i18n::tr("По умолчанию", "Default"),
                 false,
                 ready,
             ) {
@@ -354,11 +354,11 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
 
     let p = join.min + Vec2::splat(pad);
     let w = join.width() - 2. * pad;
-    heading(ui, p + vec2(0., 11.), "ЕСТЬ ПРИГЛАШЕНИЕ?", c.muted);
-    display(ui, p + vec2(0., 40.), "Войти по коду", 20., c.primary, w);
+    heading(ui, p + vec2(0., 11.), crate::i18n::tr("ЕСТЬ ПРИГЛАШЕНИЕ?", "GOT AN INVITE?"), c.muted);
+    display(ui, p + vec2(0., 40.), crate::i18n::tr("Войти по коду", "Join with a code"), 20., c.primary, w);
     let description = preferences::wrapped(
         ui,
-        "Введите 6-значный код активной комнаты друга.",
+        crate::i18n::tr("Введите 6-значный код активной комнаты друга.", "Enter the six-digit code for your friend's active room."),
         FontId::proportional(13.5),
         c.text,
         w,
@@ -366,7 +366,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
     );
     let note = preferences::wrapped(
         ui,
-        "Ведущий делится названиями треков и позицией. Музыка играет из вашей медиатеки или подключённых сервисов.",
+        crate::i18n::tr("Ведущий делится названиями треков и позицией. Музыка играет из вашей медиатеки или подключённых сервисов.", "The host shares track titles and playback position. Music plays from your library or connected services."),
         FontId::proportional(12.),
         c.muted,
         w,
@@ -391,7 +391,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
         rect(pos2(p.x, start + gap * 2. + 58.), w, 42.),
         "room-join",
         "",
-        "Войти в комнату",
+        crate::i18n::tr("Войти в комнату", "Join room"),
         false,
         ready && valid_code(room.code.trim()),
     ) {

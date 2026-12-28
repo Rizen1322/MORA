@@ -9,7 +9,7 @@ pub(super) fn show(app: &mut Mora, ui: &mut Ui, stats: &Statistics, choice: &mut
         let size = (ui.ctx().screen_rect().width() * 0.03).clamp(20., 30.);
         let caption = wrapped(
             ui,
-            "Как менялись ваши прослушивания и какие треки вы открыли.",
+            crate::i18n::tr("Как менялись ваши прослушивания и какие треки вы открыли.", "How your listening habits changed and which tracks you discovered."),
             FontId::proportional(14.),
             c.text,
             w - 54.,
@@ -26,7 +26,7 @@ pub(super) fn show(app: &mut Mora, ui: &mut Ui, stats: &Statistics, choice: &mut
         bold(
             ui,
             r.min + vec2(54., size * 0.57),
-            "Музыкальный паспорт",
+            crate::i18n::tr("Музыкальный паспорт", "Music passport"),
             size,
             c.primary,
             w - 54.,
@@ -35,33 +35,32 @@ pub(super) fn show(app: &mut Mora, ui: &mut Ui, stats: &Statistics, choice: &mut
             .galley(r.min + vec2(54., size * 1.15 + 6.), caption, c.text);
         if stats.months.iter().all(|(_, p)| p.ms == 0) && stats.forgotten.is_empty() {
             ui.add_space(16.);
-            let text = "Паспорт заполнится, когда появится история прослушиваний от 30 секунд.";
+            let text = crate::i18n::tr("Паспорт заполнится, когда появится история прослушиваний от 30 секунд.", "Your passport will fill in once you listen to tracks for at least 30 seconds.");
             let galley = wrapped(ui, text, FontId::proportional(14.), c.text, w, 22.);
             let p = row(ui, w, galley.size().y).min;
             ui.painter().galley(p, galley, c.text);
             return;
         }
         let period = timeline(ui, stats, choice);
-        let title = choice.map_or_else(|| "Последние 90 дней".to_owned(), month_name);
+        let title = choice.map_or_else(|| crate::i18n::tr("Последние 90 дней", "Last 90 days").to_owned(), month_name);
         let r = row(ui, w, 30.);
         bold(ui, r.left_center(), &title, 19., c.primary, w);
         let description = if period.ms > 0 {
-            format!(
-                "{} · Треков {} · Открытий {}",
+            crate::i18n::format_tr!("{} · Треков {} · Открытий {}", "{} · Tracks {} · Discoveries {}",
                 total(period.ms),
                 period.unique,
                 period.discoveries
             )
         } else {
-            "За этот период пока нет прослушиваний.".to_owned()
+            crate::i18n::tr("За этот период пока нет прослушиваний.", "No plays in this period yet.").to_owned()
         };
         let r = row(ui, w, 24.);
         label(ui, r.left_center(), &description, 14., c.text, w);
         if period.ms > 0 {
             shares(ui, period);
             let lists = [
-                ("Чаще всего звучали", &period.tracks),
-                ("Впервые в вашей истории", &period.new_tracks),
+                (crate::i18n::tr("Чаще всего звучали", "Most played"), &period.tracks),
+                (crate::i18n::tr("Впервые в вашей истории", "First plays"), &period.new_tracks),
             ];
             if w >= 496. && !period.new_tracks.is_empty() {
                 ui.spacing_mut().item_spacing.x = 16.;
@@ -76,7 +75,7 @@ pub(super) fn show(app: &mut Mora, ui: &mut Ui, stats: &Statistics, choice: &mut
                 }
             }
         }
-        track_list(app, ui, "Давно не звучали", &stats.forgotten);
+        track_list(app, ui, crate::i18n::tr("Давно не звучали", "Rediscover"), &stats.forgotten);
     });
     let r = response.response.rect;
     let mut path = vec![];
@@ -101,7 +100,7 @@ pub(super) fn show(app: &mut Mora, ui: &mut Ui, stats: &Statistics, choice: &mut
 }
 
 fn month_name(key: i32) -> String {
-    format!("{} {}", MONTHS[(key % 12) as usize], key / 12)
+    format!("{} {}", crate::i18n::label(MONTHS[(key % 12) as usize]), key / 12)
 }
 
 fn timeline<'a>(ui: &mut Ui, s: &'a Statistics, choice: &mut Option<i32>) -> &'a Period {
@@ -122,13 +121,13 @@ fn timeline<'a>(ui: &mut Ui, s: &'a Statistics, choice: &mut Option<i32>) -> &'a
         *choice = None;
     }
     let recent = rect(r.min, 80., r.height());
-    if button(ui, recent, "90 дней", None, *choice) {
+    if button(ui, recent, crate::i18n::tr("90 дней", "90 days"), None, *choice) {
         *choice = None;
     }
     ui.painter().text(
         recent.center(),
         Align2::CENTER_CENTER,
-        "90 дней",
+        crate::i18n::tr("90 дней", "90 days"),
         font("medium", 13.),
         c.primary,
     );
@@ -156,7 +155,7 @@ fn timeline<'a>(ui: &mut Ui, s: &'a Statistics, choice: &mut Option<i32>) -> &'a
         ui.painter().text(
             base + vec2(0., 11.),
             Align2::CENTER_CENTER,
-            SHORT[(key % 12) as usize],
+            crate::i18n::label(SHORT[(key % 12) as usize]),
             FontId::proportional(11.),
             c.text,
         );
@@ -187,9 +186,9 @@ fn shares(ui: &mut Ui, p: &Period) {
     let c = palette(ui.ctx());
     let w = ui.available_width();
     let groups = [
-        ("Жанры", &p.genres),
-        ("Эпохи записей", &p.decades),
-        ("Исполнители", &p.artists),
+        (crate::i18n::tr("Жанры", "Genres"), &p.genres),
+        (crate::i18n::tr("Эпохи записей", "Release eras"), &p.decades),
+        (crate::i18n::tr("Исполнители", "Artists"), &p.artists),
     ];
     let cols = if w >= 512. { 3 } else { 1 };
     let width = (w + 16.) / cols as f32 - 16.;
@@ -208,7 +207,7 @@ fn shares(ui: &mut Ui, p: &Period) {
                 .hline(p0.x..=p0.x + width, p0.y, Stroke::new(1_f32, c.line));
             medium(ui, p0 + vec2(0., 21.), name, 14., c.primary, width);
             if values.is_empty() {
-                label(ui, p0 + vec2(0., 48.), "Нет данных", 12., c.text, width);
+                label(ui, p0 + vec2(0., 48.), crate::i18n::tr("Нет данных", "No data"), 12., c.text, width);
             }
             for (j, (title, ms)) in values.iter().enumerate() {
                 let pos = p0 + vec2(0., 48. + 23. * j as f32);

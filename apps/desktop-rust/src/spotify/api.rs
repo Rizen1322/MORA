@@ -26,21 +26,21 @@ pub(super) enum Access {
 impl std::fmt::Display for Access {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Access::InvalidResponse(endpoint) => return write!(f, "Не удалось прочитать ответ Spotify · {endpoint}. Проверьте подключение и повторите запрос."),
-            Access::Unavailable => "Spotify недоступен. Проверьте подключение.",
-            Access::TimedOut => "Spotify не ответил вовремя. Проверьте сеть.",
-            Access::Unauthorized => "Spotify отклонил обновлённый сеанс (401). Войдите заново.",
-            Access::Quota(seconds) => return write!(f, "Spotify (429) сообщил об исчерпании квоты разработчика. Пауза {seconds} с. Повторный вход квоту не обновит."),
+            Access::InvalidResponse(endpoint) => return write!(f, "{}", crate::i18n::format_tr!("Не удалось прочитать ответ Spotify · {endpoint}. Проверьте подключение и повторите запрос.", "Could not read the Spotify response · {endpoint}. Check your connection and retry.")),
+            Access::Unavailable => crate::i18n::tr("Spotify недоступен. Проверьте подключение.", "Spotify unavailable. Check your connection."),
+            Access::TimedOut => crate::i18n::tr("Spotify не ответил вовремя. Проверьте сеть.", "Spotify timed out. Check your network."),
+            Access::Unauthorized => crate::i18n::tr("Spotify отклонил обновлённый сеанс (401). Войдите заново.", "Spotify rejected the refreshed session (401). Sign in again."),
+            Access::Quota(seconds) => return write!(f, "{}", crate::i18n::format_tr!("Spotify (429) сообщил об исчерпании квоты разработчика. Пауза {seconds} с. Повторный вход квоту не обновит.", "Spotify developer quota exhausted (429). Waiting {seconds} s. Signing in again will not reset the quota.")),
             Access::Limited(seconds) => {
-                return write!(f, "Лимит запросов Spotify (429). Пауза {seconds} с.");
+                return write!(f, "{}", crate::i18n::format_tr!("Лимит запросов Spotify (429). Пауза {seconds} с.", "Spotify rate limit (429). Waiting {seconds} s."));
             }
-            Access::Missing => "Объект не найден в Spotify",
-            Access::ProfileDenied => "Spotify не открыл профиль (403 · /v1/me). Проверьте подключение к Web API и аккаунт приложения в Dashboard.",
+            Access::Missing => crate::i18n::tr("Объект не найден в Spotify", "Item not found on Spotify"),
+            Access::ProfileDenied => crate::i18n::tr("Spotify не открыл профиль (403 · /v1/me). Проверьте подключение к Web API и аккаунт приложения в Dashboard.", "Spotify denied profile access (403 · /v1/me). Check Web API access and your app account in the Dashboard."),
             Access::NotRegistered(endpoint) => {
-                return write!(f, "Spotify отклонил запрос (403) · {endpoint}. Проверьте Client ID и аккаунт. Если это не владелец приложения, добавьте его точную почту в Dashboard → User Management.");
+                return write!(f, "{}", crate::i18n::format_tr!("Spotify отклонил запрос (403) · {endpoint}. Проверьте Client ID и аккаунт. Если это не владелец приложения, добавьте его точную почту в Dashboard → User Management.", "Spotify rejected the request (403) · {endpoint}. Check the Client ID and account. For non-owners, add the exact email under Dashboard → User Management."));
             }
             Access::Forbidden { endpoint, hint } => {
-                return write!(f, "Spotify отклонил запрос (403) · {endpoint}. {hint}");
+                return write!(f, "{}", crate::i18n::format_tr!("Spotify отклонил запрос (403) · {endpoint}. {hint}", "Spotify rejected the request (403) · {endpoint}. {hint}"));
             }
         })
     }
@@ -144,21 +144,21 @@ fn forbidden(endpoint: &'static str, body: &Value) -> Access {
         return Access::NotRegistered(endpoint);
     }
     let hint = if reason == "PREMIUM_REQUIRED" || message.contains("premium required") {
-        "Для этого действия Spotify требует Premium."
+        crate::i18n::tr("Для этого действия Spotify требует Premium.", "Spotify Premium is required for this action.")
     } else if reason == "INSUFFICIENT_SCOPE" || message.contains("insufficient client scope") {
-        "Недостаточно прав. Подключите Spotify заново и подтвердите разрешения."
+        crate::i18n::tr("Недостаточно прав. Подключите Spotify заново и подтвердите разрешения.", "Insufficient permissions. Reconnect Spotify and grant access.")
     } else if message.contains("user management") {
-        "Проверьте аккаунт в Developer Dashboard → User Management для указанного Client ID."
+        crate::i18n::tr("Проверьте аккаунт в Developer Dashboard → User Management для указанного Client ID.", "Check the account for this Client ID in Developer Dashboard → User Management.")
     } else if matches!(reason, "RESTRICTION_VIOLATED" | "DEVICE_NOT_CONTROLLABLE") {
-        "Команда недоступна на выбранном устройстве. Проверьте устройство Spotify Connect."
+        crate::i18n::tr("Команда недоступна на выбранном устройстве. Проверьте устройство Spotify Connect.", "Command unavailable on the selected device. Check your Spotify Connect device.")
     } else if endpoint == "/v1/me" {
         return Access::ProfileDenied;
     } else if endpoint == "/v1/me/player/recently-played" {
-        "Нет доступа к разделу истории. Проверьте разрешения Spotify."
+        crate::i18n::tr("Нет доступа к разделу истории. Проверьте разрешения Spotify.", "Cannot access listening history. Check Spotify permissions.")
     } else if endpoint.starts_with("/v1/me/player") {
-        "Проверьте доступ к управлению Spotify Connect и выбранное устройство."
+        crate::i18n::tr("Проверьте доступ к управлению Spotify Connect и выбранное устройство.", "Check Spotify Connect permissions and the selected device.")
     } else {
-        "Проверьте права на этот раздел и доступ к профилю в настройках Spotify."
+        crate::i18n::tr("Проверьте права на этот раздел и доступ к профилю в настройках Spotify.", "Check permissions for this section and profile access in Spotify settings.")
     };
     Access::Forbidden { endpoint, hint }
 }
@@ -213,11 +213,10 @@ impl Api {
         let active = (*self.retry_at.lock().unwrap())?;
         let error = active.error()?;
         let delay = active.retry_after.map_or_else(
-            || "без Retry-After, пауза MORA 30 с".into(),
-            |seconds| format!("Retry-After {seconds} с"),
+            || crate::i18n::tr("без Retry-After, пауза MORA 30 с", "no Retry-After, MORA will wait 30 s").into(),
+            |seconds| crate::i18n::format_tr!("Retry-After {seconds} с", "Retry-After {seconds} s"),
         );
-        Some(format!(
-            "{error} MORA приостановила запросы. Ответ {} · {delay}",
+        Some(crate::i18n::format_tr!("{error} MORA приостановила запросы. Ответ {} · {delay}", "{error} MORA paused requests. Response {} · {delay}",
             active.endpoint
         ))
     }
@@ -248,7 +247,7 @@ impl Api {
                 && url.path().starts_with("/v1/")
                 && url.username().is_empty()
                 && url.password().is_none(),
-            "Неверная ссылка Spotify"
+            "{}", crate::i18n::tr("Неверная ссылка Spotify", "Invalid Spotify link")
         );
         Ok(url)
     }
@@ -275,7 +274,7 @@ impl Api {
             }
             let mut response = request
                 .try_clone()
-                .context("Пустой запрос Spotify")?
+                .context(crate::i18n::tr("Пустой запрос Spotify", "Empty Spotify query"))?
                 .bearer_auth(&token)
                 .send()
                 .await
@@ -354,7 +353,7 @@ impl Api {
                 status if status.is_server_error() => bail!(Access::Unavailable),
                 StatusCode::NO_CONTENT => return Ok(Value::Null),
                 status if !status.is_success() => {
-                    bail!("Spotify вернул ошибку {}", status.as_u16())
+                    bail!("{}", crate::i18n::format_tr!("Spotify вернул ошибку {}", "Spotify returned error {}", status.as_u16()))
                 }
                 _ => {}
             }
@@ -362,7 +361,7 @@ impl Api {
             while let Some(chunk) = response.chunk().await.map_err(transport)? {
                 ensure!(
                     bytes.len() + chunk.len() <= 16 * 1024 * 1024,
-                    "Слишком большой ответ Spotify"
+                    "{}", crate::i18n::tr("Слишком большой ответ Spotify", "Spotify response too large")
                 );
                 bytes.extend_from_slice(&chunk);
             }

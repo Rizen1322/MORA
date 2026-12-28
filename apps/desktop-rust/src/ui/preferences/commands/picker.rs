@@ -53,7 +53,7 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
                 format!("{} · {}", t.artist, t.album)
             };
             result.push(Item::new(
-                "Треки в медиатеке",
+                crate::i18n::tr("Треки в медиатеке", "Tracks in your library"),
                 &t.title,
                 &byline,
                 icon::MUSIC_NOTES,
@@ -72,65 +72,65 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
         (
             Action::Play,
             if playing {
-                "Пауза"
+                crate::i18n::tr("Пауза", "Pause")
             } else {
-                "Продолжить воспроизведение"
+                crate::i18n::tr("Продолжить воспроизведение", "Resume playback")
             },
             if playing { icon::PAUSE } else { icon::PLAY },
         ),
-        (Action::Step(1), "Следующий трек", icon::SKIP_FORWARD),
-        (Action::Step(-1), "Предыдущий трек", icon::SKIP_BACK),
+        (Action::Step(1), crate::i18n::tr("Следующий трек", "Next track"), icon::SKIP_FORWARD),
+        (Action::Step(-1), crate::i18n::tr("Предыдущий трек", "Previous track"), icon::SKIP_BACK),
         (
             Action::Shuffle,
             if shuffle {
-                "Выключить перемешивание"
+                crate::i18n::tr("Выключить перемешивание", "Turn shuffle off")
             } else {
-                "Включить перемешивание"
+                crate::i18n::tr("Включить перемешивание", "Turn shuffle on")
             },
             icon::SHUFFLE,
         ),
         (
             Action::Sound,
             if app.sound_open {
-                "Закрыть панель звука и EQ"
+                crate::i18n::tr("Закрыть панель звука и EQ", "Close sound and EQ panel")
             } else {
-                "Открыть звук и 10-полосный EQ"
+                crate::i18n::tr("Открыть звук и 10-полосный EQ", "Open sound and 10-band EQ")
             },
             icon::SLIDERS_HORIZONTAL,
         ),
-        (Action::Queue, "Открыть / скрыть очередь", icon::QUEUE),
+        (Action::Queue, crate::i18n::tr("Открыть / скрыть очередь", "Show or hide queue"), icon::QUEUE),
         (
             Action::Editor,
-            "Открыть редактор оформления",
+            crate::i18n::tr("Открыть редактор оформления", "Open appearance editor"),
             icon::PAINT_BRUSH,
         ),
-        (Action::Full, "Полноэкранный плеер", icon::VINYL_RECORD),
+        (Action::Full, crate::i18n::tr("Полноэкранный плеер", "Full-screen player"), icon::VINYL_RECORD),
         (
             Action::Theme(Mode::Dark),
-            "Тема · Тёмная",
+            crate::i18n::tr("Тема · Тёмная", "Theme · Dark"),
             icon::PAINT_BRUSH,
         ),
         (
             Action::Theme(Mode::Amoled),
-            "Тема · AMOLED Чёрная",
+            crate::i18n::tr("Тема · AMOLED Чёрная", "Theme · AMOLED Black"),
             icon::PAINT_BRUSH,
         ),
         (
             Action::Theme(Mode::Dynamic),
-            "Тема · Динамическая обложка",
+            crate::i18n::tr("Тема · Динамическая обложка", "Theme · Dynamic cover"),
             icon::PAINT_BRUSH,
         ),
         (
             Action::Theme(Mode::Light),
-            "Тема · Светлая",
+            crate::i18n::tr("Тема · Светлая", "Theme · Light"),
             icon::PAINT_BRUSH,
         ),
         (
             Action::Mix,
             if mix {
-                "Выключить AutoMix"
+                crate::i18n::tr("Выключить AutoMix", "Turn AutoMix off")
             } else {
-                "Включить AutoMix"
+                crate::i18n::tr("Включить AutoMix", "Turn AutoMix on")
             },
             icon::WAVEFORM,
         ),
@@ -141,88 +141,88 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
         } else {
             keys.label(action)
         };
-        let item = Item::new("Действия", title, &detail, ico, action);
+        let item = Item::new(crate::i18n::tr("Действия", "Actions"), title, &detail, ico, action);
         if item.matches(&q) {
             result.push(item);
         }
     }
     for (action, title, path, ico) in [
-        (Action::Page(Page::Home), "Главная", "#/", icon::HOUSE),
+        (Action::Page(Page::Home), crate::i18n::tr("Главная", "Home"), "#/", icon::HOUSE),
         (
             Action::Page(Page::Online(Catalog::Wave)),
-            "Моя волна",
+            crate::i18n::tr("Моя волна", "My Wave"),
             "#/wave",
             icon::WAVEFORM,
         ),
         (
             Action::Page(Page::Search),
-            "Поиск",
+            crate::i18n::tr("Поиск", "Search"),
             "#/search",
             icon::MAGNIFYING_GLASS,
         ),
         (
             Action::Page(Page::Library),
-            "Коллекция",
+            crate::i18n::tr("Коллекция", "Collection"),
             "#/library",
             icon::BOOKS,
         ),
         (
             Action::Page(Page::Favorites),
-            "Любимое",
+            crate::i18n::tr("Любимое", "Favorites"),
             "#/liked",
             icon::HEART,
         ),
         (
             Action::Page(Page::Stats),
-            "Статистика",
+            crate::i18n::tr("Статистика", "Statistics"),
             "#/stats",
             icon::CHART_BAR,
         ),
         (
             Action::Settings(Playback),
-            "Настройки",
+            crate::i18n::tr("Настройки", "Settings"),
             "#/settings",
             icon::GEAR_SIX,
         ),
         (
             Action::Settings(Transitions),
-            "Настройки AutoMix",
+            crate::i18n::tr("Настройки AutoMix", "AutoMix settings"),
             "#/settings/automix",
             icon::WAVEFORM,
         ),
         (
             Action::Settings(Scrobble),
-            "Интеграции",
+            crate::i18n::tr("Интеграции", "Integrations"),
             "#/settings/integrations",
             icon::SHARE_NETWORK,
         ),
         (
             Action::Settings(Downloads),
-            "Загрузки",
+            crate::i18n::tr("Загрузки", "Downloads"),
             "#/downloads",
             icon::DOWNLOAD_SIMPLE,
         ),
         (
             Action::Settings(Sources),
-            "Источники",
+            crate::i18n::tr("Источники", "Sources"),
             "#/sources",
             icon::PLUGS,
         ),
         (
             Action::Settings(History),
-            "История",
+            crate::i18n::tr("История", "History"),
             "#/history",
             icon::CLOCK_COUNTER_CLOCKWISE,
         ),
         (
             Action::Settings(Diagnostics),
-            "Диагностика AutoMix",
+            crate::i18n::tr("Диагностика AutoMix", "AutoMix diagnostics"),
             "#/diagnostics",
             icon::CHART_LINE,
         ),
         (
             Action::Settings(System),
-            "Горячие клавиши",
+            crate::i18n::tr("Горячие клавиши", "Keyboard shortcuts"),
             "#/settings/system",
             icon::KEYBOARD,
         ),
@@ -234,7 +234,7 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
         ),
         (
             Action::Page(Page::Room),
-            "Совместное прослушивание",
+            crate::i18n::tr("Совместное прослушивание", "Listen together"),
             "#/room",
             icon::USERS_THREE,
         ),
@@ -246,7 +246,7 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
         ),
         (
             Action::Page(Page::Online(Catalog::Yandex)),
-            "Яндекс Музыка",
+            crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
             "#/yandex",
             icon::VINYL_RECORD,
         ),
@@ -270,12 +270,12 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
         ),
         (
             Action::Page(Page::Import),
-            "Импорт",
+            crate::i18n::tr("Импорт", "Import"),
             "#/import",
             icon::DOWNLOAD_SIMPLE,
         ),
     ] {
-        let item = Item::new("Разделы", title, path, ico, action);
+        let item = Item::new(crate::i18n::tr("Разделы", "Sections"), title, path, ico, action);
         if item.matches(&q) {
             result.push(item);
         }
@@ -284,7 +284,7 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
         for (i, p) in app.shell.playlists.iter().enumerate() {
             if p.name.to_lowercase().contains(&q) {
                 result.push(Item::new(
-                    "Плейлисты",
+                    crate::i18n::tr("Плейлисты", "Playlists"),
                     &p.name,
                     &home::count_text(p.count),
                     icon::PLAYLIST,
@@ -378,7 +378,7 @@ impl Overlay {
                             .font(FontId::proportional(15.))
                             .text_color(c.primary)
                             .hint_text(
-                                RichText::new("Поиск треков, разделов и быстрых команд…")
+                                RichText::new(crate::i18n::tr("Поиск треков, разделов и быстрых команд…", "Search tracks, sections and quick commands…"))
                                     .color(c.muted),
                             ),
                     );
@@ -386,7 +386,7 @@ impl Overlay {
                 close = icon_button(
                     ui,
                     head.right_center() - vec2(30., 0.),
-                    "Закрыть",
+                    crate::i18n::tr("Закрыть", "Close"),
                     icon::X,
                     18.,
                     false,
@@ -423,7 +423,7 @@ impl Overlay {
                         label(
                             ui,
                             r.left_center() + vec2(16., 0.),
-                            "Ничего не найдено",
+                            crate::i18n::tr("Ничего не найдено", "Nothing found"),
                             13.,
                             c.text,
                             width - 32.,
@@ -498,9 +498,9 @@ impl Overlay {
                     .hline(foot.x_range(), foot.top(), Stroke::new(1_f32, c.line));
                 let mut p = foot.left_center() + vec2(14., 0.);
                 for (key, name, w) in [
-                    ("↑↓", "выбор", 28.),
-                    ("Enter", "выполнить", 46.),
-                    ("Esc", "закрыть", 34.),
+                    ("↑↓", crate::i18n::tr("выбор", "pick"), 28.),
+                    ("Enter", crate::i18n::tr("выполнить", "run"), 46.),
+                    ("Esc", crate::i18n::tr("закрыть", "close"), 34.),
                 ] {
                     let r = rect(p - vec2(0., 10.), w, 20.);
                     ui.painter().rect(

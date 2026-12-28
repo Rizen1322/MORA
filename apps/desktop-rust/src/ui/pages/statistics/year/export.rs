@@ -19,7 +19,7 @@ impl Card {
         let done = state.clone();
         tokio::spawn(async move {
             let file = rfd::AsyncFileDialog::new()
-                .set_title("Сохранить итоги года")
+                .set_title(crate::i18n::tr("Сохранить итоги года", "Save year in review"))
                 .set_file_name(format!("MORA-{year}-{scene}.png"))
                 .add_filter("PNG", &["png"])
                 .save_file()

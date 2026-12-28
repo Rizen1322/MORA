@@ -19,12 +19,12 @@ impl Store {
     /// The caller's transaction includes the edit. A failed operation leaves
     /// the original visible, without a partial native copy or deletion marker.
     pub(super) fn copy_for_edit(&self, list: &Playlist) -> Result<()> {
-        ensure!(list.native, "Исходный плейлист доступен только для чтения");
+        ensure!(list.native, "{}", crate::i18n::tr("Исходный плейлист доступен только для чтения", "Original playlist is read-only"));
         if self.native_list(&list.id)? {
             return Ok(());
         }
-        let db = self.legacy.as_ref().context("Плейлист не найден")?;
-        ensure!(!self.deleted_list(&list.id)?, "Плейлист удалён");
+        let db = self.legacy.as_ref().context(crate::i18n::tr("Плейлист не найден", "Playlist not found"))?;
+        ensure!(!self.deleted_list(&list.id)?, "{}", crate::i18n::tr("Плейлист удалён", "Playlist deleted"));
         let (name, updated): (String, i64) = db.query_row(
             "SELECT name,updated_at FROM playlists WHERE id=?",
             [&list.id],
@@ -40,7 +40,7 @@ impl Store {
             let id = t
                 .entry
                 .as_ref()
-                .context("Не удалось восстановить номер записи")?
+                .context(crate::i18n::tr("Не удалось восстановить номер записи", "Could not restore entry number"))?
                 .id;
             insert.execute(params![
                 id,

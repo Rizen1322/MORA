@@ -25,7 +25,7 @@ impl Likes {
     pub(super) fn parse(data: &Value, started: i64) -> Result<Self> {
         let entries = data["library"]["tracks"]
             .as_array()
-            .context("Нет списка любимых треков")?;
+            .context(crate::i18n::tr("Нет списка любимых треков", "No liked tracks list"))?;
         let mut seen = HashSet::new();
         let ids = entries
             .iter()
@@ -76,7 +76,7 @@ impl Likes {
 impl Mora {
     pub fn load_yandex_likes(&mut self, import: bool) {
         if import && self.yandex_sync.imports.disabled {
-            self.status = "Импорт лайков выключен в настройках источников".into();
+            self.status = crate::i18n::tr("Импорт лайков выключен в настройках источников", "Like import is off in source settings").into();
             return;
         }
         let previous = self.yandex_likes.clone();
@@ -85,7 +85,7 @@ impl Mora {
         {
             if import {
                 self.status = match self.import_yandex_likes(cursor.started, None) {
-                    Ok(n) => format!("Новых лайков в MORA · {n}"),
+                    Ok(n) => crate::i18n::format_tr!("Новых лайков в MORA · {n}", "New likes in MORA · {n}"),
                     Err(e) => e.to_string(),
                 };
             }
@@ -95,8 +95,8 @@ impl Mora {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status = previous.as_ref().map_or_else(
-            || "Загрузка любимых…".into(),
-            |c| format!("Загружено · {} из {}", c.offset, c.ids.len()),
+            || crate::i18n::tr("Загрузка любимых…", "Loading liked tracks…").into(),
+            |c| crate::i18n::format_tr!("Загружено · {} из {}", "Loaded · {} of {}", c.offset, c.ids.len()),
         );
         tokio::spawn(async move {
             let response = Likes::page(&accounts, previous)
@@ -109,8 +109,7 @@ impl Mora {
     pub fn show_yandex_likes(&mut self, mut page: LikesPage, import: bool) {
         self.apply_local_state(&mut page.tracks);
         self.results.extend(page.tracks);
-        self.status = format!(
-            "Любимые · {} из {}",
+        self.status = crate::i18n::format_tr!("Любимые · {} из {}", "Liked tracks · {} of {}",
             self.results.len(),
             page.cursor.ids.len()
         );

@@ -162,7 +162,7 @@ impl Mora {
                 .cloned()
                 .collect();
             if spotify && queue.is_empty() {
-                self.player.error = "Выберите трек Spotify в поиске или в «Моей волне».".into();
+                self.player.error = crate::i18n::tr("Выберите трек Spotify в поиске или в «Моей волне».", "Choose a Spotify track in Search or My Wave.").into();
                 return;
             }
             self.player.start(queue, 0);

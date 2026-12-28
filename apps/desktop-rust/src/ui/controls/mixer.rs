@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::automix;
 use lists::menu::{self, Menu, Section};
 
 impl Mora {
@@ -8,21 +9,21 @@ impl Mora {
             match m.page() {
                 Section::Main => {
                     if p.can_edit() {
-                        m.section(icon::LIST_NUMBERS, "Порядок", Section::Queue);
+                        m.section(icon::LIST_NUMBERS, crate::i18n::tr("Порядок", "Order"), Section::Queue);
                     }
                     m.section(icon::WAVEFORM, "AutoMix", Section::Mix);
                     if !p.queue.is_empty()
-                        && m.item(icon::MUSIC_NOTES_PLUS, "Сохранить как плейлист")
+                        && m.item(icon::MUSIC_NOTES_PLUS, crate::i18n::tr("Сохранить как плейлист", "Save as playlist"))
                     {
                         self.lists.new_playlist(p.queue.clone());
                         return Some(());
                     }
                     if p.index > 0 {
-                        m.section(icon::CLOCK_COUNTER_CLOCKWISE, "Сыграно", Section::Played);
+                        m.section(icon::CLOCK_COUNTER_CLOCKWISE, crate::i18n::tr("Сыграно", "Played"), Section::Played);
                     }
                 }
                 Section::Played => {
-                    m.section(icon::ARROW_LEFT, "Назад", Section::Main);
+                    m.section(icon::ARROW_LEFT, crate::i18n::tr("Назад", "Back"), Section::Main);
                     for (i, t) in p.queue.iter().take(p.index).enumerate().rev() {
                         if m.item(icon::PLAY, &format!("{} · {}", t.title, t.artist)) {
                             p.jump(i);
@@ -31,20 +32,20 @@ impl Mora {
                     }
                 }
                 Section::Queue => {
-                    m.section(icon::ARROW_LEFT, "Назад", Section::Main);
+                    m.section(icon::ARROW_LEFT, crate::i18n::tr("Назад", "Back"), Section::Main);
                     if !p.can_edit() {
                         return None;
                     }
                     if p.radio.as_ref().is_none_or(|r| r.starting())
                         && !(p.streaming() && p.native().is_some_and(|n| n.connected()))
                     {
-                        if m.choice("Вперемешку", p.shuffled) {
+                        if m.choice(crate::i18n::tr("Вперемешку", "Shuffle"), p.shuffled) {
                             p.shuffle();
                         }
                         for (value, label) in [
-                            (Repeat::Off, "Без повтора"),
-                            (Repeat::All, "Повторять очередь"),
-                            (Repeat::One, "Повторять трек"),
+                            (Repeat::Off, crate::i18n::tr("Без повтора", "Repeat off")),
+                            (Repeat::All, crate::i18n::tr("Повторять очередь", "Repeat queue")),
+                            (Repeat::One, crate::i18n::tr("Повторять трек", "Repeat track")),
                         ] {
                             if m.choice(label, p.repeat == value) {
                                 p.repeat = value;
@@ -52,14 +53,14 @@ impl Mora {
                         }
                         m.separator();
                     }
-                    if p.index + 1 < p.queue.len() && m.item(icon::TRASH, "Очистить следующие")
+                    if p.index + 1 < p.queue.len() && m.item(icon::TRASH, crate::i18n::tr("Очистить следующие", "Clear upcoming"))
                     {
                         p.edit(Edit::Clear);
                     }
                     if p.can_undo()
                         && m.item(
                             icon::ARROW_COUNTER_CLOCKWISE,
-                            "Отменить последнее изменение",
+                            crate::i18n::tr("Отменить последнее изменение", "Undo last change"),
                         )
                     {
                         p.edit(Edit::Undo);
@@ -92,71 +93,71 @@ impl Mora {
             _ => Some(root),
         };
         if let Some(parent) = back {
-            m.section(icon::ARROW_LEFT, "Назад", parent);
+            m.section(icon::ARROW_LEFT, crate::i18n::tr("Назад", "Back"), parent);
         }
         match page {
             Section::Main | Section::Mix => {
                 for (key, name) in [
                     ("enabled", "AutoMix"),
-                    ("crossfadeEnabled", "Кроссфейд без AutoMix"),
-                    ("mixOnNext", "Переход по кнопке «Далее»"),
-                    ("respectAlbums", "Без пауз внутри альбома"),
+                    ("crossfadeEnabled", crate::i18n::tr("Кроссфейд без AutoMix", "Crossfade without AutoMix")),
+                    ("mixOnNext", crate::i18n::tr("Переход по кнопке «Далее»", "Transition on Next")),
+                    ("respectAlbums", crate::i18n::tr("Без пауз внутри альбома", "Gapless albums")),
                 ] {
                     changed |= toggle(m, &mut mix[key], name);
                 }
                 changed |= m.toggle(
-                    "Фоновый анализ только в простое",
+                    crate::i18n::tr("Фоновый анализ только в простое", "Analyze only when idle"),
                     &mut self.scan.power.only_idle,
                 );
                 m.separator();
-                m.section(icon::WAVE_SINE, "Стиль", Section::Style);
+                m.section(icon::WAVE_SINE, crate::i18n::tr("Стиль", "Style"), Section::Style);
                 m.section(icon::MAGIC_WAND, "DJ Lab", Section::Lab);
                 if self.player.last_transition.is_some() {
-                    m.section(icon::STAR, "Оценить последний переход", Section::Rate);
+                    m.section(icon::STAR, crate::i18n::tr("Оценить последний переход", "Rate last transition"), Section::Rate);
                 }
-                m.section(icon::SLIDERS_HORIZONTAL, "Сведение", Section::Blend);
+                m.section(icon::SLIDERS_HORIZONTAL, crate::i18n::tr("Сведение", "Mixing"), Section::Blend);
             }
             Section::Style => {
                 for (key, name) in [
-                    ("auto", "Авто"),
-                    ("smooth", "Плавный"),
-                    ("tight", "Короткий"),
+                    ("auto", crate::i18n::tr("Авто", "Auto")),
+                    ("smooth", crate::i18n::tr("Плавный", "Smooth")),
+                    ("tight", crate::i18n::tr("Короткий", "Short")),
                 ] {
                     changed |= pick(m, &mut mix["style"], key, name);
                 }
                 m.separator();
                 for (key, name) in [
-                    ("balanced", "Баланс"),
-                    ("chill", "Спокойный"),
-                    ("club", "Клубный"),
-                    ("chaos", "Хаос"),
+                    ("balanced", crate::i18n::tr("Баланс", "Balance")),
+                    ("chill", crate::i18n::tr("Спокойный", "Calm")),
+                    ("club", crate::i18n::tr("Клубный", "Club")),
+                    ("chaos", crate::i18n::tr("Хаос", "Chaos")),
                 ] {
                     changed |= pick(m, &mut mix["djProfile"], key, name);
                 }
             }
             Section::Lab => {
-                m.section(icon::VINYL_RECORD, "Клубные", Section::Group("upgraded"));
-                m.section(icon::SPARKLE, "Эффекты", Section::Group("new"));
+                m.section(icon::VINYL_RECORD, crate::i18n::tr("Клубные", "Club"), Section::Group("upgraded"));
+                m.section(icon::SPARKLE, crate::i18n::tr("Эффекты", "Effects"), Section::Group("new"));
             }
             Section::Group(group) => {
                 for (i, &(_, category, name, _)) in STYLES.iter().enumerate() {
                     if category == group {
-                        m.section(icon::WAVEFORM, name, Section::Effect(i));
+                        m.section(icon::WAVEFORM, automix::label(name), Section::Effect(i));
                     }
                 }
             }
             Section::Effect(index) => {
                 let (id, _, name, hint) = STYLES[index];
-                m.note(&format!("{name} · {hint}"));
+                m.note(&format!("{} · {}", automix::label(name), automix::label(hint)));
                 let mut enabled = dj_enabled(mix, id);
-                if m.toggle("Включён", &mut enabled) {
+                if m.toggle(crate::i18n::tr("Включён", "On"), &mut enabled) {
                     set_dj_enabled(mix, id, enabled);
                     changed = true;
                 }
                 if enabled {
                     if let Some(session) = self.player.local.as_mut().filter(|s| !s.transitioning) {
                         let picked = session.preferred_style == Some(id);
-                        if m.choice("На следующий переход", picked) {
+                        if m.choice(crate::i18n::tr("На следующий переход", "Next transition"), picked) {
                             session.preferred_style = (!picked).then_some(id);
                             changed = true;
                         }
@@ -170,7 +171,7 @@ impl Mora {
                         .iter()
                         .find(|s| plan["debug"]["djLab"]["style"] == s.0);
                     if let Some(name) = style.map(|s| s.2).or_else(|| plan["method"].as_str()) {
-                        m.note(name);
+                        m.note(automix::label(name));
                     }
                     let mut rate =
                         |icon: &str, title: &str, rating: Option<&str>, reason: Option<&str>| {
@@ -183,20 +184,20 @@ impl Mora {
                                 m.ui.memory_mut(|s| s.close_popup());
                             }
                         };
-                    rate(icon::THUMBS_UP, "Понравился", Some("good"), None);
-                    rate(icon::THUMBS_DOWN, "Не понравился", Some("bad"), None);
+                    rate(icon::THUMBS_UP, crate::i18n::tr("Понравился", "Liked it"), Some("good"), None);
+                    rate(icon::THUMBS_DOWN, crate::i18n::tr("Не понравился", "Disliked it"), Some("bad"), None);
                     for reason in store::REASONS {
-                        rate(icon::CHAT, reason, Some("bad"), Some(reason));
+                        rate(icon::CHAT, crate::i18n::label(reason), Some("bad"), Some(reason));
                     }
-                    rate(icon::X, "Снять оценку", None, None);
+                    rate(icon::X, crate::i18n::tr("Снять оценку", "Clear rating"), None, None);
                 }
             }
             Section::Blend => {
-                changed |= number(m, &mut mix["maxBlendSeconds"], 1..=60, "Перекрытие, с");
-                changed |= number(m, &mut mix["maxStretchPercent"], 0..=20, "Темп, %");
-                changed |= number(m, &mut mix["fallbackSeconds"], 0..=16, "Кроссфейд, с");
+                changed |= number(m, &mut mix["maxBlendSeconds"], 1..=60, crate::i18n::tr("Перекрытие, с", "Overlap, s"));
+                changed |= number(m, &mut mix["maxStretchPercent"], 0..=20, crate::i18n::tr("Темп, %", "Tempo, %"));
+                changed |= number(m, &mut mix["fallbackSeconds"], 0..=16, crate::i18n::tr("Кроссфейд, с", "Crossfade, s"));
                 let mut normalize = !mix["loudnessTarget"].is_null();
-                if m.toggle("Нормализация громкости", &mut normalize) {
+                if m.toggle(crate::i18n::tr("Нормализация громкости", "Volume normalization"), &mut normalize) {
                     mix["loudnessTarget"] = if normalize { json!(-16) } else { Value::Null };
                     changed = true;
                 }
@@ -204,16 +205,16 @@ impl Mora {
                     changed |= number(m, &mut mix["loudnessTarget"], -24..=-8, "LUFS");
                 }
                 for (key, name) in [
-                    ("eqHandoff", "Передача частот"),
-                    ("loopBridges", "Петли в аутро"),
-                    ("masterTempo", "Сохранять тональность"),
-                    ("djPhrasing", "Фразировка DJ"),
+                    ("eqHandoff", crate::i18n::tr("Передача частот", "Frequency handoff")),
+                    ("loopBridges", crate::i18n::tr("Петли в аутро", "Outro loops")),
+                    ("masterTempo", crate::i18n::tr("Сохранять тональность", "Preserve pitch")),
+                    ("djPhrasing", crate::i18n::tr("Фразировка DJ", "DJ phrasing")),
                 ] {
                     changed |= toggle(m, &mut mix[key], name);
                 }
-                changed |= pick(m, &mut mix["entryMode"], "preserve", "Сохранять начало");
-                changed |= pick(m, &mut mix["entryMode"], "smart", "Умный вход");
-                changed |= number(m, &mut mix["maxEntrySkipSeconds"], 0..=90, "Пропуск, с");
+                changed |= pick(m, &mut mix["entryMode"], "preserve", crate::i18n::tr("Сохранять начало", "Keep intro"));
+                changed |= pick(m, &mut mix["entryMode"], "smart", crate::i18n::tr("Умный вход", "Smart entry"));
+                changed |= number(m, &mut mix["maxEntrySkipSeconds"], 0..=90, crate::i18n::tr("Пропуск, с", "Skip, s"));
             }
             _ => {}
         }

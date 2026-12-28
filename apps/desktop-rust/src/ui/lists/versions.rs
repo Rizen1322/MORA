@@ -179,7 +179,7 @@ impl Versions {
         let items = candidates(&self.target, app.tracks.iter().filter(|t| !t.unsaved), 6);
         if !items.is_empty() || q.trim().is_empty() || !self.sources.contains(&true) {
             self.groups.push(Group {
-                title: "Ваши файлы",
+                title: crate::i18n::tr("Ваши файлы", "Your files"),
                 items,
                 pending: None,
                 note: String::new(),
@@ -213,7 +213,7 @@ impl Versions {
                 title: src.name(),
                 items: vec![],
                 pending: Some(rx),
-                note: "Ищем…".to_owned(),
+                note: crate::i18n::tr("Ищем…", "Searching…").to_owned(),
             })
         }
     }
@@ -223,14 +223,14 @@ impl Versions {
         let w = ui.available_width();
         let h = row(ui, w, 52.);
         let heading = h.min + vec2(0., 11.);
-        display(ui, heading, "Другая версия", 19., c.primary, w - 40.);
+        display(ui, heading, crate::i18n::tr("Другая версия", "Another version"), 19., c.primary, w - 40.);
         let mut name = format!("{} — {}", self.target.artist, self.target.title);
         if self.bound {
-            name.push_str(" · выбрана другая версия");
+            name.push_str(crate::i18n::tr(" · выбрана другая версия", " · alternate version selected"));
         }
         label(ui, h.min + vec2(0., 34.), &name, 13., c.text, w - 40.);
         let close = h.right_center() - vec2(16., 7.);
-        if icon_button(ui, close, "Закрыть", icon::X, 20., false).clicked() {
+        if icon_button(ui, close, crate::i18n::tr("Закрыть", "Close"), icon::X, 20., false).clicked() {
             return true;
         }
         let r = row(ui, w, 42.);
@@ -267,7 +267,7 @@ impl Versions {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(6.);
             for (i, (_, title)) in VARIANTS.iter().enumerate() {
-                if chip(ui, title, i == self.variant) && i != self.variant {
+                if chip(ui, crate::i18n::label(title), i == self.variant) && i != self.variant {
                     self.variant = i;
                     changed = true;
                 }
@@ -315,7 +315,7 @@ impl Versions {
             if group.items.is_empty() {
                 let r = row(ui, w, 24.);
                 let note = if group.note.is_empty() {
-                    "Ничего не нашлось"
+                    crate::i18n::tr("Ничего не нашлось", "Nothing found")
                 } else {
                     &group.note
                 };
@@ -350,22 +350,22 @@ impl Versions {
                     self.note.clear();
                 }
                 app.cover(line, t, r.min + Vec2::splat(6.), 48.);
-                let source = if group.title == "Ваши файлы" {
-                    "Медиатека"
+                let source = if group.title == crate::i18n::tr("Ваши файлы", "Your files") {
+                    crate::i18n::tr("Медиатека", "Library")
                 } else {
                     group.title
                 };
                 let mut artist = format!("{} · {source} · {}", t.artist, time(t.duration));
                 let delta = (t.duration - self.target.duration).round() as i32;
                 if t.duration > 0. && self.target.duration > 0. && delta.abs() >= 2 {
-                    artist.push_str(&format!(" ({delta:+} с)"));
+                    artist.push_str(&crate::i18n::format_tr!(" ({delta:+} с)", " ({delta:+} s)"));
                 }
                 let p = r.left_center() + vec2(66., 0.);
                 let width = w - 136.;
                 let tags = t.title.to_lowercase();
                 let tag = VARIANTS[1..].iter().find(|(k, _)| tags.contains(k));
                 let gap = if let Some((_, tag)) = tag {
-                    medium(line, p, tag, 11., c.soft, width);
+                    medium(line, p, crate::i18n::label(tag), 11., c.soft, width);
                     17.
                 } else {
                     10.
@@ -373,9 +373,9 @@ impl Versions {
                 bold(line, p - vec2(0., gap), &t.title, 14., c.primary, width);
                 label(line, p + vec2(0., gap), &artist, 12., c.text, width);
                 let (tip, ico) = if active {
-                    ("Остановить прослушивание", icon::PAUSE)
+                    (crate::i18n::tr("Остановить прослушивание", "Stop preview"), icon::PAUSE)
                 } else {
-                    ("Прослушать", icon::PLAY)
+                    (crate::i18n::tr("Прослушать", "Preview"), icon::PLAY)
                 };
                 let pos = r.right_center() - vec2(20., 0.);
                 if icon_button(line, pos, tip, ico, 18., active).clicked() {
@@ -424,8 +424,8 @@ impl Versions {
         ui.painter().hline(r.x_range(), r.top(), (1., c.line));
         if self.note.is_empty() {
             let line = |y, s| label(ui, r.min + vec2(0., y), s, 12., c.muted, w);
-            line(15., "Метки версий определены по названию.");
-            line(30., "Отсутствие цензуры не проверено.");
+            line(15., crate::i18n::tr("Метки версий определены по названию.", "Version labels are based on the title."));
+            line(30., crate::i18n::tr("Отсутствие цензуры не проверено.", "Explicit content has not been verified."));
         } else {
             label(ui, r.left_center(), &self.note, 12., c.text, w);
         }
@@ -437,7 +437,7 @@ impl Versions {
         let picked = self.chosen.is_some();
         let action =
             |r, ico, title| solid_button(ui, r, title, ico, title, ico == icon::PLAY, picked);
-        if action(left(a, 0.38), icon::PLAY, "Только сейчас")
+        if action(left(a, 0.38), icon::PLAY, crate::i18n::tr("Только сейчас", "Just this time"))
             && let Some(t) = self.chosen.take()
         {
             self.preview = None;
@@ -445,12 +445,12 @@ impl Versions {
             return true;
         }
         let bind = self.target.source.mixable()
-            && action(right(a, 0.38), icon::CHECK, "Использовать для этого трека");
-        if action(left(b, 0.44), icon::PLUS, "Добавить отдельно")
+            && action(right(a, 0.38), icon::CHECK, crate::i18n::tr("Использовать для этого трека", "Use for this track"));
+        if action(left(b, 0.44), icon::PLUS, crate::i18n::tr("Добавить отдельно", "Add separately"))
             && let Some(t) = &self.chosen
             && app.remember_track(t, true)
         {
-            self.note = format!("«{}» добавлен отдельно", t.title)
+            self.note = crate::i18n::format_tr!("«{}» добавлен отдельно", "“{}” added separately", t.title)
         }
         let restore = self.bound
             && solid_button(
@@ -458,7 +458,7 @@ impl Versions {
                 right(b, 0.44),
                 "restore",
                 icon::ARROW_COUNTER_CLOCKWISE,
-                "Вернуть исходную запись",
+                crate::i18n::tr("Вернуть исходную запись", "Restore original"),
                 false,
                 true,
             );
@@ -468,9 +468,9 @@ impl Versions {
                 Ok(()) => {
                     self.bound = bind;
                     self.note = if bind {
-                        "Версия выбрана. Лайки и плейлисты сохранены."
+                        crate::i18n::tr("Версия выбрана. Лайки и плейлисты сохранены.", "Version selected. Likes and playlists kept.")
                     } else {
-                        "Вернули исходную запись"
+                        crate::i18n::tr("Вернули исходную запись", "Original restored")
                     }
                     .to_owned();
                     if let Some(session) = app.player.local.as_mut() {

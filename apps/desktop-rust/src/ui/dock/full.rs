@@ -45,7 +45,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     top.left_center() + vec2(51., 5.),
-                    "Свернуть плеер",
+                    crate::i18n::tr("Свернуть плеер", "Minimize player"),
                     icon::CARET_DOWN,
                     22.,
                     false,
@@ -57,7 +57,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     top.right_center() + vec2(-168., 5.),
-                    "Очередь",
+                    crate::i18n::tr("Очередь", "Queue"),
                     icon::QUEUE,
                     22.,
                     self.shell.queue,
@@ -69,7 +69,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     top.right_center() + vec2(-214., 5.),
-                    "Оформление",
+                    crate::i18n::tr("Оформление", "Appearance"),
                     icon::PAINT_BRUSH,
                     20.,
                     false,
@@ -85,18 +85,18 @@ impl Mora {
                 let source = if let Some(r) = &self.player.radio {
                     r.choice.display_title()
                 } else if t.entry.is_some() {
-                    "Плейлист".into()
+                    crate::i18n::tr("Плейлист", "Playlist").into()
                 } else {
                     match &t.source {
                         library::Source::Remote(kind, _) => kind.name().into(),
                         library::Source::Spotify(_) => "Spotify".into(),
-                        _ => "Медиатека".into(),
+                        _ => crate::i18n::tr("Медиатека", "Library").into(),
                     }
                 };
                 ui.painter().text(
                     top.center_top() + vec2(0., 14.),
                     Align2::CENTER_CENTER,
-                    "Играет из",
+                    crate::i18n::tr("Играет из", "Playing from"),
                     FontId::proportional(12.),
                     colors.text,
                 );
@@ -118,7 +118,7 @@ impl Mora {
                     && icon_button(
                         ui,
                         pos2(text_right + 14., top.top() + 33.),
-                        "Отменить и вернуться к «Моей волне»",
+                        crate::i18n::tr("Отменить и вернуться к «Моей волне»", "Cancel and return to My Wave"),
                         icon::X,
                         14.,
                         false,
@@ -455,11 +455,11 @@ impl Mora {
             ui,
             badge + vec2(13., 0.),
             if self.player.loading() {
-                "Загружаю трек…"
+                crate::i18n::tr("Загружаю трек…", "Loading track…")
             } else if playing {
-                "Сейчас играет"
+                crate::i18n::tr("Сейчас играет", "Now playing")
             } else {
-                "На паузе"
+                crate::i18n::tr("На паузе", "Paused")
             },
             12.,
             c.text,
@@ -471,7 +471,7 @@ impl Mora {
         let p = pos2(x, r.top() + 30. + (1. - show) * 9.);
         let title_rect = title.rect.translate(p.to_vec2());
         let album = !t.album.is_empty();
-        let resp = hit(ui, title_rect, "track-album", "Открыть трек");
+        let resp = hit(ui, title_rect, "track-album", crate::i18n::tr("Открыть трек", "Open track"));
         let mut album_link = resp.clicked();
         let color = blend(c.primary, c.soft, motion::hover(&resp));
         let mut part = ui.new_child(UiBuilder::new().max_rect(r));
@@ -512,7 +512,7 @@ impl Mora {
                 ui,
                 rect(pos2(x + artist_width, y - 12.), album_width, 24.),
                 "track-album-name",
-                "Открыть альбом",
+                crate::i18n::tr("Открыть альбом", "Open album"),
             );
             album_link |= resp.clicked();
             label(
@@ -536,7 +536,7 @@ impl Mora {
         let Some(next) = self.player.queue.get(i) else {
             return;
         };
-        let resp = hit(ui, r, "next-track", "Открыть очередь");
+        let resp = hit(ui, r, "next-track", crate::i18n::tr("Открыть очередь", "Open queue"));
         let k = motion::hover(&resp);
         let mixing = self.player.local.as_ref().is_some_and(|s| s.transitioning);
         ui.painter().rect(
@@ -562,9 +562,9 @@ impl Mora {
             &row,
             p,
             if mixing {
-                "Уже входит в микс"
+                crate::i18n::tr("Уже входит в микс", "Already in the mix")
             } else {
-                "Далее"
+                crate::i18n::tr("Далее", "Next")
             },
             11.5,
             if mixing { c.glow } else { c.muted },
@@ -606,14 +606,14 @@ impl Mora {
             let start = plan["aExit"].as_f64().unwrap_or_default() as f32;
             let duration = plan["duration"].as_f64().unwrap_or_default();
             let eta = if active {
-                "сейчас".into()
+                crate::i18n::tr("сейчас", "now").into()
             } else {
-                format!("через {}", time((start - self.player.pos).max(0.)))
+                crate::i18n::format_tr!("через {}", "in {}", time((start - self.player.pos).max(0.)))
             };
             if duration < 0.05 {
                 format!("{} · {eta}", discord::style(plan))
             } else {
-                format!("{} · {:.1} с {eta}", discord::style(plan), duration)
+                crate::i18n::format_tr!("{} · {:.1} с {eta}", "{} · {:.1} s {eta}", discord::style(plan), duration)
             }
         })
     }
@@ -630,7 +630,7 @@ impl Mora {
         let ink = if data.is_some() { c.glow } else { c.muted };
         let txt = data
             .as_deref()
-            .unwrap_or("AutoMix · ожидает следующий трек");
+            .unwrap_or(crate::i18n::tr("AutoMix · ожидает следующий трек", "AutoMix · waiting for next track"));
         let width = (ui
             .painter()
             .layout_no_wrap(txt.into(), font("medium", 11.5), ink)
@@ -642,7 +642,7 @@ impl Mora {
             p.x += (w - width) * 0.5;
         }
         let r = rect(p - vec2(0., 12.), width, 24.);
-        let resp = hit(ui, r, "transition", "Настроить AutoMix");
+        let resp = hit(ui, r, "transition", crate::i18n::tr("Настроить AutoMix", "AutoMix settings"));
         let hover = motion::hover(&resp);
         ui.painter().rect(
             r,

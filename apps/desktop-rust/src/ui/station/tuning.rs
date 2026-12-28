@@ -4,11 +4,11 @@ use crate::catalog::yandex::tuning::{Group, Tuning};
 const HELP: &str = "Подбор Яндекса из вашего аккаунта. Новые настройки сразу обновят текущий трек и всю очередь волны.";
 
 fn options(group: &Group) -> impl Iterator<Item = (&str, &str)> {
-    std::iter::once(("", "По умолчанию")).chain(
+    std::iter::once(("", crate::i18n::tr("По умолчанию", "Default"))).chain(
         group
             .choices
             .iter()
-            .map(|(key, name)| (key.as_str(), name.as_str())),
+            .map(|(key, name)| (key.as_str(), crate::i18n::label(name))),
     )
 }
 
@@ -27,7 +27,7 @@ struct Grid {
 fn yandex_grid(ui: &Ui, state: &Tuning, w: f32) -> Grid {
     let c = palette(ui.ctx());
     let mut job =
-        text::LayoutJob::simple(HELP.into(), FontId::proportional(12.), c.muted, w.max(1.));
+        text::LayoutJob::simple(crate::i18n::label(HELP).into(), FontId::proportional(12.), c.muted, w.max(1.));
     job.sections[0].format.line_height = Some(19.8);
     let help = ui.painter().layout_job(job);
     let mut y = help.size().y + 20.;
@@ -119,7 +119,7 @@ impl Mora {
                     r,
                     "retry-yandex-tuning",
                     icon::ARROW_CLOCKWISE,
-                    "Повторить",
+                    crate::i18n::tr("Повторить", "Retry"),
                     false,
                     true,
                 ) {
@@ -127,9 +127,9 @@ impl Mora {
                 }
             } else {
                 let s = if self.tuning.loading() {
-                    "Получаем настройки Яндекса…"
+                    crate::i18n::tr("Получаем настройки Яндекса…", "Getting Yandex settings…")
                 } else {
-                    "Яндекс пока не вернул доступные настройки."
+                    crate::i18n::tr("Яндекс пока не вернул доступные настройки.", "Yandex hasn't returned any settings yet.")
                 };
                 label(ui, empty, s, 12., c.muted, w);
             }
@@ -143,7 +143,7 @@ impl Mora {
             medium(
                 ui,
                 frame.left_top() - vec2(0., 16.),
-                &group.name,
+                crate::i18n::label(&group.name),
                 12.,
                 c.text,
                 frame.width(),
@@ -205,14 +205,14 @@ impl Mora {
             colors.text,
         );
         let title = if narrow {
-            "Настроить\nзвучание"
+            crate::i18n::tr("Настроить\nзвучание", "Tune your\nsound")
         } else {
-            "Настроить звучание"
+            crate::i18n::tr("Настроить звучание", "Adjust sound")
         };
         let detail = if narrow {
-            "Сразу\nв эфир"
+            crate::i18n::tr("Сразу\nв эфир", "Go\nlive")
         } else {
-            "Сразу в эфир"
+            crate::i18n::tr("Сразу в эфир", "Go live")
         };
         ui.painter().text(
             top + vec2(if narrow { 22. } else { 26. }, 0.),
@@ -238,9 +238,9 @@ impl Mora {
         } else {
             let s = &mut self.wave_settings;
             for (name, y) in [
-                ("Энергия", 48.),
-                ("Характер", 162.),
-                ("Подбор для сведения", 276.),
+                (crate::i18n::tr("Энергия", "Energy"), 48.),
+                (crate::i18n::tr("Характер", "Variety"), 162.),
+                (crate::i18n::tr("Подбор для сведения", "Mix compatibility"), 276.),
             ] {
                 medium(ui, p + vec2(0., y), name, 13., colors.text, w);
             }
@@ -250,18 +250,18 @@ impl Mora {
                 "mood",
                 &mut s.mood,
                 &[
-                    (Mood::Calm, "Спокойнее"),
-                    (Mood::Normal, "В моём ритме"),
-                    (Mood::Energetic, "Бодрее"),
+                    (Mood::Calm, crate::i18n::tr("Спокойнее", "Calmer")),
+                    (Mood::Normal, crate::i18n::tr("В моём ритме", "My pace")),
+                    (Mood::Energetic, crate::i18n::tr("Бодрее", "Upbeat")),
                 ],
             );
             label(
                 ui,
                 p + vec2(0., 128.),
                 match s.mood {
-                    Mood::Calm => "Выдохнуть и замедлиться",
-                    Mood::Normal => "Знакомый ритм вашего дня",
-                    Mood::Energetic => "Добавить движения",
+                    Mood::Calm => crate::i18n::tr("Выдохнуть и замедлиться", "Take a breath and slow down"),
+                    Mood::Normal => crate::i18n::tr("Знакомый ритм вашего дня", "The familiar rhythm of your day"),
+                    Mood::Energetic => crate::i18n::tr("Добавить движения", "Get moving"),
                 },
                 12.,
                 colors.text,
@@ -273,18 +273,18 @@ impl Mora {
                 "diversity",
                 &mut s.diversity,
                 &[
-                    (Diversity::Familiar, "Любимое"),
-                    (Diversity::Balanced, "Вперемешку"),
-                    (Diversity::Discover, "Открытия"),
+                    (Diversity::Familiar, crate::i18n::tr("Любимое", "Favorites")),
+                    (Diversity::Balanced, crate::i18n::tr("Вперемешку", "Shuffle")),
+                    (Diversity::Discover, crate::i18n::tr("Открытия", "Discover")),
                 ],
             );
             label(
                 ui,
                 p + vec2(0., 242.),
                 match s.diversity {
-                    Diversity::Familiar => "Ближе к тому, что уже нравится",
-                    Diversity::Balanced => "Знакомые треки и новые находки",
-                    Diversity::Discover => "Больше музыки, которую вы ещё не слышали",
+                    Diversity::Familiar => crate::i18n::tr("Ближе к тому, что уже нравится", "More like the music you already love"),
+                    Diversity::Balanced => crate::i18n::tr("Знакомые треки и новые находки", "Familiar tracks and new discoveries"),
+                    Diversity::Discover => crate::i18n::tr("Больше музыки, которую вы ещё не слышали", "More music you haven't heard yet"),
                 },
                 12.,
                 colors.text,
@@ -312,7 +312,7 @@ impl Mora {
             medium(
                 ui,
                 area.left_center() + vec2(39., 0.),
-                "Для микса",
+                crate::i18n::tr("Для микса", "For mixing"),
                 12.,
                 if mix { colors.primary } else { colors.text },
                 w - 90.,
@@ -325,9 +325,9 @@ impl Mora {
                 ui,
                 p + vec2(0., 354.),
                 if mix {
-                    "Больше совместимых по ритму треков"
+                    crate::i18n::tr("Больше совместимых по ритму треков", "More tracks with compatible rhythms")
                 } else {
-                    "Подбор прежде всего по вашему вкусу"
+                    crate::i18n::tr("Подбор прежде всего по вашему вкусу", "Prioritize your taste in music")
                 },
                 12.,
                 colors.text,
@@ -388,8 +388,8 @@ fn tune_segment<T: Copy + PartialEq>(
                 0.18,
             )),
         );
-        let name = if name == "В моём ритме" && cell.width() < 94. {
-            "В моём\nритме"
+        let name = if name == crate::i18n::tr("В моём ритме", "My pace") && cell.width() < 94. {
+            crate::i18n::tr("В моём\nритме", "My\npace")
         } else {
             name
         };

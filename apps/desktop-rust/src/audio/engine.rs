@@ -363,7 +363,7 @@ impl Device {
             match Self::open(route, volume) {
                 Ok(device) => return Ok(device),
                 Err(error) if !warned => {
-                    let message = format!("{error}. Выберите другое устройство в панели «Звук».");
+                    let message = crate::i18n::format_tr!("{error}. Выберите другое устройство в панели «Звук».", "{error}. Choose another device in Sound.");
                     events
                         .send(json!({"type":"output_error","message":message}))
                         .map_err(|_| "player closed")?;

@@ -64,14 +64,14 @@ impl Lists {
         if let Some(b) = tracks.get(i + 1)
             && t.source.mixable()
             && b.source.mixable()
-            && menu.item(icon::WAVEFORM, "Переход к следующему треку")
+            && menu.item(icon::WAVEFORM, crate::i18n::tr("Переход к следующему треку", "Transition to next track"))
         {
             action = Some(Action::Phrase(i));
         }
         if list.native {
             for (to, icon, name) in [
-                (i.checked_sub(1), icon::ARROW_UP, "Выше"),
-                (Some(i + 1), icon::ARROW_DOWN, "Ниже"),
+                (i.checked_sub(1), icon::ARROW_UP, crate::i18n::tr("Выше", "Move up")),
+                (Some(i + 1), icon::ARROW_DOWN, crate::i18n::tr("Ниже", "Move down")),
             ] {
                 if let Some(other) = to.and_then(|j| tracks.get(j)?.entry.as_ref())
                     && menu.item(icon, name)
@@ -79,7 +79,7 @@ impl Lists {
                     action = Some(Action::Playlist(Change::Move(item, other.id)));
                 }
             }
-            if menu.item(icon::X, "Убрать из плейлиста") {
+            if menu.item(icon::X, crate::i18n::tr("Убрать из плейлиста", "Remove from playlist")) {
                 action = Some(Action::Playlist(Change::Remove(item)));
             }
         }
@@ -180,16 +180,16 @@ impl Mora {
             if menu::chip(
                 ui,
                 icon::MUSIC_NOTES,
-                "Все треки",
+                crate::i18n::tr("Все треки", "All tracks"),
                 !self.lists.has_selection(),
             )
             .clicked()
             {
                 view = Some(View::Library);
             }
-            menu::dropdown(ui, "Плейлисты", 268., |m| {
+            menu::dropdown(ui, crate::i18n::tr("Плейлисты", "Playlists"), 268., |m| {
                 if m.page() == menu::Section::Smart {
-                    m.section(icon::ARROW_LEFT, "Назад", menu::Section::Main);
+                    m.section(icon::ARROW_LEFT, crate::i18n::tr("Назад", "Back"), menu::Section::Main);
                     if let Ok(lists) = self.store.smart_lists() {
                         for list in lists {
                             if m.item(icon::SPARKLE, &list.list.name) {
@@ -199,7 +199,7 @@ impl Mora {
                         }
                     }
                     m.separator();
-                    m.note("Добавить по шаблону");
+                    m.note(crate::i18n::tr("Добавить по шаблону", "Add from template"));
                     for preset in Smart::presets() {
                         if m.item(icon::PLUS, &preset.list.name) {
                             match self.store.save_smart(&preset) {
@@ -210,11 +210,11 @@ impl Mora {
                         }
                     }
                 } else {
-                    if m.item(icon::MUSIC_NOTES_PLUS, "Новый плейлист") {
+                    if m.item(icon::MUSIC_NOTES_PLUS, crate::i18n::tr("Новый плейлист", "New playlist")) {
                         self.lists.new_playlist(vec![]);
                         return Some(());
                     }
-                    m.section(icon::SPARKLE, "Умные плейлисты", menu::Section::Smart);
+                    m.section(icon::SPARKLE, crate::i18n::tr("Умные плейлисты", "Smart playlists"), menu::Section::Smart);
                     if !self.shell.playlists.is_empty() {
                         m.separator();
                     }
@@ -227,26 +227,25 @@ impl Mora {
                 }
                 None
             });
-            if let Some(folders) = menu::dropdown(ui, "Добавить", 218., |m| {
-                if m.item(icon::FOLDER, "Папки") {
+            if let Some(folders) = menu::dropdown(ui, crate::i18n::tr("Добавить", "Add"), 218., |m| {
+                if m.item(icon::FOLDER, crate::i18n::tr("Папки", "Folders")) {
                     return Some(true);
                 }
-                m.item(icon::FILE_AUDIO, "Файлы").then_some(false)
+                m.item(icon::FILE_AUDIO, crate::i18n::tr("Файлы", "Files")).then_some(false)
             }) {
                 self.choose_music(ui.ctx(), folders);
             }
             for (target, icon, name) in [
-                (View::History, icon::CLOCK_COUNTER_CLOCKWISE, "История"),
-                (View::Dislikes, icon::HEART_BREAK, "Не нравится"),
-                (View::Offline, icon::HARD_DRIVE, "На устройстве"),
+                (View::History, icon::CLOCK_COUNTER_CLOCKWISE, crate::i18n::tr("История", "History")),
+                (View::Dislikes, icon::HEART_BREAK, crate::i18n::tr("Не нравится", "Dislike")),
+                (View::Offline, icon::HARD_DRIVE, crate::i18n::tr("На устройстве", "On device")),
             ] {
                 if menu::chip(ui, icon, name, self.lists.view.same_list(&target)).clicked() {
                     view = Some(target);
                 }
             }
             if self.scan.remaining() > 0 {
-                ui.weak(format!(
-                    "Осталось проанализировать · {}",
+                ui.weak(crate::i18n::format_tr!("Осталось проанализировать · {}", "Left to analyze · {}",
                     self.scan.remaining()
                 ));
             }
@@ -262,18 +261,18 @@ impl Mora {
             let mut deleted = false;
             ui.horizontal_wrapped(|ui| {
                 ui.strong(&p.list.name);
-                if menu::chip(ui, icon::ARROW_CLOCKWISE, "Обновить", false).clicked() {
+                if menu::chip(ui, icon::ARROW_CLOCKWISE, crate::i18n::tr("Обновить", "Refresh"), false).clicked() {
                     self.results = p.select(&self.tracks);
                 }
-                if menu::chip(ui, icon::PLAY, "Слушать", false).clicked() {
+                if menu::chip(ui, icon::PLAY, crate::i18n::tr("Слушать", "Play"), false).clicked() {
                     self.results = p.select(&self.tracks);
                     if !self.results.is_empty() {
                         self.player.start(self.results.clone(), 0)
                     }
                 }
                 if p.list.native
-                    && menu::dropdown(ui, "Удалить", 266., |m| {
-                        m.item(icon::TRASH, "Удалить умный плейлист").then_some(())
+                    && menu::dropdown(ui, crate::i18n::tr("Удалить", "Delete"), 266., |m| {
+                        m.item(icon::TRASH, crate::i18n::tr("Удалить умный плейлист", "Delete smart playlist")).then_some(())
                     })
                     .is_some()
                 {

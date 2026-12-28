@@ -32,9 +32,9 @@ impl Channel {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Own => "Медиатека",
-            Self::Online => "Онлайн-радио",
-            Self::Yandex => "Яндекс",
+            Self::Own => crate::i18n::tr("Медиатека", "Library"),
+            Self::Online => crate::i18n::tr("Онлайн-радио", "Online radio"),
+            Self::Yandex => crate::i18n::tr("Яндекс", "Yandex"),
             Self::Spotify => "Spotify",
         }
     }
@@ -53,9 +53,9 @@ impl Choice {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(format!("Волна по артисту «{artist}»"))
+            Some(crate::i18n::format_tr!("Волна по артисту «{artist}»", "Wave for “{artist}”"))
         } else if let Some(seed) = &self.seed {
-            Some(format!("Похожее на «{}»", seed.title))
+            Some(crate::i18n::format_tr!("Похожее на «{}»", "Similar to “{}”", seed.title))
         } else {
             None
         }
@@ -63,7 +63,7 @@ impl Choice {
 
     pub fn display_title(&self) -> String {
         self.station_label()
-            .unwrap_or_else(|| "Моя волна".into())
+            .unwrap_or_else(|| crate::i18n::tr("Моя волна", "My Wave").into())
     }
 }
 pub struct Session {
@@ -302,7 +302,7 @@ impl Mora {
                         };
                         anyhow::ensure!(
                             !seeds.is_empty(),
-                            "Отметьте любимые песни или включите радио по треку"
+                            "{}", crate::i18n::tr("Отметьте любимые песни или включите радио по треку", "Like some songs or start track radio")
                         );
                         let (resolved, mut pool) = online::candidates(&accounts, &seeds).await?;
                         if station {
@@ -316,7 +316,7 @@ impl Mora {
                         taste.rank(pool, &seen)
                     }
                     Channel::Spotify => {
-                        let api = spotify.ok_or_else(|| anyhow::anyhow!("Войдите в Spotify"))?;
+                        let api = spotify.ok_or_else(|| anyhow::anyhow!("{}", crate::i18n::tr("Войдите в Spotify", "Sign in to Spotify")))?;
                         let mut items = api.radio(anchor, queue.len()).await?;
                         online::filter_artists(&mut items, &library);
                         taste.rank(items, &seen)
@@ -326,7 +326,7 @@ impl Mora {
             };
             let result = match tokio::time::timeout(WEAK, load).await {
                 Ok(r) => r.map_err(|e| e.to_string()),
-                Err(_) => Err("Слабое подключение к источнику".into()),
+                Err(_) => Err(crate::i18n::tr("Слабое подключение к источнику", "Weak connection to source").into()),
             };
             let _ = tx.send(Reply::Results(result));
         });
@@ -373,7 +373,7 @@ impl Mora {
             self.status.clear();
             return;
         }
-        self.status = "Подбираем треки…".into();
+        self.status = crate::i18n::tr("Подбираем треки…", "Picking tracks…").into();
         let (rx, task) = self.radio_job(self.choice.clone(), &[], true, vec![]);
         self.preview_task = task;
         self.pending = Some(rx);
@@ -460,9 +460,6 @@ impl Mora {
             session.pending = None;
             session.loading = None;
             fallback = self.local_wave(&self.player.queue[..index], true);
-            if !fallback.is_empty() {
-                self.player.error.push_str(" · продолжаем локально");
-            }
         }
         self.player.unavailable(index, fallback);
     }
@@ -586,7 +583,7 @@ impl Mora {
                     self.player.start(fallback, 0);
                     radio.retry = now + RETRY;
                     radio.pending = None;
-                    self.player.error = "Слабая сеть · играют локальные треки".into();
+                    self.player.error = crate::i18n::tr("Слабая сеть · играют локальные треки", "Weak connection · playing local tracks").into();
                 }
             }
         } else {
@@ -601,7 +598,7 @@ impl Mora {
         if let Some(rx) = &radio.pending {
             let received = match rx.try_recv() {
                 Ok(Reply::Results(r)) => Some(r),
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("Запрос прерван".into())),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(crate::i18n::tr("Запрос прерван", "Request interrupted").into())),
                 _ => None,
             };
             if let Some(mut result) = received {
@@ -638,8 +635,8 @@ impl Mora {
                         radio.replace_current = false;
                         self.player.error = other
                             .err()
-                            .map(|error| format!("Не удалось продолжить волну · {error}"))
-                            .unwrap_or_else(|| "В Spotify пока нет новых треков для волны".into());
+                            .map(|error| crate::i18n::format_tr!("Не удалось продолжить волну · {error}", "Could not continue My Wave · {error}"))
+                            .unwrap_or_else(|| crate::i18n::tr("В Spotify пока нет новых треков для волны", "No new tracks for My Wave on Spotify yet").into());
                         radio.retry = now + RETRY;
                     }
                     other => {
@@ -967,6 +964,37 @@ mod tests {
         }
         m.player.finish_track();
         assert!(m.player.current().is_none());
+    }
+
+    #[test]
+    fn unavailable_soundcloud_tracks_cannot_drain_a_refilling_queue() {
+        use crate::spotify::Repeat;
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            let mut m = app();
+            let track = Catalog::SoundCloud.track("12345", "Unavailable").unwrap();
+            m.player.start(vec![track.clone()], 0);
+            m.player.repeat = repeat;
+            m.player.radio = Some(Session::new(Choice::default()));
+            // The station may return the same recommendation before each failure.
+            for _ in 0..3 {
+                m.player.queue.push(track.clone());
+                m.player.error = "SoundCloud".into();
+                m.recover_unavailable(0);
+            }
+            assert!(m.player.paused && m.player.dormant && !m.player.loading());
+            assert!(m.player.error.contains("SoundCloud"));
+            for _ in 0..5 {
+                m.refill_wave();
+                assert!(m.player.tick(&m.store, &mut m.tracks).is_none());
+            }
+            assert_eq!(m.player.queue.len(), 2);
+            assert!(m.player.take_history().is_empty());
+            m.player.toggle();
+            assert!(!m.player.paused && !m.player.dormant && m.player.error.is_empty());
+            m.recover_unavailable(0);
+            assert!(!m.player.paused);
+            assert_eq!(m.player.queue.len(), 1);
+        }
     }
 
     #[test]

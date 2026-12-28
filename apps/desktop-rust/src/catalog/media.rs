@@ -13,6 +13,7 @@ const LIMIT: u64 = 128 * 1024 * 1024;
 
 pub struct Media {
     response: Response,
+    prefix: Vec<u8>,
     segments: Option<tokio::sync::mpsc::Receiver<Result<Response>>>,
     spool: File,
     length: Option<u64>,
@@ -28,10 +29,15 @@ impl Media {
         let length = response.content_length();
         ensure!(
             length.is_none_or(|n| n > 0 && n <= LIMIT),
-            "Пустой или слишком большой трек"
+            "{}",
+            crate::i18n::tr(
+                "Пустой или слишком большой трек",
+                "Track is empty or too large"
+            )
         );
         Ok(Self {
             response,
+            prefix: Vec::new(),
             segments: None,
             spool: tempfile::tempfile()?,
             length,
@@ -53,7 +59,38 @@ impl Media {
         source.segments = Some(rest);
         Ok(source)
     }
+    // A CDN can send 200 and then stall. Verify body progress before committing
+    // to this URL so the resolver can still try a different stream.
+    pub(crate) async fn prime(mut self) -> Result<Self> {
+        let content_type = self
+            .response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        ensure!(
+            !content_type.starts_with("text/") && !content_type.contains("json"),
+            crate::i18n::tr("Источник не вернул аудио", "Source did not return audio")
+        );
+        while self.prefix.len() < 1024 {
+            let Some(bytes) = self.response.chunk().await.map_err(|e| e.without_url())? else {
+                ensure!(
+                    !self.prefix.is_empty(),
+                    crate::i18n::tr("Пустой аудиопоток", "Empty audio stream")
+                );
+                break;
+            };
+            self.prefix.extend_from_slice(&bytes);
+        }
+        Ok(self)
+    }
+
     fn receive(&mut self) -> io::Result<()> {
+        if !self.prefix.is_empty() {
+            let bytes = std::mem::take(&mut self.prefix);
+            return self.append(&bytes);
+        }
         let bytes = tokio::runtime::Handle::current().block_on(async {
             loop {
                 if self.stop.load(Ordering::Relaxed) {
@@ -62,7 +99,12 @@ impl Media {
                 if let Ok(result) =
                     tokio::time::timeout(Duration::from_millis(250), self.response.chunk()).await
                 {
-                    return result.map_err(|_| io::Error::other("Источник прервал передачу"));
+                    return result.map_err(|_| {
+                        io::Error::other(crate::i18n::tr(
+                            "Источник прервал передачу",
+                            "Source interrupted the transfer",
+                        ))
+                    });
                 }
             }
         })?;
@@ -81,20 +123,34 @@ impl Media {
                     }
                 })?;
                 if let Some(response) = part {
-                    self.response =
-                        response.map_err(|_| io::Error::other("Не удалось загрузить сегмент"))?;
+                    self.response = response.map_err(|_| {
+                        io::Error::other(crate::i18n::tr(
+                            "Не удалось загрузить сегмент",
+                            "Could not load segment",
+                        ))
+                    })?;
                     return Ok(());
                 }
                 self.segments = None;
             }
             if self.received == 0 || self.length.is_some_and(|len| self.received != len) {
-                return Err(io::Error::other("Неполный трек"));
+                return Err(io::Error::other(crate::i18n::tr(
+                    "Неполный трек",
+                    "Incomplete track",
+                )));
             }
             self.length = Some(self.received);
             return Ok(());
         };
+        self.append(&bytes)
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.received + bytes.len() as u64 > LIMIT {
-            return Err(io::Error::other("Слишком большой трек"));
+            return Err(io::Error::other(crate::i18n::tr(
+                "Слишком большой трек",
+                "Track too large",
+            )));
         }
         if self.head_len < 8 {
             let take = bytes.len().min(8 - self.head_len);
@@ -105,7 +161,7 @@ impl Media {
             }
         }
         self.spool.seek(SeekFrom::End(0))?;
-        self.spool.write_all(&bytes)?;
+        self.spool.write_all(bytes)?;
         self.received += bytes.len() as u64;
         Ok(())
     }
@@ -139,7 +195,12 @@ impl Seek for Media {
                 self.length.unwrap().checked_add_signed(offset)
             }
         }
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Неверная позиция"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::i18n::tr("Неверная позиция", "Invalid position"),
+            )
+        })?;
         Ok(self.position)
     }
 }
@@ -152,4 +213,62 @@ impl mora_decode::MediaSource for Media {
     fn byte_len(&self) -> Option<u64> {
         self.length
     }
+}
+
+#[tokio::test]
+async fn a_success_status_without_body_bytes_is_not_a_ready_stream() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read(&mut [0u8; 1024]).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\n")
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let response = client.get(format!("http://{addr}/")).send().await.unwrap();
+    let media = Media::new(response, Arc::default()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), media.prime())
+            .await
+            .is_err()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn priming_preserves_the_body_and_rejects_error_pages() {
+    let bytes = vec![3; 4096];
+    let response = hyper::Response::builder()
+        .header("Content-Length", bytes.len())
+        .body(bytes.clone())
+        .unwrap()
+        .into();
+    let mut media = Media::new(response, Arc::default())
+        .unwrap()
+        .prime()
+        .await
+        .unwrap();
+    let mut decoded = Vec::new();
+    media.read_to_end(&mut decoded).unwrap();
+    assert_eq!(decoded, bytes);
+    let response = hyper::Response::builder()
+        .header("Content-Type", "text/html")
+        .body(b"error".to_vec())
+        .unwrap()
+        .into();
+    assert!(
+        Media::new(response, Arc::default())
+            .unwrap()
+            .prime()
+            .await
+            .is_err()
+    );
 }

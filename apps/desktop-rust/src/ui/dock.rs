@@ -240,7 +240,7 @@ impl Mora {
                     let (resp, painter) = ui.allocate_painter(pill.size(), Sense::click());
                     let resp = resp
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Открыть текст песни");
+                        .on_hover_text(crate::i18n::tr("Открыть текст песни", "Open lyrics"));
                     let bg = Color32::from_rgba_unmultiplied(c.panel.r(), c.panel.g(), c.panel.b(), 235);
                     let fg = blend(c.soft, c.primary, motion::hover(&resp));
                     let rect_local = resp.rect;
@@ -413,7 +413,7 @@ impl Mora {
             label(
                 ui,
                 rect.left_center() - vec2(0., 8.),
-                "Далее",
+                crate::i18n::tr("Далее", "Next"),
                 11.,
                 c.muted,
                 rect.width(),
@@ -433,7 +433,7 @@ impl Mora {
         if icon_button(
             ui,
             end - vec2(queue, 0.),
-            "Очередь",
+            crate::i18n::tr("Очередь", "Queue"),
             icon::QUEUE,
             20.,
             self.shell.queue,
@@ -448,7 +448,7 @@ impl Mora {
         if icon_button(
             ui,
             end - vec2(41., 0.),
-            "Развернуть плеер",
+            crate::i18n::tr("Развернуть плеер", "Expand player"),
             icon::ARROWS_OUT_SIMPLE,
             18.,
             false,
@@ -470,9 +470,9 @@ impl Mora {
             ui,
             p,
             if liked {
-                "Убрать из любимого"
+                crate::i18n::tr("Убрать из любимого", "Remove from Favorites")
             } else {
-                "В любимое"
+                crate::i18n::tr("В любимое", "Add to Favorites")
             },
             icon::HEART,
             20.,
@@ -486,7 +486,7 @@ impl Mora {
             && icon_button(
                 ui,
                 p + vec2(38., 0.),
-                "Режим вечеринки и караоке",
+                crate::i18n::tr("Режим вечеринки и караоке", "Party mode and karaoke"),
                 icon::TEXT_AA,
                 20.,
                 self.lyrics.open,
@@ -499,7 +499,7 @@ impl Mora {
         let menu = icon_button(
             ui,
             p + vec2(if full { 76. } else { 37. }, 0.),
-            "Ещё",
+            crate::i18n::tr("Ещё", "More"),
             icon::DOTS_THREE,
             21.,
             false,

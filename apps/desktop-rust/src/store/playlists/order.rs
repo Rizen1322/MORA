@@ -14,7 +14,7 @@ impl Store {
         )?;
         ensure!(
             ids.len() == count && ids.len() == unique.len(),
-            "Состав плейлиста изменился"
+            "{}", crate::i18n::tr("Состав плейлиста изменился", "Playlist contents changed")
         );
         {
             let mut update =
@@ -22,7 +22,7 @@ impl Store {
             for (position, id) in ids.iter().enumerate() {
                 ensure!(
                     update.execute(params![position, list.id, id])? == 1,
-                    "Трек не найден в плейлисте"
+                    "{}", crate::i18n::tr("Трек не найден в плейлисте", "Track not found in playlist")
                 );
             }
         }
@@ -31,7 +31,7 @@ impl Store {
                 "UPDATE playlists SET updated_at=? WHERE id=?",
                 params![now(), list.id]
             )? == 1,
-            "Плейлист не найден"
+            "{}", crate::i18n::tr("Плейлист не найден", "Playlist not found")
         );
         tx.commit()?;
         Ok(())

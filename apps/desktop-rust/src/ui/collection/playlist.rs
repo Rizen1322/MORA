@@ -37,45 +37,45 @@ fn actions(
         if items.item(
             icon::PUSH_PIN,
             if pinned {
-                "Открепить от боковой панели"
+                crate::i18n::tr("Открепить от боковой панели", "Unpin from sidebar")
             } else {
-                "Закрепить на боковой панели"
+                crate::i18n::tr("Закрепить на боковой панели", "Pin to sidebar")
             },
         ) {
             action = Some(Action::Pin);
         }
         if list.native {
-            if items.item(icon::PENCIL_SIMPLE, "Переименовать") {
+            if items.item(icon::PENCIL_SIMPLE, crate::i18n::tr("Переименовать", "Rename")) {
                 action = Some(Action::Rename);
             }
             if tracks > 1
                 && items.item(
                     icon::LIST_NUMBERS,
                     if arranging {
-                        "Готово"
+                        crate::i18n::tr("Готово", "Done")
                     } else {
-                        "Изменить порядок"
+                        crate::i18n::tr("Изменить порядок", "Reorder")
                     },
                 )
             {
                 action = Some(Action::Arrange);
             }
-        } else if items.item(icon::COPY, "Создать копию в MORA") {
+        } else if items.item(icon::COPY, crate::i18n::tr("Создать копию в MORA", "Copy to MORA")) {
             action = Some(Action::Copy);
         }
-        if tracks > 1 && items.item(icon::EXPORT, "Экспорт DJ-микса") {
+        if tracks > 1 && items.item(icon::EXPORT, crate::i18n::tr("Экспорт DJ-микса", "Export DJ mix")) {
             action = Some(Action::Export);
         }
-        if tracks > 0 && !arranging && items.item(icon::CHECKS, "Выбрать треки") {
+        if tracks > 0 && !arranging && items.item(icon::CHECKS, crate::i18n::tr("Выбрать треки", "Select tracks")) {
             action = Some(Action::Select);
         }
         items.section(icon::WAVEFORM, "AutoMix", menu::Section::Mix);
-        if items.item(icon::FILE_ARROW_DOWN, "Экспортировать JSON") {
+        if items.item(icon::FILE_ARROW_DOWN, crate::i18n::tr("Экспортировать JSON", "Export JSON")) {
             action = Some(Action::Json);
         }
         if list.native {
             items.separator();
-            if items.item(icon::TRASH, "Удалить плейлист") {
+            if items.item(icon::TRASH, crate::i18n::tr("Удалить плейлист", "Delete playlist")) {
                 action = Some(Action::Delete);
             }
         }
@@ -162,7 +162,7 @@ impl Mora {
         let back = row(ui, 128., 24.);
         let resp = hit(ui, back, "all-playlists", "");
         let ink = blend(c.muted, c.primary, motion::hover(&resp));
-        label(ui, back.left_center(), "Все плейлисты", 12., ink, 98.);
+        label(ui, back.left_center(), crate::i18n::tr("Все плейлисты", "All playlists"), 12., ink, 98.);
         glyph(
             ui,
             back.left_center() + vec2(103., 0.),
@@ -205,13 +205,13 @@ impl Mora {
         }
         let p = hero.min + vec2(indent, 40.);
         let width = w - indent;
-        medium(ui, p, "П Л Е Й Л И С Т", 10., c.muted, width);
+        medium(ui, p, crate::i18n::tr("П Л Е Й Л И С Т", "P L A Y L I S T"), 10., c.muted, width);
         let size = (ui.ctx().screen_rect().width() * 0.046).clamp(30., 64.);
         heading(ui, p + vec2(0., 59.), &list.name, size, c.primary, width);
         label(
             ui,
             p + vec2(0., 121.),
-            "Собрано вами. Звучит по-особенному.",
+            crate::i18n::tr("Собрано вами. Звучит по-особенному.", "Made by you. Sounds like you."),
             14.,
             c.text,
             width,
@@ -226,7 +226,7 @@ impl Mora {
         let mut start = None;
         let mut action = None;
         let center = hero.left_bottom() + vec2(26., -46.);
-        for (i, glyph, hint) in [(0, icon::PLAY, "Слушать"), (1, icon::SHUFFLE, "Вперемешку")]
+        for (i, glyph, hint) in [(0, icon::PLAY, crate::i18n::tr("Слушать", "Play")), (1, icon::SHUFFLE, crate::i18n::tr("Вперемешку", "Shuffle"))]
         {
             let p = center + vec2(60. * i as f32, 0.);
             let area = Rect::from_center_size(p, Vec2::splat(52.));
@@ -265,7 +265,7 @@ impl Mora {
             if compact {
                 ""
             } else {
-                "Собрать микс"
+                crate::i18n::tr("Собрать микс", "Create mix")
             },
             false,
             count > 1,
@@ -281,7 +281,7 @@ impl Mora {
             if compact {
                 ""
             } else {
-                "Экспорт DJ-микса"
+                crate::i18n::tr("Экспорт DJ-микса", "Export DJ mix")
             },
             false,
             count > 1,
@@ -290,12 +290,12 @@ impl Mora {
         }
         if compact {
             ui.interact(mix, ui.id().with("mix-tip"), Sense::hover())
-                .on_hover_text("Собрать микс");
+                .on_hover_text(crate::i18n::tr("Собрать микс", "Create mix"));
             ui.interact(export, ui.id().with("export-tip"), Sense::hover())
-                .on_hover_text("Экспорт DJ-микса");
+                .on_hover_text(crate::i18n::tr("Экспорт DJ-микса", "Export DJ mix"));
         }
         let more = rect(export.right_top() + vec2(10., 0.), 88., 34.);
-        let more_resp = hit(ui, more, "playlist-more", "Действия с плейлистом");
+        let more_resp = hit(ui, more, "playlist-more", crate::i18n::tr("Действия с плейлистом", "Playlist actions"));
         let popup = more_resp.id.with("popup");
         if more_resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
@@ -317,7 +317,7 @@ impl Mora {
         bold(
             ui,
             more.left_center() + vec2(41., 0.),
-            "Ещё",
+            crate::i18n::tr("Ещё", "More"),
             13.,
             c.primary,
             42.,
@@ -340,7 +340,7 @@ impl Mora {
                 rect(more.right_top() + vec2(8., 0.), 94., 34.),
                 "playlist-done",
                 icon::CHECK,
-                "Готово",
+                crate::i18n::tr("Готово", "Done"),
                 false,
                 true,
             )
@@ -385,12 +385,12 @@ impl Mora {
             bold(
                 ui,
                 title.left_center(),
-                "У каждой истории есть первый трек",
+                crate::i18n::tr("У каждой истории есть первый трек", "Every story starts with a track"),
                 22.,
                 c.primary,
                 w,
             );
-            ui.label(RichText::new("Добавьте музыку через меню «⋯» у трека.").color(c.text));
+            ui.label(RichText::new(crate::i18n::tr("Добавьте музыку через меню «⋯» у трека.", "Add music from the ⋯ menu on a track.")).color(c.text));
             ui.add_space(16.);
             let choose = row(ui, 244., 42.);
             if solid_button(
@@ -398,7 +398,7 @@ impl Mora {
                 choose,
                 "choose-saved",
                 icon::ARROW_UP_RIGHT,
-                "Выбрать из сохранённых",
+                crate::i18n::tr("Выбрать из сохранённых", "Choose from saved tracks"),
                 false,
                 true,
             ) {
@@ -451,18 +451,18 @@ impl Mora {
         }
         let active = self.scan.preparing(&list.id);
         let action = if active {
-            "Отменить подготовку"
+            crate::i18n::tr("Отменить подготовку", "Cancel preparation")
         } else if done == total && total > 0 {
-            "Проверить ещё раз"
+            crate::i18n::tr("Проверить ещё раз", "Check again")
         } else {
-            "Подготовить плейлист"
+            crate::i18n::tr("Подготовить плейлист", "Prepare playlist")
         };
         let icon = if active { icon::X } else { icon::WAVEFORM };
         if total == 0 {
             menu.ui.add_enabled_ui(false, |ui| {
                 ui.label(RichText::new(action).size(14.));
             });
-            menu.note("Для анализа нужны доступные на устройстве треки с поддержкой AutoMix.");
+            menu.note(crate::i18n::tr("Для анализа нужны доступные на устройстве треки с поддержкой AutoMix.", "Analysis requires tracks available on this device that support AutoMix."));
             return;
         }
         if menu.item(icon, action) {
@@ -474,7 +474,7 @@ impl Mora {
             }
             menu.ui.ctx().request_repaint();
         }
-        menu.note(&format!("Анализ · готово {done} из {total}"));
+        menu.note(&crate::i18n::format_tr!("Анализ · готово {done} из {total}", "Analysis · {done} of {total} ready"));
     }
 
     fn reorder_rows(&mut self, ui: &mut Ui, list: &Playlist) {
@@ -540,8 +540,8 @@ impl Mora {
                 r.width() - 185.,
             );
             for (to, x, glyph, name) in [
-                (i.checked_sub(1), 62., icon::ARROW_UP, "Выше"),
-                ((i + 1 < n).then_some(i + 1), 22., icon::ARROW_DOWN, "Ниже"),
+                (i.checked_sub(1), 62., icon::ARROW_UP, crate::i18n::tr("Выше", "Move up")),
+                ((i + 1 < n).then_some(i + 1), 22., icon::ARROW_DOWN, crate::i18n::tr("Ниже", "Move down")),
             ] {
                 let p = r.right_center() - vec2(x, 0.);
                 if let Some(j) = to {

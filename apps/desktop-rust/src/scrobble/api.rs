@@ -34,7 +34,7 @@ pub(super) struct PermanentHttpError(pub(super) u16);
 
 impl std::fmt::Display for PermanentHttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Ошибка сервиса · HTTP {}", self.0)
+        write!(f, "{}", crate::i18n::format_tr!("Ошибка сервиса · HTTP {}", "Service error · HTTP {}", self.0))
     }
 }
 
@@ -44,20 +44,20 @@ async fn send(request: RequestBuilder) -> Result<Value> {
     let response = request
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("Нет связи с сервисом"))?;
+        .map_err(|_| anyhow::anyhow!("{}", crate::i18n::tr("Нет связи с сервисом", "Cannot reach service")))?;
     let status = response.status();
     if matches!(status.as_u16(), 400 | 404 | 422) {
         return Err(PermanentHttpError(status.as_u16()).into());
     }
     ensure!(
         status.is_success(),
-        "Ошибка сервиса · HTTP {}",
+        "{}", crate::i18n::format_tr!("Ошибка сервиса · HTTP {}", "Service error · HTTP {}",
         status.as_u16()
-    );
+    ));
     let data = crate::catalog::read_json(response).await?;
     ensure!(
         data["error"].is_null() && data["status"] != "error",
-        "Сервис отклонил запрос. Проверьте авторизацию."
+        "{}", crate::i18n::tr("Сервис отклонил запрос. Проверьте авторизацию.", "Service rejected the request. Check authorization.")
     );
     Ok(data)
 }
@@ -71,7 +71,7 @@ pub(super) async fn validate(account: Account, save: bool) -> Result<Response> {
                     .header("Authorization", format!("Token {token}")),
             )
             .await?;
-            ensure!(v["valid"] == true, "ListenBrainz отклонил токен");
+            ensure!(v["valid"] == true, "{}", crate::i18n::tr("ListenBrainz отклонил токен", "ListenBrainz rejected the token"));
             v["user_name"].as_str().unwrap_or_default().to_owned()
         }
         Account::Lastfm {
@@ -89,7 +89,7 @@ pub(super) async fn validate(account: Account, save: bool) -> Result<Response> {
             .await?;
             data["user"]["name"]
                 .as_str()
-                .context("Проверьте ключ сессии Last.fm")?
+                .context(crate::i18n::tr("Проверьте ключ сессии Last.fm", "Check your Last.fm session key"))?
                 .to_owned()
         }
     };
@@ -118,7 +118,7 @@ pub(super) async fn authorize(
         let session = data["session"]["key"]
             .as_str()
             .filter(|v| !v.is_empty())
-            .context("Подтвердите доступ на Last.fm")?;
+            .context(crate::i18n::tr("Подтвердите доступ на Last.fm", "Confirm access on Last.fm"))?;
         Ok(Response::Connected(
             Account::Lastfm {
                 key,
@@ -134,7 +134,7 @@ pub(super) async fn authorize(
         let data = send(lastfm(&c, &key, &secret, "auth.getToken", BTreeMap::new())).await?;
         let token = data["token"]
             .as_str()
-            .context("Нет кода авторизации Last.fm")?;
+            .context(crate::i18n::tr("Нет кода авторизации Last.fm", "Missing Last.fm authorization code"))?;
         let mut link = Url::parse("https://www.last.fm/api/auth/")?;
         link.query_pairs_mut()
             .append_pair("api_key", &key)

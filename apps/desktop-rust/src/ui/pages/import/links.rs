@@ -19,17 +19,17 @@ fn parse(raw: &str) -> Result<Link> {
     if let view @ spotify::View::Open(_) = spotify::View::query(spotify::Kind::Playlist, raw) {
         ensure!(
             matches!(&view, spotify::View::Open(s) if s.starts_with("spotify:playlist:")),
-            "Нужна ссылка на плейлист Spotify"
+            "{}", crate::i18n::tr("Нужна ссылка на плейлист Spotify", "Enter a Spotify playlist link")
         );
         return Ok(Link::Spotify(view));
     }
-    let mut url = Url::parse(raw).context("Вставьте ссылку на плейлист")?;
+    let mut url = Url::parse(raw).context(crate::i18n::tr("Вставьте ссылку на плейлист", "Paste a playlist link"))?;
     ensure!(
         url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
             && url.port().is_none(),
-        "Нужна ссылка HTTPS на плейлист"
+        "{}", crate::i18n::tr("Нужна ссылка HTTPS на плейлист", "Enter an HTTPS playlist link")
     );
     let host = url.host_str().unwrap_or_default();
     let path: Vec<_> = url.path().trim_matches('/').split('/').collect();
@@ -38,14 +38,14 @@ fn parse(raw: &str) -> Result<Link> {
             let list = url
                 .query_pairs()
                 .find(|(k, _)| k == "list")
-                .context("В ссылке YouTube нет номера плейлиста")?
+                .context(crate::i18n::tr("В ссылке YouTube нет номера плейлиста", "Missing playlist ID in YouTube link"))?
                 .1;
             ensure!(
                 (2..=128).contains(&list.len())
                     && list
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
-                "Некорректный номер плейлиста YouTube"
+                "{}", crate::i18n::tr("Некорректный номер плейлиста YouTube", "Invalid YouTube playlist ID")
             );
             let kind = if host == "music.youtube.com" {
                 Catalog::Music
@@ -64,19 +64,19 @@ fn parse(raw: &str) -> Result<Link> {
                     path.as_slice(),
                     ["users", _, "playlists", _] | ["playlists", _]
                 ),
-                "Нужна ссылка на плейлист Яндекс Музыки"
+                "{}", crate::i18n::tr("Нужна ссылка на плейлист Яндекс Музыки", "Enter a Yandex Music playlist link")
             );
             Catalog::Yandex
         }
         "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" => {
             ensure!(
                 matches!(path.as_slice(), [_, "sets", _] | [_, "sets", _, _]),
-                "Нужна ссылка на подборку SoundCloud /sets/"
+                "{}", crate::i18n::tr("Нужна ссылка на подборку SoundCloud /sets/", "Enter a SoundCloud playlist link containing /sets/")
             );
             Catalog::SoundCloud
         }
         _ => {
-            bail!("Поддерживаются ссылки на плейлисты Spotify, Яндекс Музыки, YouTube и SoundCloud")
+            bail!("{}", crate::i18n::tr("Поддерживаются ссылки на плейлисты Spotify, Яндекс Музыки, YouTube и SoundCloud", "Supported playlist links include Spotify, Yandex Music, YouTube and SoundCloud"))
         }
     };
     url.set_query(None);
@@ -84,7 +84,7 @@ fn parse(raw: &str) -> Result<Link> {
     // catalog::search caps ordinary queries at 200 characters.
     ensure!(
         url.as_str().len() <= 200,
-        "Ссылка на плейлист слишком длинная"
+        "{}", crate::i18n::tr("Ссылка на плейлист слишком длинная", "Playlist link too long")
     );
     Ok(Link::Catalog(kind, url.into()))
 }
@@ -119,7 +119,7 @@ pub(super) async fn read(
 ) -> Result<Report> {
     let (source, tracks, partial) = match parse(raw)? {
         Link::Spotify(view) => {
-            let api = api.context("Подключите Spotify, чтобы прочитать этот плейлист")?;
+            let api = api.context(crate::i18n::tr("Подключите Spotify, чтобы прочитать этот плейлист", "Connect Spotify to load this playlist"))?;
             let (api, view) = (&api, &view);
             let (tracks, partial) = pages(|cursor| async move {
                 let page = api.browse(view, cursor).await?;
@@ -148,7 +148,7 @@ pub(super) async fn read(
             (kind.name(), tracks, partial)
         }
     };
-    ensure!(!tracks.is_empty(), "В этом плейлисте нет доступных треков");
+    ensure!(!tracks.is_empty(), "{}", crate::i18n::tr("В этом плейлисте нет доступных треков", "No tracks available in this playlist"));
     Ok(Report::direct(source, tracks, partial))
 }
 

@@ -214,21 +214,21 @@ impl Scores {
     fn reasons(&self, t: &Track, cold: bool, settings: &Settings) -> Vec<&'static str> {
         let mut r = vec![];
         if t.reaction > 0 {
-            r.push((1., "вы отметили этот трек"))
+            r.push((1., crate::i18n::tr("вы отметили этот трек", "you liked this track")))
         }
         if !cold && self.taste > 0.7 {
-            r.push((self.taste, "похож на то, что вам нравится"))
+            r.push((self.taste, crate::i18n::tr("похож на то, что вам нравится", "similar to music you like")))
         }
         if self.artist > 0.7 {
-            r.push((self.artist - 0.1, "исполнитель, которого вы слушаете"))
+            r.push((self.artist - 0.1, crate::i18n::tr("исполнитель, которого вы слушаете", "an artist you listen to")))
         }
         if self.transition > 0.72 {
             r.push((
                 self.transition - 0.05,
                 if settings.mode == Mode::Mix {
-                    "сводится по битам с текущим треком"
+                    crate::i18n::tr("сводится по битам с текущим треком", "matches the beat of the current track")
                 } else {
-                    "плавно продолжает текущий трек"
+                    crate::i18n::tr("плавно продолжает текущий трек", "flows smoothly from the current track")
                 },
             ))
         }
@@ -236,9 +236,9 @@ impl Scores {
             r.push((
                 self.novelty - 0.15,
                 if t.plays == 0 {
-                    "ещё не звучал"
+                    crate::i18n::tr("ещё не звучал", "never played before")
                 } else {
-                    "давно не звучал"
+                    crate::i18n::tr("давно не звучал", "you haven't heard it in a while")
                 },
             ))
         }
@@ -246,9 +246,9 @@ impl Scores {
             r.push((
                 self.mood - 0.1,
                 if settings.mood == Mood::Calm {
-                    "под спокойное настроение"
+                    crate::i18n::tr("под спокойное настроение", "for a relaxed mood")
                 } else {
-                    "под бодрое настроение"
+                    crate::i18n::tr("под бодрое настроение", "for an upbeat mood")
                 },
             ))
         }
@@ -256,9 +256,9 @@ impl Scores {
             r.push((
                 0.5,
                 if cold {
-                    "знакомство с вашей медиатекой"
+                    crate::i18n::tr("знакомство с вашей медиатекой", "exploring your library")
                 } else {
-                    "разнообразие в потоке"
+                    crate::i18n::tr("разнообразие в потоке", "adds variety to the mix")
                 },
             ))
         }

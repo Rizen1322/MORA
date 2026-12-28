@@ -7,27 +7,27 @@ impl Mora {
         let service = matches!(h.channel, Channel::Spotify | Channel::Yandex);
         let (items, name, show_all): (&[Track], &str, bool) = match shelf {
             Shelf::Recent if h.channel == Channel::Spotify => {
-                (&h.recent, "Недавно слушали в Spotify", false)
+                (&h.recent, crate::i18n::tr("Недавно слушали в Spotify", "Recently played on Spotify"), false)
             }
             Shelf::Liked if h.channel == Channel::Spotify => {
-                (&h.liked, "Сохранено в Spotify", false)
+                (&h.liked, crate::i18n::tr("Сохранено в Spotify", "Saved to Spotify"), false)
             }
-            Shelf::Top if h.channel == Channel::Spotify => (&h.top, "Ваш топ Spotify", false),
+            Shelf::Top if h.channel == Channel::Spotify => (&h.top, crate::i18n::tr("Ваш топ Spotify", "Your Spotify top tracks"), false),
             Shelf::Recent => (
                 &h.recent,
                 if h.recent.first().is_some_and(|t| t.last_played > 0) {
-                    "Недавно слушали"
+                    crate::i18n::tr("Недавно слушали", "Recently played")
                 } else {
-                    "Недавно добавленные"
+                    crate::i18n::tr("Недавно добавленные", "Recently added")
                 },
                 true,
             ),
-            Shelf::Album => (&h.albums, "Альбомы", true),
-            Shelf::Liked => (&h.liked, "Любимое", true),
-            Shelf::Forgotten => (&h.forgotten, "Давно не звучали", false),
-            Shelf::Playlists => (&[], "Плейлисты", false),
-            Shelf::Newest => (&h.newest, "Свежие релизы в медиатеке", false),
-            Shelf::Top => (&h.top, "Ваш чарт", false),
+            Shelf::Album => (&h.albums, crate::i18n::tr("Альбомы", "Albums"), true),
+            Shelf::Liked => (&h.liked, crate::i18n::tr("Любимое", "Favorites"), true),
+            Shelf::Forgotten => (&h.forgotten, crate::i18n::tr("Давно не звучали", "Rediscover"), false),
+            Shelf::Playlists => (&[], crate::i18n::tr("Плейлисты", "Playlists"), false),
+            Shelf::Newest => (&h.newest, crate::i18n::tr("Свежие релизы в медиатеке", "New releases in your library"), false),
+            Shelf::Top => (&h.top, crate::i18n::tr("Ваш чарт", "Your chart"), false),
         };
         let playlists = shelf == Shelf::Playlists;
         let len = if playlists {
@@ -43,7 +43,7 @@ impl Mora {
             ui,
             name,
             if show_all && !service {
-                "Показать все"
+                crate::i18n::tr("Показать все", "Show all")
             } else {
                 ""
             },
@@ -110,7 +110,7 @@ impl Mora {
                         if let Some(uri) = &list.cover {
                             artwork(ui, uri, art);
                         }
-                        (list.name.as_str(), format!("{} в плейлисте", list.count))
+                        (list.name.as_str(), crate::i18n::format_tr!("{} в плейлисте", "{} in playlist", list.count))
                     } else {
                         let t = &items[i];
                         self.cover(ui, t, p, side);

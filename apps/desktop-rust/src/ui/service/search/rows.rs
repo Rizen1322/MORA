@@ -28,7 +28,7 @@ pub(super) fn empty(ui: &mut Ui, title: &str, detail: &str, offer: bool) -> bool
             .new_child(UiBuilder::new().max_rect(r))
             .put(
                 rect(pos2(p.x, r.bottom() - pad - 45.), text_width.min(225.), 44.),
-                Button::new("Искать во всех источниках"),
+                Button::new(crate::i18n::tr("Искать во всех источниках", "Search all sources")),
             )
             .clicked()
 }
@@ -76,7 +76,7 @@ pub(super) fn retry_button(ui: &mut Ui, message: &str) -> bool {
         Rect::from_center_size(r.right_center() - vec2(67., 0.), vec2(134., 36.)),
         "retry",
         icon::ARROW_CLOCKWISE,
-        "Повторить",
+        crate::i18n::tr("Повторить", "Retry"),
         false,
         true,
     )
@@ -118,8 +118,8 @@ impl Mora {
         if self.shell.search.recent.is_empty() {
             empty(
                 ui,
-                "Найдите музыку",
-                "Введите название трека, имя исполнителя или вставьте ссылку.",
+                crate::i18n::tr("Найдите музыку", "Find music"),
+                crate::i18n::tr("Введите название трека, имя исполнителя или вставьте ссылку.", "Enter a track title or artist name, or paste a link."),
                 false,
             );
             return;
@@ -130,7 +130,7 @@ impl Mora {
         bold(
             ui,
             r.left_center(),
-            "Недавно искали",
+            crate::i18n::tr("Недавно искали", "Recent searches"),
             17.,
             c.primary,
             r.width() - 86.,
@@ -139,7 +139,7 @@ impl Mora {
             .new_child(UiBuilder::new().max_rect(r))
             .put(
                 rect(r.right_top() - vec2(85., 0.), 85., 32.),
-                Button::new("Очистить").frame(false),
+                Button::new(crate::i18n::tr("Очистить", "Clear")).frame(false),
             )
             .clicked()
         {
@@ -178,7 +178,7 @@ impl Mora {
         let width = (w + 10.) / cols as f32 - 10.;
         ui.add_space(16.);
         let header = row(ui, w, 32.);
-        bold(ui, header.left_center(), "Мои плейлисты", 16., c.primary, w);
+        bold(ui, header.left_center(), crate::i18n::tr("Мои плейлисты", "My playlists"), 16., c.primary, w);
         ui.add_space(8.);
         for (line, strip) in visible_rows(ui, w, self.online_playlists.len().div_ceil(cols), 88.) {
             for col in 0..cols {
@@ -225,7 +225,7 @@ impl Mora {
                             kind: Kind::Playlist,
                             title: list.name.clone(),
                             url: list.url.clone(),
-                            caption: "Мои плейлисты".into(),
+                            caption: crate::i18n::tr("Мои плейлисты", "My playlists").into(),
                             image: None,
                         });
                     }
@@ -258,11 +258,11 @@ impl Mora {
                 section(ui, title, None, waiting);
             } else if self.query.trim().is_empty() && self.online_playlists.is_empty() {
                 self.recent_searches(ui);
-            } else if self.status == "Нет треков"
+            } else if self.status == crate::i18n::tr("Нет треков", "No tracks")
                 && empty(
                     ui,
-                    "Ничего не нашлось",
-                    "Проверьте название или попробуйте имя исполнителя.",
+                    crate::i18n::tr("Ничего не нашлось", "Nothing found"),
+                    crate::i18n::tr("Проверьте название или попробуйте имя исполнителя.", "Check the title or try the artist's name."),
                     true,
                 )
             {
@@ -284,8 +284,8 @@ impl Mora {
         {
             if empty(
                 ui,
-                "Ничего не нашлось",
-                "Проверьте название или попробуйте имя исполнителя.",
+                crate::i18n::tr("Ничего не нашлось", "Nothing found"),
+                crate::i18n::tr("Проверьте название или попробуйте имя исполнителя.", "Check the title or try the artist's name."),
                 !all,
             ) {
                 self.choose_scope(ui.ctx(), Page::Search, Scope::All);
@@ -296,8 +296,8 @@ impl Mora {
             let n = if all { local.min(4) } else { local };
             if section(
                 ui,
-                "Моя музыка",
-                (n < local).then(|| format!("Все {local}")),
+                crate::i18n::tr("Моя музыка", "My music"),
+                (n < local).then(|| crate::i18n::format_tr!("Все {local}", "All {local}")),
                 |ui| self.search_rows(ui, 0..n, n, true),
             ) {
                 self.choose_scope(ui.ctx(), Page::Search, Scope::Local);
@@ -339,14 +339,14 @@ impl Mora {
                     if section(
                         ui,
                         name,
-                        (n > 6).then(|| format!("Ещё {}", n - 6)),
+                        (n > 6).then(|| crate::i18n::format_tr!("Ещё {}", "{} more", n - 6)),
                         |ui| {
                             if n == 0 {
                                 let r = row(ui, ui.available_width(), 36.);
                                 label(
                                     ui,
                                     r.left_center() - vec2(0., 5.),
-                                    "Ничего не нашлось.",
+                                    crate::i18n::tr("Ничего не нашлось.", "No results found."),
                                     13.,
                                     palette(ui.ctx()).text,
                                     r.width(),
@@ -471,7 +471,7 @@ impl Mora {
                 );
             }
             let right = r.right_center() - vec2(26., 0.);
-            let dots = icon_button(ui, right, "Ещё", icon::DOTS_THREE, 18., false);
+            let dots = icon_button(ui, right, crate::i18n::tr("Ещё", "More"), icon::DOTS_THREE, 18., false);
             let mut menu = |ui: &mut Ui| {
                 let cmd = lists::menu::track(ui, t, &self.player, None, |items| {
                     if self.page == Page::Spotify
@@ -480,7 +480,7 @@ impl Mora {
                     {
                         items.section(
                             icon::TRASH,
-                            "Убрать из плейлиста Spotify",
+                            crate::i18n::tr("Убрать из плейлиста Spotify", "Remove from Spotify playlist"),
                             lists::menu::Section::RemoveSpotify,
                         );
                     }
@@ -511,7 +511,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     right - vec2(dx, 0.),
-                    "Открыть в Spotify",
+                    crate::i18n::tr("Открыть в Spotify", "Open in Spotify"),
                     icon::ARROW_SQUARE_OUT,
                     18.,
                     false,
@@ -529,7 +529,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     right - vec2(dx, 0.),
-                    "В очередь",
+                    crate::i18n::tr("В очередь", "Queue"),
                     icon::LIST_PLUS,
                     17.,
                     false,
@@ -544,7 +544,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     right - vec2(dx, 0.),
-                    "Не нравится",
+                    crate::i18n::tr("Не нравится", "Dislike"),
                     icon::THUMBS_DOWN,
                     17.,
                     t.reaction < 0,
@@ -563,7 +563,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     right - vec2(dx, 0.),
-                    "Нравится",
+                    crate::i18n::tr("Нравится", "Like"),
                     icon::HEART,
                     17.,
                     liked,
@@ -665,7 +665,7 @@ impl Mora {
                     label(
                         ui,
                         byline + vec2(width, 0.),
-                        " · В медиатеке",
+                        crate::i18n::tr(" · В медиатеке", " · In library"),
                         13.,
                         c.text,
                         extra,
@@ -690,19 +690,19 @@ impl Mora {
     }
 
     pub(super) fn lyric_results(&mut self, ui: &mut Ui) {
-        let coverage = "Поиск по доступным текстам песен в вашей медиатеке.";
+        let coverage = crate::i18n::tr("Поиск по доступным текстам песен в вашей медиатеке.", "Search available lyrics in your library.");
         if !self.query.chars().any(char::is_alphanumeric) {
-            empty(ui, "Найдите песню по строке", coverage, false);
+            empty(ui, crate::i18n::tr("Найдите песню по строке", "Find a song by its lyrics"), coverage, false);
             return;
         }
         let Some(results) = self.shell.search.lyrics.as_ref() else {
             ui.add_space(26.);
-            ui.weak("Ищем по текстам…");
+            ui.weak(crate::i18n::tr("Ищем по текстам…", "Searching lyrics…"));
             return;
         };
         let Ok(found) = results else {
             ui.add_space(26.);
-            if retry_button(ui, "Не удалось выполнить поиск по текстам.")
+            if retry_button(ui, crate::i18n::tr("Не удалось выполнить поиск по текстам.", "Could not search lyrics."))
             {
                 self.run_search(ui.ctx());
             }
@@ -711,11 +711,11 @@ impl Mora {
         if found.items.is_empty() {
             empty(
                 ui,
-                "Совпадений нет",
+                crate::i18n::tr("Совпадений нет", "No matches"),
                 if found.indexed {
-                    "Попробуйте более короткую строчку или соседние слова."
+                    crate::i18n::tr("Попробуйте более короткую строчку или соседние слова.", "Try a shorter line or the words around it.")
                 } else {
-                    "В медиатеке пока нет доступных текстов."
+                    crate::i18n::tr("В медиатеке пока нет доступных текстов.", "No lyrics available in your library yet.")
                 },
                 false,
             );
@@ -724,7 +724,7 @@ impl Mora {
         let mut play = None;
         let mut navigate = None;
         let count = found.items.len();
-        section(ui, "Совпадения в текстах", None, |ui| {
+        section(ui, crate::i18n::tr("Совпадения в текстах", "Lyrics matches"), None, |ui| {
             ui.weak(coverage);
             let c = palette(ui.ctx());
             let w = ui.available_width();
@@ -787,7 +787,7 @@ impl Mora {
                 label(
                     ui,
                     r.right_center() - vec2(49., 0.),
-                    &line.position.map(time).unwrap_or_else(|| "Текст".into()),
+                    &line.position.map(time).unwrap_or_else(|| crate::i18n::tr("Текст", "Lyrics").into()),
                     12.,
                     c.muted,
                     46.,

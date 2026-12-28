@@ -15,7 +15,7 @@ pub(crate) enum Destination {
 impl Destination {
     pub fn label(&self) -> &str {
         match self {
-            Self::Favorites | Self::Automatic => "Любимое",
+            Self::Favorites | Self::Automatic => crate::i18n::tr("Любимое", "Favorites"),
             Self::New(name) | Self::Existing(_, name) => name,
         }
     }
@@ -62,7 +62,7 @@ impl Imports {
             job.target = None;
         } else if job.target.is_some() {
             job.paused = true;
-            job.message = "Импорт приостановлен. Можно продолжить с новой проверкой списка.".into();
+            job.message = crate::i18n::tr("Импорт приостановлен. Можно продолжить с новой проверкой списка.", "Import paused. Resume to check the list again.").into();
         }
         Ok(job)
     }
@@ -93,7 +93,7 @@ impl Imports {
     }
 
     fn save(&self, store: &store::Store) -> Result<()> {
-        ensure!(!self.key.is_empty(), "Войдите в Яндекс Музыку");
+        ensure!(!self.key.is_empty(), "{}", crate::i18n::tr("Войдите в Яндекс Музыку", "Sign in to Yandex Music"));
         let value = (self.disabled || self.automatic || self.target.is_some())
             .then(|| serde_json::to_string(self))
             .transpose()?;
@@ -123,18 +123,18 @@ impl Imports {
     }
 
     pub fn start(&mut self, store: &store::Store, target: Destination) -> Result<()> {
-        ensure!(self.target.is_none(), "Сначала завершите текущий импорт");
-        ensure!(self.allowed(&target), "Импорт лайков выключен");
+        ensure!(self.target.is_none(), "{}", crate::i18n::tr("Сначала завершите текущий импорт", "Finish the current import first"));
+        ensure!(self.allowed(&target), "{}", crate::i18n::tr("Импорт лайков выключен", "Like import is off"));
         if let Destination::Existing(id, _) = &target {
             ensure!(
                 store.playlists()?.iter().any(|p| p.native && &p.id == id),
-                "Выберите существующий плейлист MORA"
+                "{}", crate::i18n::tr("Выберите существующий плейлист MORA", "Choose an existing MORA playlist")
             );
         }
         if let Destination::New(name) = &target {
             ensure!(
                 !name.trim().is_empty() && name.chars().count() <= 120,
-                "Введите название до 120 символов"
+                "{}", crate::i18n::tr("Введите название до 120 символов", "Enter a name up to 120 characters")
             );
         }
         self.target = Some(target);
@@ -161,7 +161,7 @@ impl Imports {
         self.next_snapshot = None;
         self.target = None;
         self.cursor = None;
-        self.message = "Импорт остановлен".into();
+        self.message = crate::i18n::tr("Импорт остановлен", "Import stopped").into();
         self.save(store)
     }
 
@@ -219,7 +219,7 @@ impl Imports {
                         .playlists()?
                         .into_iter()
                         .find(|p| &p.id == id && p.native)
-                        .context("Плейлист удалён. Завершите импорт и выберите другой.")?;
+                        .context(crate::i18n::tr("Плейлист удалён. Завершите импорт и выберите другой.", "Playlist deleted. End the import and choose another playlist."))?;
                     let current = app.store.playlist_tracks(&list, &app.tracks)?;
                     let known: HashSet<_> = current.iter().map(|t| t.source.recording()).collect();
                     self.items
@@ -239,14 +239,14 @@ impl Imports {
         };
         let skipped = cursor.ids.len().saturating_sub(done);
         let msg = if *target == Destination::Automatic {
-            "Новых лайков"
+            crate::i18n::tr("Новых лайков", "New likes")
         } else {
-            "Сохранено"
+            crate::i18n::tr("Сохранено", "Saved")
         };
         self.cancel(&app.store)?;
         self.message = format!("{msg} · {done}");
         if skipped > 0 {
-            self.message.push_str(&format!(" · Пропущено {skipped}"));
+            self.message.push_str(&crate::i18n::format_tr!(" · Пропущено {skipped}", " · Skipped {skipped}"));
         }
         Ok(())
     }
@@ -270,7 +270,7 @@ impl Imports {
         if let Some(loading) = &mut self.loading {
             let page = match loading.try_recv() {
                 Err(oneshot::error::TryRecvError::Empty) => return Ok(()),
-                Err(_) => bail!("Загрузка прервана"),
+                Err(_) => bail!("{}", crate::i18n::tr("Загрузка прервана", "Loading interrupted")),
                 Ok(page) => page?,
             };
             self.loading = None;

@@ -133,13 +133,13 @@ impl Playback {
         self.native_mut().unwrap().stop();
         self.end_deferred = false;
         self.suspend_spotify();
-        self.error = "Spotify не смог воспроизвести трек в MORA. Откройте приложение Spotify и выберите устройство Connect.".into();
+        self.error = crate::i18n::tr("Spotify не смог воспроизвести трек в MORA. Откройте приложение Spotify и выберите устройство Connect.", "Spotify could not play this track in MORA. Open Spotify and choose a Connect device.").into();
     }
 
     pub(super) fn spotify_tick(&mut self) -> bool {
         if self.native().is_some_and(|sp| sp.output.failed()) {
             self.error =
-                "Нет звука Spotify. Проверьте устройство вывода и возобновите воспроизведение"
+                crate::i18n::tr("Нет звука Spotify. Проверьте устройство вывода и возобновите воспроизведение", "No Spotify audio. Check your output device and resume playback")
                     .into();
         }
         let mut ended = false;
