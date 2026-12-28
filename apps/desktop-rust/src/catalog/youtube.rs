@@ -11,6 +11,7 @@ async fn request(c: &Client, endpoint: &str, mut body: Value) -> Result<Value> {
         c.post(format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false"))
             .header("origin", origin)
             .header("referer", format!("{origin}/"))
+            .header("cookie", "SOCS=CAI")
             .json(&body),
     )
     .await
@@ -57,7 +58,14 @@ fn row(v: &Value, kind: Catalog) -> Option<Track> {
     let (title, meta) = if flex.is_array() {
         (col(0), col(1))
     } else {
-        (&v["title"], &v["longBylineText"])
+        (
+            &v["title"],
+            if v["longBylineText"].is_object() {
+                &v["longBylineText"]
+            } else {
+                &v["ownerText"]
+            },
+        )
     };
     let mut t = kind.track(id, &text(title))?;
     let mut artists = vec![];
@@ -105,6 +113,7 @@ fn parse(v: &Value, kind: Catalog, exclude: &str) -> Vec<Track> {
                 if let Some(item) = o
                     .get("musicResponsiveListItemRenderer")
                     .or_else(|| o.get("playlistPanelVideoRenderer"))
+                    .or_else(|| o.get("videoRenderer"))
                 {
                     if let Some(t) =
                         row(item, kind).filter(|t| t.duration == 0. || t.duration >= 30.)
@@ -137,6 +146,29 @@ fn link(q: &str) -> Option<String> {
     };
     Catalog::Music.valid_id(&id).then_some(id)
 }
+async fn web_search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
+    let origin = "https://www.youtube.com";
+    let v = fetch(
+        c.post(format!("{origin}/youtubei/v1/search?prettyPrint=false"))
+            .header("origin", origin)
+            .header("referer", format!("{origin}/"))
+            .header("cookie", "SOCS=CAI")
+            .json(&json!({
+                "query": q,
+                "context": {
+                    "client": {
+                        "clientName": "WEB",
+                        "clientVersion": "2.20260101.01.00",
+                        "hl": "ru",
+                        "gl": "RU"
+                    }
+                }
+            })),
+    )
+    .await?;
+    Ok(parse(&v, kind, ""))
+}
+
 pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
     if let Some(id) = playlist::id(q) {
         return playlist::open(c, kind, &id).await;
@@ -164,11 +196,20 @@ pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
     } else {
         "EgWKAQIQAWoMEA4QChADEAQQCRAF"
     };
-    let result = request(c, "search", json!({"query":q,"params":params})).await;
-    match result {
-        Ok(v) if v["contents"].is_object() => Ok(parse(&v, kind, "")),
-        _ => public::search(kind, q).await,
+    if let Ok(v) = request(c, "search", json!({"query":q,"params":params})).await
+        && v["contents"].is_object()
+    {
+        let tracks = parse(&v, kind, "");
+        if !tracks.is_empty() {
+            return Ok(tracks);
+        }
     }
+    if let Ok(tracks) = web_search(c, kind, q).await
+        && !tracks.is_empty()
+    {
+        return Ok(tracks);
+    }
+    public::search(kind, q).await
 }
 pub async fn related(c: &Client, kind: Catalog, id: &str) -> Result<Vec<Track>> {
     let v = request(
@@ -213,6 +254,7 @@ async fn player_direct(c: &Client, id: &str, client_info: Value, ua: &str) -> Re
         c.post(format!("{origin}/youtubei/v1/player?prettyPrint=false"))
             .header("origin", origin)
             .header("referer", format!("{origin}/"))
+            .header("cookie", "SOCS=CAI")
             .header(reqwest::header::USER_AGENT, ua)
             .json(&json!({
                 "videoId": id,
@@ -382,6 +424,20 @@ mod tests {
         assert_eq!(
             audio_url(&v, Catalog::Music, Quality::High).unwrap().path(),
             "/audio"
+        );
+    }
+
+    #[test]
+    fn parses_web_video_renderer_search_results() {
+        let v = json!({"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"IWnFDMZwe4c","title":{"runs":[{"text":"james bandz - swat me maybe"}]},"ownerText":{"runs":[{"text":"james bandz"}]},"lengthText":{"simpleText":"1:05"},"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/IWnFDMZwe4c/hq720.jpg"}]}}}]}}]}}}}});
+        let tracks = parse(&v, Catalog::YouTube, "");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "james bandz - swat me maybe");
+        assert_eq!(tracks[0].artist, "james bandz");
+        assert_eq!(tracks[0].duration, 65.);
+        assert_eq!(
+            tracks[0].cover.as_deref(),
+            Some("https://i.ytimg.com/vi/IWnFDMZwe4c/hq720.jpg")
         );
     }
 }

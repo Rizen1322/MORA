@@ -4,6 +4,32 @@ use super::*;
 use std::process::Stdio;
 use tokio::{process::Command, time::timeout};
 
+fn classify_error(stderr: &str) -> &'static str {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        "YouTube не ответил вовремя. Проверьте сеть, VPN или прокси"
+    } else if lower.contains("unable to download webpage")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("eof occurred")
+        || lower.contains("failed to resolve")
+        || lower.contains("getaddrinfo")
+        || lower.contains("ssl")
+        || lower.contains("proxy")
+        || lower.contains("network is unreachable")
+    {
+        "Нет соединения с YouTube. Проверьте сеть, VPN или прокси"
+    } else if lower.contains("429")
+        || lower.contains("too many requests")
+        || lower.contains("sign in to confirm")
+        || lower.contains("bot")
+    {
+        "YouTube временно ограничил запросы. Попробуйте позже или смените VPN"
+    } else {
+        "Источник не вернул открытый поток или результаты поиска"
+    }
+}
+
 async fn resolve(args: &[&str], target: &str) -> Result<String> {
     let name = if cfg!(windows) {
         "yt-dlp.exe"
@@ -43,7 +69,7 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
         .arg("--")
         .arg(target)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     for (key, _) in std::env::vars_os() {
         if key
@@ -60,7 +86,8 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
         .context("Для этого запроса нужен актуальный yt-dlp рядом с MORA или в PATH")?;
     ensure!(
         output.status.success(),
-        "Источник не вернул открытый поток или результаты поиска"
+        "{}",
+        classify_error(&String::from_utf8_lossy(&output.stderr))
     );
     Ok(String::from_utf8(output.stdout)?)
 }
@@ -189,4 +216,29 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
             Some(t)
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_ytdlp_stderr_messages() {
+        assert_eq!(
+            classify_error("ERROR: [youtube] Timed out after 8s"),
+            "YouTube не ответил вовремя. Проверьте сеть, VPN или прокси"
+        );
+        assert_eq!(
+            classify_error("ERROR: Unable to download webpage: Connection reset by peer"),
+            "Нет соединения с YouTube. Проверьте сеть, VPN или прокси"
+        );
+        assert_eq!(
+            classify_error("ERROR: HTTP Error 429: Too Many Requests"),
+            "YouTube временно ограничил запросы. Попробуйте позже или смените VPN"
+        );
+        assert_eq!(
+            classify_error("ERROR: Unknown extractor failure"),
+            "Источник не вернул открытый поток или результаты поиска"
+        );
+    }
 }
