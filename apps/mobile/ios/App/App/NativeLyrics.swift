@@ -56,67 +56,49 @@ struct NativeLyricLine: Equatable {
         self.words = words
     }
 
+    /// Use the displayed spelling, including all spaces, as TextKit's source.
+    /// A line cue alone never implies any word timestamps.
     func displayWords(next: Double?, duration: Double) -> [NativeLyricWord] {
-        // The active and inactive labels must wrap identically. Whisper may
-        // include an extra leading space, or LRC runs omit the separators.
-        if !words.isEmpty {
-            if words.map(\.text).joined().utf16.elementsEqual(text.utf16) { return words }
-            var aligned: [NativeLyricWord] = []
-            var start = text.startIndex
-            for (index, word) in words.enumerated() {
-                let token = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !token.isEmpty, let match = text.range(of: token, range: start..<text.endIndex)
-                else { return [] } // Never replace a full line with partial recognition.
-                let end = index == words.count - 1 ? text.endIndex : match.upperBound
-                aligned.append(NativeLyricWord(time: word.time, end: word.end, text: String(text[start..<end])))
-                start = end
-            }
-            return aligned
+        guard !words.isEmpty, words.count <= 128 else { return [] }
+        let limit = next ?? (duration > time ? duration : .infinity)
+        var aligned: [NativeLyricWord] = []
+        var start = text.startIndex
+        var previous = -Double.infinity
+        func hasLetters(_ gap: Substring) -> Bool {
+            gap.contains(where: { $0.isLetter || $0.isNumber })
         }
-        let tokens = text.split(whereSeparator: \.isWhitespace)
-        let weights = tokens.map(\.count)
-        let total = weights.reduce(0, +)
-        let boundary = next ?? (duration > time ? duration : .infinity)
-        // Line-only sources have no true word timing. Keep the existing
-        // estimate for separated words. An entire unspaced phrase must not
-        // be forced through a single short syllable's window.
-        let estimate = tokens.count == 1 ? max(0.65, Double(total) * 0.11) : Double(tokens.count) * 0.62
-        let span = min(boundary - time, estimate)
-        guard total > 0, span > 0 else { return [] }
-        var cursor = time
-        var startIndex = text.startIndex
-        return tokens.enumerated().map { index, token in
-            let start = cursor
-            cursor += span * Double(weights[index]) / Double(total)
-            let endIndex = index == tokens.count - 1 ? text.endIndex : token.endIndex
-            defer { startIndex = endIndex }
-            return NativeLyricWord(time: start, end: cursor, text: String(text[startIndex..<endIndex]))
+        for (index, word) in words.enumerated() {
+            let token = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard word.time.isFinite, word.end.isFinite, word.end > word.time,
+                  word.time >= previous, word.time < limit, word.end > time,
+                  !token.isEmpty, !token.contains(where: \.isWhitespace),
+                  let match = text.range(of: token, range: start..<text.endIndex),
+                  !hasLetters(text[start..<match.lowerBound]) else { return [] }
+            let end = index == words.count - 1 ? text.endIndex : match.upperBound
+            guard !hasLetters(text[match.upperBound..<end]) else { return [] }
+            aligned.append(NativeLyricWord(time: word.time, end: word.end, text: String(text[start..<end])))
+            previous = word.time
+            start = end
         }
+        return aligned
     }
 }
 
-/// A word may occupy several visual fragments. Fractions are based on
-/// measured widths in reading order, never on UTF-16 lengths or glyph counts.
-struct NativeLyricSweep {
-    let start: Double
-    let end: Double
-    let reversed: Bool
-
-    init(word: NativeLyricWord, preceding: Double, width: Double, total: Double, reversed: Bool) {
-        let seconds = max(0, word.end - word.time)
-        start = word.time + seconds * (preceding / total)
-        end = word.time + seconds * ((preceding + width) / total)
-        self.reversed = reversed
-    }
-
-    func fraction(at time: Double) -> Double {
-        guard time > start else { return 0 }
-        guard time < end else { return 1 }
-        return (time - start) / (end - start)
-    }
-
-    func region(from: Double, to: Double) -> ClosedRange<Double> {
-        reversed ? (1 - to)...(1 - from) : from...to
+extension NativeLyricWord {
+    /// One brightness for the entire word, including every wrapped fragment.
+    /// The cue starts the fade. Never light an upcoming word during a gap.
+    func emphasis(at time: Double, reduced: Bool) -> Double {
+        guard time >= self.time else { return 0 }
+        let finished = 0.38
+        guard time < end else { return finished }
+        if reduced { return 1 }
+        let span = end - self.time
+        let attack = min(0.14, span * 0.35)
+        let elapsed = time - self.time
+        func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
+        if elapsed < attack { return smooth(elapsed / attack) }
+        let progress = (elapsed - attack) / (span - attack)
+        return 1 - (1 - finished) * smooth(progress * progress)
     }
 }
 
@@ -140,7 +122,7 @@ struct NativeLyricMotionClock {
     }
 }
 
-/// Build interpolated words and their colour boundaries once per loaded line.
+/// Prepare verified word spans and their boundaries once per loaded line.
 struct NativeLyricTiming {
     let words: [NativeLyricWord]
     private let boundaries: [Double]

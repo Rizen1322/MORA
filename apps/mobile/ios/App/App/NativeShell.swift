@@ -407,7 +407,10 @@ extension MoraRootViewController {
                 downloads.installPlaybackFile(url, id: id, duration: 360)
                 let lines = (0..<90).map { number -> NativeLyricLine in
                     let start = Double(number) * 4
-                    return NativeLyricLine(time: start, text: "\(id) melody\(number)", words: [
+                    // After the cover swipe the next recording has line cues only.
+                    let text = "\(id) melody\(number)"
+                    if index == 1 { return NativeLyricLine(time: start, text: text) }
+                    return NativeLyricLine(time: start, text: text, words: [
                         NativeLyricWord(time: start, end: start + 0.5, text: id),
                         NativeLyricWord(time: start + 0.5, end: start + 4, text: " melody\(number)")
                     ])

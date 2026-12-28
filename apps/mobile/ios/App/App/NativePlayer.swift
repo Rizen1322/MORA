@@ -3056,7 +3056,7 @@ private struct NativeLyricTimeline<Content: View>: View {
 }
 
 /// TextKit shapes the entire label once per size/font. Animation only changes
-/// two clipped paths on the active label; it never changes its text or size.
+/// whole-word opacity on the active label. No moving edge or layout changes.
 private struct NativeKaraokeText: UIViewRepresentable {
     let line: Int
     let text: String
@@ -3093,21 +3093,16 @@ private struct NativeKaraokeText: UIViewRepresentable {
 }
 
 private final class NativeLyricLabel: UIView {
-    private struct Piece {
-        let rect: CGRect
-        let sweep: NativeLyricSweep
-        let word: Int
-        func clip(_ range: ClosedRange<Double>) -> CGRect {
-            CGRect(x: rect.minX + rect.width * CGFloat(range.lowerBound), y: rect.minY,
-                   width: rect.width * CGFloat(range.upperBound - range.lowerBound), height: rect.height)
-        }
+    private struct WordLayer {
+        let shape: CAShapeLayer
+        let index: Int
+        let extent: CGRect
     }
     private let storage = NSTextStorage()
     private let layout = NSLayoutManager()
     private let box = NSTextContainer(size: .zero)
     private let reveal = CALayer(), stencil = CALayer()
-    private let sung = CAShapeLayer(), accent = CAShapeLayer()
-    private var pieces: [Piece] = []
+    private var highlights: [WordLayer] = []
     private var font: UIFont?
     private var ink = UIColor.white
     private var timing: NativeLyricTiming?
@@ -3139,8 +3134,6 @@ private final class NativeLyricLabel: UIView {
         box.lineFragmentPadding = 0
         layout.addTextContainer(box)
         reveal.mask = stencil
-        reveal.addSublayer(sung)
-        reveal.addSublayer(accent)
         layer.addSublayer(reveal)
     }
     required init?(coder: NSCoder) { fatalError("Programmatic label") }
@@ -3203,7 +3196,7 @@ private final class NativeLyricLabel: UIView {
     }
 
     override func draw(_ rect: CGRect) {
-        UIGraphicsGetCurrentContext()?.setAlpha(timing == nil || pieces.isEmpty ? 0.95 : 0.42)
+        UIGraphicsGetCurrentContext()?.setAlpha(timing == nil || highlights.isEmpty ? 0.95 : 0.42)
         drawText()
     }
 
@@ -3222,27 +3215,31 @@ private final class NativeLyricLabel: UIView {
             stop()
             return
         }
-        if ready && reveal.frame == bounds { paint(); return }
+        if ready && reveal.frame == bounds {
+            if timing != nil { paint() }
+            #if DEBUG && targetEnvironment(simulator)
+            traceWholeLineIfVisible()
+            #endif
+            return
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         reveal.frame = bounds
         stencil.frame = reveal.bounds
-        sung.frame = reveal.bounds
-        accent.frame = reveal.bounds
-        pieces.removeAll(keepingCapacity: true)
-        sung.path = nil
-        accent.path = nil
+        for highlight in highlights { highlight.shape.removeFromSuperlayer() }
+        highlights.removeAll(keepingCapacity: true)
         guard let timing else {
             stop()
             stencil.contents = nil
             reveal.isHidden = true
             ready = true
+            #if DEBUG && targetEnvironment(simulator)
+            traceWholeLineIfVisible()
+            #endif
             return
         }
         reveal.isHidden = false
-        sung.fillColor = ink.cgColor
-        accent.fillColor = MoraThemeStore.shared.mint.cgColor
         // Keep pathological imported lines readable without allocating a second huge bitmap.
         guard bounds.height <= 2048 else {
             reveal.isHidden = true
@@ -3265,9 +3262,6 @@ private final class NativeLyricLabel: UIView {
             let token = NSRange(location: range.location + content.location, length: NSMaxRange(last) - content.location)
             let glyphs = layout.glyphRange(forCharacterRange: token, actualCharacterRange: nil)
             guard glyphs.length > 0 else { continue }
-            var level: UInt8 = 0
-            _ = layout.getGlyphs(in: NSRange(location: glyphs.location, length: 1),
-                                 glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: &level)
             // Selection rectangles may be empty or extend to the line end.
             // Limit each visual run to its actual glyphs on this wrapped line.
             var fragments: [NSRange] = []
@@ -3287,19 +3281,20 @@ private final class NativeLyricLabel: UIView {
                 }
                 if rects.count == count { rects.append(inkBounds) }
             }
-            let total = rects.reduce(0.0) { $0 + Double($1.width) }
-            guard total > 0 else { continue }
-            var preceding = 0.0
-            for rect in rects {
-                let sweep = NativeLyricSweep(word: word, preceding: preceding, width: Double(rect.width),
-                                             total: total, reversed: level & 1 == 1)
-                pieces.append(Piece(rect: rect, sweep: sweep, word: index))
-                preceding += Double(rect.width)
-            }
+            guard !rects.isEmpty else { continue }
+            let outline = CGMutablePath()
+            for rect in rects { outline.addRect(rect) }
+            let shape = CAShapeLayer()
+            shape.frame = reveal.bounds
+            shape.path = outline
+            shape.fillColor = ink.cgColor
+            shape.opacity = 0
+            reveal.addSublayer(shape)
+            highlights.append(WordLayer(shape: shape, index: index, extent: outline.boundingBoxOfPath))
         }
         #if DEBUG && targetEnvironment(simulator)
         if MoraTouchWindow.sampling {
-            trace("layout-\(Int(bounds.width))x\(Int(bounds.height))-pieces\(pieces.count)-mask\(maskPixels(mask.cgImage))")
+            trace("layout-\(Int(bounds.width))x\(Int(bounds.height))-pieces\(highlights.count)-mask\(maskPixels(mask.cgImage))")
         }
         #endif
         ready = true
@@ -3320,7 +3315,7 @@ private final class NativeLyricLabel: UIView {
 
     @objc private func repaint(_ sender: CADisplayLink) {
         #if DEBUG && targetEnvironment(simulator)
-        // Inspect the committed frame *before* writing the next path.
+        // Inspect the committed frame *before* writing the next opacity.
         if MoraTouchWindow.sampling, let clock, let timing {
             let now = ProcessInfo.processInfo.systemUptime
             probe(timing: timing, time: clock.time(at: now), now: now)
@@ -3330,10 +3325,10 @@ private final class NativeLyricLabel: UIView {
     }
 
     private func paint() {
-        guard running, let clock, let timing, window != nil, !pieces.isEmpty else {
+        guard running, let clock, let timing, window != nil, !highlights.isEmpty else {
             #if DEBUG && targetEnvironment(simulator)
             if timing != nil {
-                trace("held-\(running ? 1 : 0)-clock\(clock == nil ? 0 : 1)-window\(window == nil ? 0 : 1)-pieces\(pieces.count)")
+                trace("held-\(running ? 1 : 0)-clock\(clock == nil ? 0 : 1)-window\(window == nil ? 0 : 1)-pieces\(highlights.count)")
             }
             #endif
             stop()
@@ -3344,28 +3339,15 @@ private final class NativeLyricLabel: UIView {
         #endif
         let now = ProcessInfo.processInfo.systemUptime
         let time = clock.time(at: now)
-        let white = CGMutablePath(), mint = CGMutablePath()
         var moving = false
-        for piece in pieces {
-            let word = timing.words[piece.word]
-            if reduced {
-                if time >= word.end { white.addRect(piece.rect) }
-                else if time >= word.time { mint.addRect(piece.rect) }
-                continue
-            }
-            let progress = piece.sweep.fraction(at: time)
-            guard progress > 0 || time == piece.sweep.start else { continue }
-            let trail = piece.sweep.fraction(at: time - 0.18)
-            white.addRect(piece.clip(piece.sweep.region(from: 0, to: progress)))
-            if trail < 1 {
-                moving = true
-                mint.addRect(piece.clip(piece.sweep.region(from: trail, to: progress)))
-            }
-        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        sung.path = white
-        accent.path = mint
+        for highlight in highlights {
+            let word = timing.words[highlight.index]
+            let opacity = Float(word.emphasis(at: time, reduced: reduced))
+            if highlight.shape.opacity != opacity { highlight.shape.opacity = opacity }
+            if !reduced && time >= word.time && time < word.end { moving = true }
+        }
         CATransaction.commit()
         guard clock.anchor.rate > 0 else { stop(); return }
         wake?.invalidate()
@@ -3393,6 +3375,13 @@ private final class NativeLyricLabel: UIView {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private func traceWholeLineIfVisible() {
+        if running && timing == nil && clock == nil && link == nil && wake == nil &&
+            reveal.isHidden && highlights.isEmpty && !storage.string.isEmpty {
+            trace("wholeLine")
+        }
+    }
+
     private func maskPixels(_ image: CGImage?) -> Int {
         guard let image, let context = CGContext(data: nil, width: 96, height: 32, bitsPerComponent: 8,
                     bytesPerRow: 96 * 4, space: CGColorSpaceCreateDeviceRGB(),
@@ -3421,23 +3410,17 @@ private final class NativeLyricLabel: UIView {
         }
         guard now - lastProbe >= 0.10 else { return }
         lastProbe = now
-        guard let source = sung.presentation() else { trace("missingPresentation"); return }
-        guard let path = source.path, !path.isEmpty else { trace("missingPath"); return }
+        guard let source = reveal.presentation() else { trace("missingPresentation"); return }
         func amount(_ index: Int) -> Int {
-            var width: CGFloat = 0, filled: CGFloat = 0
-            for part in pieces where part.word == index {
-                width += part.rect.width
-                for sample in 0..<32 {
-                    let x = part.rect.minX + part.rect.width * (CGFloat(sample) + 0.5) / 32
-                    if path.contains(CGPoint(x: x, y: part.rect.midY)) { filled += part.rect.width / 32 }
-                }
-            }
-            return width > 0 ? Int((filled / width * 1000).rounded()) : 0
+            guard let word = highlights.first(where: { $0.index == index }),
+                  let rendered = word.shape.presentation(), let path = rendered.path, !path.isEmpty else { return 0 }
+            guard path.boundingBoxOfPath == word.extent else { trace("movingEdge"); return 0 }
+            return Int((rendered.opacity * 1000).rounded())
         }
         let n = timing.words.count
         let y = source.convert(CGPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil).y
         guard y.isFinite else { trace("missingPosition"); return }
-        MoraTouchWindow.mark("fill-\(line)-\(Int(time * 1000))-\(amount(0))-\(amount(n / 2))-\(amount(n - 1))-\(Int(y))")
+        MoraTouchWindow.mark("emphasis-\(line)-\(Int(time * 1000))-\(amount(0))-\(amount(n / 2))-\(amount(n - 1))-\(Int(y))")
     }
     #endif
 }

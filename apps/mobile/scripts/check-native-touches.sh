@@ -129,15 +129,18 @@ for i,event in enumerate(events):
         following = next((k for k in range(i+1,len(rows)) if events[k]=="homeTop"),None)
         if following is not None: print("Home top after",round(stamp(following)-stamp(i),1),"ms")
 if "reverse" not in events: print("Reopen after dismissal only; no early reopen claim")
-samples = [r[0].split("-", 6)[1:] for r in rows if r[0].startswith("fill-")]
-print("Lyric pipeline", [e for e in events if e.startswith(("lyric","fill-","cueMs"))][:40])
-assert any(any(0<int(f)<1000 for f in s[2:5]) for s in samples), "No partial word fill reached the compositor"
+samples = [r[0].split("-", 6)[1:] for r in rows if r[0].startswith("emphasis-")]
+print("Lyric pipeline", [e for e in events if e.startswith(("lyric","emphasis-","cueMs"))][:40])
+assert any(any(0<int(f)<1000 for f in s[2:5]) for s in samples), "No intermediate whole-word opacity reached the compositor"
 assert any("-mask" in e and int(e.rsplit("-mask",1)[1])>0 for e in events if e.startswith("lyric-")), "Empty text stencil"
-sweeps = {}
+assert any(r[0].endswith("-wholeLine") and r[2] == "1" for r in rows[changed:]), "Missing line-only cue after skip"
+assert not any(r[0].startswith("emphasis-") and r[2] == "1" for r in rows[changed:]), "Estimated word animation after skip"
+assert not any(e.endswith("-movingEdge") for e in events), "Word extent changed during emphasis"
+levels = {}
 for line,ms,a,b,c,y in samples:
     for word,amount in enumerate((a,b,c)):
         if 0<int(amount)<1000:
-            sweeps.setdefault((line,word),set()).add(int(amount))
-assert any(len(amounts)>=3 for amounts in sweeps.values()), "Word fill stayed static"
-print("Word presentation samples",len(samples),"distinct partial positions in one word",max(map(len,sweeps.values())))
+            levels.setdefault((line,word),set()).add(int(amount))
+assert any(len(amounts)>=3 for amounts in levels.values()), "Word brightness stayed static"
+print("Word presentation samples",len(samples),"distinct intermediate opacity levels in one word",max(map(len,levels.values())))
 PYTHON

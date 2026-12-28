@@ -111,7 +111,7 @@ final class MoraTouchWindow: UIWindow {
     }()
 
     var lyricDiagnostics: String {
-        let probes = rows.filter { $0.hasPrefix("fill-") || $0.hasPrefix("lyric") || $0.hasPrefix("cueMs") }
+        let probes = rows.filter { $0.hasPrefix("emphasis-") || $0.hasPrefix("lyric") || $0.hasPrefix("cueMs") }
         return probes.prefix(25).joined(separator: "\n")
     }
     func startSampling() {
@@ -169,7 +169,7 @@ final class MoraTouchWindow: UIWindow {
         window.rows.append("\(name) \(stamp) \(index) \(playing) \(position) \(count) \(p95) \(sorted.last ?? 0) \(delivered)")
         guard !window.scheduled else { return }
         window.scheduled = true
-        // Throttle rather than debounce. Continuous fill samples should not
+        // Throttle rather than debounce. Continuous opacity samples should not
         // prevent persistence, and file writes should not perturb the display.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             window.scheduled = false

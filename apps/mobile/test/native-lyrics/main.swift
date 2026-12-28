@@ -35,8 +35,9 @@ check(malformed[0].words.isEmpty && malformed[0].text == "prefix AB CD", "incomp
 let timed = NativeLyricTiming(complete[0], next: 12, duration: 20)
 check(timed.phase(at: 10.899) == 10 && timed.phase(at: 10.9) == 10.9 && timed.phase(at: 11.2) == 11.2,
       "word transition, end and gap")
-let estimated = NativeLyricTiming(NativeLyricLine(time: 0, text: "a b c d e f g h"), next: 4, duration: 20)
-check(Set((0..<120).map { estimated.phase(at: Double($0) / 30) }).count == 8, "120 ticks need only eight colour states")
+let untimed = NativeLyricTiming(NativeLyricLine(time: 0, text: "a b c d e f g h"), next: 4, duration: 20)
+check(untimed.words.isEmpty && untimed.sample(at: 0).next == nil, "no synthetic timestamps or word timer")
+check((0..<120).allSatisfy { untimed.phase(at: Double($0) / 30) == -.infinity }, "one state for the whole line")
 
 let display = await NativeLyricsDisplay.prepare(NativeLyricsResult(status: "synced", lines: partial, plain: "", source: "file"),
                                                 recording: "a", duration: 20)
@@ -94,7 +95,7 @@ check(NativeLyricsParser.parseWhisperLyrics([
 
 // Active and dim rows must keep the same whitespace and line wrapping.
 let spaced = NativeLyricLine(time: 0, text: "  AA   BB\nCC  ")
-check(spaced.displayWords(next: nil, duration: 6).map(\.text).joined() == spaced.text, "estimated words keep original whitespace")
+check(spaced.displayWords(next: nil, duration: 6).isEmpty && spaced.text == "  AA   BB\nCC  ", "line-only text remains intact")
 let recognized = NativeLyricLine(time: 0, text: "AA  BB!", words: [
     NativeLyricWord(time: 0, end: 0.1, text: " AA"),
     NativeLyricWord(time: 0.1, end: 0.4, text: "BB")])
@@ -102,7 +103,10 @@ let aligned = recognized.displayWords(next: 1, duration: 10)
 check(aligned.map(\.text).joined() == recognized.text && aligned.map(\.time) == [0, 0.1], "stable text without retiming")
 
 // Synthetic media clock. Compare ideal deadlines, not measured screen frames.
-let eventLines = [NativeLyricLine(time: 0, text: "a b c d e f g h"), NativeLyricLine(time: 4, text: "")]
+let ticks = "abcdefgh".enumerated().map { i, letter in
+    NativeLyricWord(time: Double(i) / 2, end: Double(i + 1) / 2, text: String(letter))
+}
+let eventLines = [NativeLyricLine(time: 0, text: "a b c d e f g h", words: ticks), NativeLyricLine(time: 4, text: "")]
 let eventDisplay = await NativeLyricsDisplay.prepare(NativeLyricsResult(status: "synced", lines: eventLines, plain: "", source: nil),
                                                      recording: "b", duration: 5)
 let base = NativePlaybackAnchor(position: 0, rate: 1, uptime: 0)
@@ -124,7 +128,7 @@ check(intro.index == -1 && intro.deadline == 100.5, "intro until the first line"
 let shifted = display.frame(anchor: slow, at: 100, offset: 0.25)
 check(shifted.index == 0 && abs((shifted.deadline ?? 0) - 101.8) < 0.0001, "offset and slow playback")
 let late = display.frame(anchor: slow, at: 105)
-check(late.index == 1 && late.phase == 12 && (late.deadline ?? 0) > 105, "late wake jumps to current word")
+check(late.index == 1 && late.phase == -.infinity && late.deadline == nil, "late wake lands on final line without inventing words")
 let pending = display.frame(anchor: slow, at: 105, seek: 10.5)
 check(pending.index == 0 && pending.phase == 10 && pending.deadline == nil, "backward seek freezes at target")
 check(display.frame(anchor: paused, at: 200).deadline == nil && display.frame(anchor: stalled, at: 200).deadline == nil,
@@ -149,44 +153,52 @@ do {
         let sample = await NativeLyricsDisplay.prepare(NativeLyricsResult(status: "synced",
             lines: [line, NativeLyricLine(time: 4, text: "E")], plain: "", source: nil), recording: "cue", duration: 6)
         let words = sample.timings[0].words
-        let errors = tokens.indices.map { abs(words[$0].time - stamps[$0]) * 1000 }
         if exact {
-            check(errors.allSatisfy { $0 == 0 }, "preserve exact cues")
+            check(words.map(\.time) == Array(stamps.dropLast()), "preserve exact cues")
             check(sample.frame(anchor: base, at: 0.699).phase == 0, "before first subsecond switch")
             check(sample.frame(anchor: base, at: 0.70).phase == 0.70, "first subsecond switch")
             check(sample.frame(anchor: base, at: 0.96).phase == 0.95, "second switch before polling")
+        } else {
+            check(words.isEmpty && sample.frame(anchor: base, at: 0.699).deadline == 4, "next real line only")
         }
         check(sample.frame(anchor: base, at: 3.999).index == 0 && sample.frame(anchor: base, at: 4).index == 1,
-              "same next line for exact and estimated words")
-        print("Synthetic words exact=\(exact) start MAE ms=\(errors.reduce(0,+) / Double(tokens.count))")
+              "same next line for exact and line-only cues")
     }
 }
 
-// Build 93 selected only one colour per word phase. Sample the new reveal
-// at synthetic times, independent of the simulator's real frame cadence.
+// The whole word changes brightness together, independent of glyph count,
+// direction and line wrapping. No pre-lighting in a gap or after a backward seek.
 do {
     let word = NativeLyricWord(time: 2, end: 3, text: "Пример")
-    let timing = NativeLyricTiming(NativeLyricLine(time: 2, text: word.text, words: [word]), next: 4, duration: 5)
-    let whole = NativeLyricSweep(word: word, preceding: 0, width: 120, total: 120, reversed: false)
     for hz in [60, 120] {
-        let times = (0..<hz).map { 2 + Double($0) / Double(hz) }
-        let old = Set(times.map { timing.phase(at: $0) })
-        let new = times.map { whole.fraction(at: $0) }
-        let jumps = zip(new, new.dropFirst()).map { abs($1 - $0) }
-        check(old.count == 1 && Set(new).count == hz, "continuous fill within one word")
-        check(new == new.sorted() && jumps.max()! <= 1 / Double(hz) + 1e-9, "no backward or stepped reveal")
-        print("Synthetic \(hz) Hz one-second word: phase states \(old.count), reveal fractions \(new.count)")
+        let times = (0...hz).map { 2 + Double($0) / Double(hz) }
+        let values = times.map { word.emphasis(at: $0, reduced: false) }
+        let jumps = zip(values, values.dropFirst()).map { abs($1 - $0) }
+        check(values.allSatisfy { (0...1).contains($0) } && Set(values).count >= hz, "continuous opacity")
+        check(values.max()! > 0.99 && jumps.max()! <= 11 / Double(hz), "soft attack and release")
+        check(Set(times.dropLast().map { word.emphasis(at: $0, reduced: true) }) == [1], "reduced motion holds")
+        print("Synthetic \(hz) Hz whole-word opacity states \(Set(values).count)")
     }
-    check(whole.fraction(at: 1) == 0 && whole.fraction(at: 3.6) == 1, "hold gaps and completed words")
-    let first = NativeLyricSweep(word: word, preceding: 0, width: 30, total: 120, reversed: false)
-    let rest = NativeLyricSweep(word: word, preceding: 30, width: 90, total: 120, reversed: true)
-    check(first.fraction(at: 2.25) == 1 && rest.fraction(at: 2.25) == 0, "wrapped fragments meet at one boundary")
-    check(rest.fraction(at: 2.625) == 0.5 && rest.region(from: 0, to: 0.5) == 0.5...1, "RTL starts on the right")
-    check(first.region(from: 0, to: 0.5) == 0...0.5, "LTR starts on the left")
+    check(word.emphasis(at: 3, reduced: false) == word.emphasis(at: 4, reduced: false) &&
+          word.emphasis(at: 1.999, reduced: false) == 0 && word.emphasis(at: 2, reduced: false) == 0, "gap and backward seek")
     for label in ["Пример  42", "لون  أزرق", "緑色の長い文字列", "👩🏽‍💻  e\u{301}"] {
-        let runs = NativeLyricLine(time: 0, text: label).displayWords(next: 2, duration: 4)
+        let row = NativeLyricLine(time: 0, text: label)
+        check(row.displayWords(next: 2, duration: 4).isEmpty, "no estimates in any script")
+        let words = label.split(separator: " ").enumerated().map { i, part in
+            NativeLyricWord(time: Double(i), end: Double(i + 1), text: String(part))
+        }
+        let runs = NativeLyricLine(time: 0, text: label, words: words).displayWords(next: 2, duration: 4)
         check(runs.map(\.text).joined().utf16.elementsEqual(label.utf16), "glyph ranges preserve Unicode spelling")
-        if label.hasPrefix("緑") { check(runs.first!.end > 0.65 && runs.first!.end <= 2, "unspaced estimate") }
+    }
+    for invalid in [
+        [NativeLyricWord(time: 0, end: 1, text: "AA")],
+        [NativeLyricWord(time: 0, end: 1, text: "BB")],
+        [NativeLyricWord(time: 0, end: 1, text: "AA BB")],
+        [NativeLyricWord(time: 1, end: 1, text: "AA"), NativeLyricWord(time: 1, end: 2, text: "BB")],
+        [NativeLyricWord(time: 1, end: 2, text: "AA"), NativeLyricWord(time: 0, end: 1, text: "BB")]
+    ] {
+        check(NativeLyricLine(time: 0, text: "AA BB", words: invalid).displayWords(next: 3, duration: 4).isEmpty,
+              "partial, invalid or phrase-only timing falls back to the complete row")
     }
     let decomposed = NativeLyricLine(time: 0, text: "é", words: [NativeLyricWord(time: 0, end: 1, text: "e\u{301}")])
     check(decomposed.displayWords(next: 1, duration: 2).first?.text.utf16.count == 1,
