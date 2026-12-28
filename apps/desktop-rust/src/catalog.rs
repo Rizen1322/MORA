@@ -394,7 +394,7 @@ pub(crate) fn warm_stream(
         // These public resolvers remember the URL only after receiving bytes.
         let stop = Arc::new(AtomicBool::new(false));
         let accounts = Accounts::default();
-        let request = audio(kind, &id, &accounts, quality, false, None, stop.clone());
+        let request = audio(kind, &id, &accounts, quality, false, 0., None, stop.clone());
         let _ = tokio::time::timeout(Duration::from_secs(30), request).await;
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }))
@@ -406,6 +406,7 @@ pub async fn audio(
     accounts: &Accounts,
     quality: Quality,
     uncensored: bool,
+    expected_duration: f32,
     data_dir: Option<&std::path::Path>,
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
@@ -414,7 +415,8 @@ pub async fn audio(
     let url = match kind {
         Catalog::Yandex => {
             if uncensored
-                && let Some(resp) = yandex::uncensored::fetch_audio(&c, data_dir, id).await
+                && let Some(resp) =
+                    yandex::uncensored::fetch_audio(&c, data_dir, id, expected_duration).await
             {
                 return Media::new(resp, stop);
             }

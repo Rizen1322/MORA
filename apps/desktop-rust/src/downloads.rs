@@ -95,7 +95,7 @@ impl Mora {
                     Box::new(file)
                 } else {
                     let stop = Arc::new(AtomicBool::new(false));
-                    let stream = catalog::audio(kind, &id, &accounts, quality, false, None, stop);
+                    let stream = catalog::audio(kind, &id, &accounts, quality, false, 0., None, stop);
                     Box::new(
                         tokio::time::timeout(Duration::from_secs(45), stream)
                             .await

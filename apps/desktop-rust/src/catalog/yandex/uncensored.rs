@@ -14,10 +14,11 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
-const CACHE_VERSION: u32 = 3;
-const CACHE_FILE: &str = "uncensored-catalog-v3.json";
+const CACHE_VERSION: u32 = 4;
+const CACHE_FILE: &str = "uncensored-catalog-v4.json";
 const CACHE_TTL_MS: u64 = 12 * 60 * 60 * 1000;
 const FAILURE_TTL_MS: u64 = 10 * 60 * 1000;
+const MAX_DURATION_DRIFT_MS: u64 = 5_000;
 const COLD_START_BUDGET: Duration = Duration::from_millis(2500);
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DISK_CACHE_BYTES: usize = 6 * 1024 * 1024;
@@ -40,6 +41,8 @@ pub enum Origin {
 pub struct Candidate {
     pub url: String,
     pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -145,6 +148,7 @@ fn add_candidate(
     id: &str,
     url: &str,
     origin: Origin,
+    duration_ms: Option<u64>,
 ) {
     let Ok(checked) = validate_media_url(url, Some(id)) else {
         return;
@@ -159,7 +163,19 @@ fn add_candidate(
     list.push(Candidate {
         url: checked.into(),
         origin,
+        duration_ms,
     });
+}
+
+pub fn duration_matches(expected_secs: f32, candidate_ms: Option<u64>) -> bool {
+    if expected_secs <= 0. || !expected_secs.is_finite() {
+        return true;
+    }
+    let Some(cand_ms) = candidate_ms.filter(|&ms| ms > 0) else {
+        return true;
+    };
+    let expected_ms = (expected_secs as f64 * 1000.0).round() as u64;
+    expected_ms.abs_diff(cand_ms) <= MAX_DURATION_DRIFT_MS
 }
 
 fn snapshot_of(at: u64, entries: HashMap<String, Vec<Candidate>>) -> Snapshot {
@@ -219,6 +235,7 @@ fn parse_catalog(text: &str, origin: Origin) -> Result<HashMap<String, Vec<Candi
             let base = format!("https://{}", &template[..template.len() - 2]);
             for item in ids {
                 let raw = if item.is_object() { &item["id"] } else { item };
+                let duration_ms = item.is_object().then(|| item["durationMs"].as_u64()).flatten();
                 let id = match raw {
                     Value::Number(n) => n.as_u64().map(|v| v.to_string()),
                     Value::String(s) => Some(s.clone()),
@@ -227,7 +244,7 @@ fn parse_catalog(text: &str, origin: Origin) -> Result<HashMap<String, Vec<Candi
                 let Some(id) = id.filter(|s| is_numeric_id(s)) else {
                     continue;
                 };
-                add_candidate(&mut entries, &id, &format!("{base}{id}"), origin);
+                add_candidate(&mut entries, &id, &format!("{base}{id}"), origin, duration_ms);
             }
         }
     }
@@ -282,7 +299,13 @@ fn read_cache(path: &Path) -> Option<Snapshot> {
             continue;
         }
         for candidate in list {
-            add_candidate(&mut entries, &id, &candidate.url, candidate.origin);
+            add_candidate(
+                &mut entries,
+                &id,
+                &candidate.url,
+                candidate.origin,
+                candidate.duration_ms,
+            );
         }
     }
     Some(snapshot_of(body.at, entries))
@@ -429,7 +452,7 @@ impl Service {
                 Ok(map) => {
                     for (id, list) in map {
                         for item in list {
-                            add_candidate(&mut merged, &id, &item.url, item.origin);
+                            add_candidate(&mut merged, &id, &item.url, item.origin, item.duration_ms);
                         }
                     }
                 }
@@ -439,7 +462,13 @@ impl Service {
                         for (id, list) in &prev.entries {
                             for item in list {
                                 if item.origin == origin {
-                                    add_candidate(&mut merged, id, &item.url, item.origin);
+                                    add_candidate(
+                                        &mut merged,
+                                        id,
+                                        &item.url,
+                                        item.origin,
+                                        item.duration_ms,
+                                    );
                                 }
                             }
                         }
@@ -498,6 +527,7 @@ impl Service {
         client: &Client,
         data_dir: Option<&Path>,
         track_id: &str,
+        expected_duration_secs: f32,
     ) -> Vec<Url> {
         let Some(base) = base_track_id(track_id) else {
             return Vec::new();
@@ -513,6 +543,9 @@ impl Service {
         let mut out = Vec::new();
         for item in list {
             if failed.get(&item.url).copied().unwrap_or(0) > now {
+                continue;
+            }
+            if !duration_matches(expected_duration_secs, item.duration_ms) {
                 continue;
             }
             if let Ok(url) = validate_media_url(&item.url, Some(base)) {
@@ -563,10 +596,11 @@ pub async fn fetch_audio(
     client: &Client,
     data_dir: Option<&Path>,
     track_id: &str,
+    expected_duration_secs: f32,
 ) -> Option<Response> {
     let urls = match tokio::time::timeout(
         COLD_START_BUDGET,
-        service().candidates(client, data_dir, track_id),
+        service().candidates(client, data_dir, track_id, expected_duration_secs),
     )
     .await
     {
@@ -653,7 +687,7 @@ mod tests {
         let mut merged = HashMap::new();
         for (id, list) in fck.into_iter().chain(fk.into_iter()) {
             for item in list {
-                add_candidate(&mut merged, &id, &item.url, item.origin);
+                add_candidate(&mut merged, &id, &item.url, item.origin, item.duration_ms);
             }
         }
         assert_eq!(
@@ -675,12 +709,14 @@ mod tests {
             "100",
             "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/100",
             Origin::Fck,
+            Some(180_000),
         );
         add_candidate(
             &mut entries,
             "100",
             "https://raw.githubusercontent.com/fcensor-data/FkCensorData_02/refs/heads/main/tracks/100",
             Origin::Fk,
+            None,
         );
         let snap = snapshot_of(1_700_000_000_000, entries);
         write_cache(&path, &snap);
@@ -690,6 +726,8 @@ mod tests {
         assert_eq!(loaded.counts.fck, 1);
         assert_eq!(loaded.counts.fk, 1);
         assert_eq!(loaded.entries["100"].len(), 2);
+        assert_eq!(loaded.entries["100"][0].duration_ms, Some(180_000));
+        assert_eq!(loaded.entries["100"][1].duration_ms, None);
     }
 
     #[test]
@@ -698,8 +736,8 @@ mod tests {
         let mut entries = HashMap::new();
         let fck_url = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/555";
         let fk_url = "https://raw.githubusercontent.com/fcensor-data/FkCensorData_01/refs/heads/main/tracks/555";
-        add_candidate(&mut entries, "555", fck_url, Origin::Fck);
-        add_candidate(&mut entries, "555", fk_url, Origin::Fk);
+        add_candidate(&mut entries, "555", fck_url, Origin::Fck, None);
+        add_candidate(&mut entries, "555", fk_url, Origin::Fk, None);
         *svc.snapshot.lock().unwrap() = Some(snapshot_of(now_ms(), entries));
 
         let url = Url::parse(fck_url).unwrap();
@@ -708,12 +746,12 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let urls = rt.block_on(svc.candidates(&Client::new(), None, "555:99"));
+        let urls = rt.block_on(svc.candidates(&Client::new(), None, "555:99", 0.));
         assert_eq!(urls.len(), 1);
         assert_eq!(urls[0].as_str(), fk_url);
 
         svc.mark_succeeded(&url);
-        let urls = rt.block_on(svc.candidates(&Client::new(), None, "555:99"));
+        let urls = rt.block_on(svc.candidates(&Client::new(), None, "555:99", 0.));
         assert_eq!(urls.len(), 2);
         assert_eq!(urls[0].as_str(), fck_url);
     }
@@ -724,7 +762,7 @@ mod tests {
         assert!(!svc.status().ready);
         let mut entries = HashMap::new();
         let fck_url = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/777";
-        add_candidate(&mut entries, "777", fck_url, Origin::Fck);
+        add_candidate(&mut entries, "777", fck_url, Origin::Fck, None);
         // Set snapshot timestamp far in the past (expired), while disabling background spawn via refreshing=true.
         svc.refreshing.store(true, Ordering::Release);
         *svc.snapshot.lock().unwrap() = Some(snapshot_of(1, entries));
@@ -737,8 +775,49 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let urls = rt.block_on(svc.candidates(&Client::new(), None, "777"));
+        let urls = rt.block_on(svc.candidates(&Client::new(), None, "777", 0.));
         assert_eq!(urls.len(), 1);
         assert_eq!(urls[0].as_str(), fck_url);
+    }
+
+    #[test]
+    fn duration_guard_rejects_mismatched_remixes_and_keeps_valid_matches() {
+        assert!(!duration_matches(210.79, Some(244_114)));
+        assert!(duration_matches(165.14, Some(165_224)));
+        assert!(duration_matches(138.46, None));
+        assert!(duration_matches(0.0, Some(244_114)));
+
+        let json = serde_json::json!({
+            "sources": [{
+                "tracksStorages": [{
+                    "urlTemplate": "raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/%%",
+                    "trackIds": [
+                        { "id": 108484207, "durationMs": 244114 },
+                        97495955
+                    ]
+                }]
+            }]
+        })
+        .to_string();
+        let parsed = parse_catalog(&json, Origin::Fck).unwrap();
+        assert_eq!(parsed["108484207"][0].duration_ms, Some(244_114));
+        assert_eq!(parsed["97495955"][0].duration_ms, None);
+
+        let svc = Service::new();
+        *svc.snapshot.lock().unwrap() = Some(snapshot_of(now_ms(), parsed));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        // Katakomby 2 (210.79s vs 244.11s) is filtered out.
+        assert!(
+            rt.block_on(svc.candidates(&Client::new(), None, "108484207", 210.79))
+                .is_empty()
+        );
+        // Track without durationMs in catalog still passes.
+        assert_eq!(
+            rt.block_on(svc.candidates(&Client::new(), None, "97495955", 138.46))
+                .len(),
+            1
+        );
     }
 }

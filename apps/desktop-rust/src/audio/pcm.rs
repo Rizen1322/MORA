@@ -257,6 +257,7 @@ impl Preparation {
         let flag = cancelled.clone();
         let source = track.source.clone();
         let cached = track.cached.clone();
+        let duration = track.duration;
         let startup = match source {
             Source::Remote(
                 kind @ (catalog::Catalog::Music
@@ -292,6 +293,7 @@ impl Preparation {
                                 &accounts,
                                 quality,
                                 uncensored,
+                                duration,
                                 data_dir.as_deref(),
                                 flag.clone(),
                             )
