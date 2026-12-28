@@ -14,6 +14,35 @@ precondition(covered == .visible && covered.request())
 var settled = NativePlayerDismissal.opening
 precondition(!settled.presented() && settled == .visible)
 precondition(settled.request() && !settled.request())
+// Build 93 control: a serialized UIKit modal cannot honor a close until
+// present completes. The local animator has to reverse in this same call.
+do {
+    var previous = NativePlayerDismissal.opening
+    precondition(!previous.request() && previous == .pending && !previous.reopen())
+    var current = NativePlayerDismissal.opening
+    precondition(!current.reopen())
+    for _ in 0..<9 {
+        precondition(current.request(interruptible: true) && current == .closing)
+        precondition(!current.request(interruptible: true) && !current.presented())
+        precondition(current.reopen() && current == .opening)
+        precondition(!current.reopen())
+    }
+    precondition(!current.presented() && current == .visible && !current.reopen())
+    precondition(current.request(interruptible: true) && current.reopen())
+    precondition(!current.presented() && current == .visible)
+    let halfway = NativePlayerDismissal.collapseFraction(start: 0.25, distance: 130, extent: 800)
+    precondition(halfway == 0.5)
+    precondition(NativePlayerDismissal.collapseFraction(start: halfway, distance: -260, extent: 800) == 0)
+    precondition(NativePlayerDismissal.collapseFraction(start: halfway, distance: 600, extent: 800) == 1)
+    for rtl in [false, true] {
+        let dx: CGFloat = rtl ? -640 : 640
+        precondition(NativePlayerDismissal.edgeBack(velocity: CGPoint(x: dx, y: 50), rightToLeft: rtl))
+        precondition(!NativePlayerDismissal.edgeBack(velocity: CGPoint(x: -dx, y: 50), rightToLeft: rtl))
+        precondition(!NativePlayerDismissal.edgeBack(velocity: CGPoint(x: dx, y: 700), rightToLeft: rtl))
+    }
+}
+print("Native player: serial modal control, same-turn reversal x9, pan progress and edge direction")
+
 for height: CGFloat? in [nil, 800] {
     let custom = height != nil
     precondition(NativePlayerDismissal.canBegin(velocity: CGPoint(x: 20, y: 650), custom: custom))

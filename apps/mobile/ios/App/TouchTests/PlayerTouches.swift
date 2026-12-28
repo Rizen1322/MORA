@@ -12,14 +12,17 @@ final class PlayerTouches: XCTestCase {
         // An AX snapshot on a cold Intel simulator can take longer than an
         // entire predicate waiter timeout. Evaluate each completed read before
         // testing the deadline, including the first and the last sample.
-        func requireState(_ reason: String, file: StaticString = #filePath, line: UInt = #line,
+        func requireState(_ reason: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line,
                           _ ready: () -> Bool) {
-            let end = ProcessInfo.processInfo.systemUptime + 20
+            let end = ProcessInfo.processInfo.systemUptime + timeout
             repeat {
                 if ready() { return }
                 Thread.sleep(forTimeInterval: 0.12)
             } while ProcessInfo.processInfo.systemUptime < end
-            XCTAssertTrue(ready(), reason, file: file, line: line)
+            if !ready() {
+                print("Touch failure", reason, String(app.debugDescription.prefix(8000)))
+                XCTFail(reason, file: file, line: line)
+            }
         }
         func checkLabel(_ element: XCUIElement, _ expected: String, file: StaticString = #filePath, line: UInt = #line) {
             requireState("Expected label " + expected, file: file, line: line) {
@@ -60,8 +63,11 @@ final class PlayerTouches: XCTestCase {
         app.launchArguments = ["--native-touch-check"]
         app.launch()
         XCTAssertTrue(mini.waitForExistence(timeout: 120))
-        checkLabel(toggle, "Пауза")
-        requireState("tap-alpha") { mini.exists && mini.label.contains("tap-alpha") }
+        // The title can already exist while the local decoder is still
+        // starting. Never infer media readiness from the view's existence.
+        requireState("Playing local fixture", timeout: 120) {
+            toggle.exists && toggle.label == "Пауза" && mini.label.contains("tap-alpha")
+        }
         // The former 10 pt gutter is now split between the controls.
         // A tap 24 pt left of the play icon was outside its 44 pt frame.
         let pauseCenter = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -73,20 +79,24 @@ final class PlayerTouches: XCTestCase {
         // No element query or deliberate delay between open and reverse.
         // The event log reports whether XCTest waited for quiescence.
         let top = point(0.50, 0.29), bottom = point(0.50, 0.86)
+        // A screen coordinate must be captured before the mini is covered.
+        let title = mini.frame
+        let reopen = point(0, 0).withOffset(CGVector(dx: title.midX, dy: title.midY))
         // The opposite side of the former gap must open, not pause.
         pauseCenter.withOffset(CGVector(dx: -30, dy: 0)).tap()
         drag(top, bottom)
         hittable(mini)
         XCTAssertFalse(play.exists)
-        // Repeat via the middle of the title like a quick close / re-open.
-        mini.tap()
-        XCTAssertTrue(play.waitForExistence(timeout: 20))
+        // No wait, element lookup or reacquisition between gesture and tap.
+        // XCTest can still wait for quiescence. The trace qualifies the input.
+        reopen.tap()
         drag(top, bottom)
-        hittable(mini)
-        XCTAssertFalse(play.exists)
-        checkLabel(toggle, "Пауза")
-        mini.tap()
+        reopen.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 20))
+        checkLabel(play, "Пауза")
+        // A short, slow pull must snap back without dismissing or skipping.
+        top.press(forDuration: 0.05, thenDragTo: point(0.50, 0.35),
+                  withVelocity: .slow, thenHoldForDuration: 0.32)
         checkLabel(play, "Пауза")
 
         // The control stays pressed briefly, then the finger leaves its bounds.

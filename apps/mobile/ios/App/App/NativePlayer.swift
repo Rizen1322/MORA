@@ -9,6 +9,14 @@ import UIKit
 final class NativePlayerHostingController: UIHostingController<NativePlayerView> {
     fileprivate var transitionController: NativePlayerTransitionController?
     fileprivate var dismissGesture: NativePlayerDismissGesture?
+    fileprivate var liveZoom: NativePlayerZoom?
+
+    func reverseCloseFromMini() -> Bool { dismissGesture?.reopen() == true }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        dismissGesture?.prepareForRotation()
+    }
     private(set) weak var rotationWindow: UIWindow?
     fileprivate var scrubberFrame = CGRect.zero
     fileprivate var controlFrames: [CGRect] = []
@@ -34,6 +42,7 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
         guard gesture.phase == .opening else { return false }
         gesture.handle(.began, dy: 12, vy: 800, height: view.bounds.height)
         gesture.handle(.ended, dy: 160, vy: 800, height: view.bounds.height)
+        if liveZoom != nil { return gesture.phase == .closing }
         return gesture.phase == .pending && !isBeingDismissed
     }
     #endif
@@ -53,6 +62,7 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
         super.viewDidDisappear(animated)
         dismissGesture?.detach()
         if isBeingDismissed || presentingViewController == nil {
+            liveZoom?.reset()
             // Wait for dismissal to complete. A cancelled swipe must keep the player in landscape.
             if let window = rotationWindow, window.traitCollection.userInterfaceIdiom == .phone {
                 rotationWindow = nil
@@ -71,9 +81,10 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
 
 /// Zoom and the custom transition can show a snapshot before the player receives touches.
 /// Listen on the presenting window during that interval, scoped to this presentation.
-private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDelegate {
+@MainActor private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDelegate {
     private weak var controller: NativePlayerHostingController?
     private let pan = UIPanGestureRecognizer()
+    private let edge = UIScreenEdgePanGestureRecognizer()
     private weak var currentTouch: UITouch?
     private var touchOrigin = CGPoint.zero
     private(set) var phase = NativePlayerDismissal.opening
@@ -85,11 +96,18 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         pan.delegate = self
         pan.maximumNumberOfTouches = 1
         pan.delaysTouchesEnded = false
+        edge.addTarget(self, action: #selector(handlePan(_:)))
+        edge.delegate = self
+        edge.delaysTouchesEnded = false
     }
 
     func attach() {
         guard let controller, pan.view == nil else { return }
-        if phase == .opening, let window = controller.presentingViewController?.viewIfLoaded?.window {
+        if controller.liveZoom != nil {
+            edge.edges = controller.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
+            controller.view.addGestureRecognizer(edge)
+            controller.view.addGestureRecognizer(pan)
+        } else if phase == .opening, let window = controller.presentingViewController?.viewIfLoaded?.window {
             window.addGestureRecognizer(pan)
         } else {
             controller.view.addGestureRecognizer(pan)
@@ -98,12 +116,13 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
 
     func detach() {
         pan.view?.removeGestureRecognizer(pan)
+        edge.view?.removeGestureRecognizer(edge)
         currentTouch = nil
     }
 
     func didAppear() {
         // A cancelled or reversed zoom can bring back this same controller.
-        if phase == .closing, canDismiss { phase = .visible }
+        if controller?.liveZoom == nil, phase == .closing, canDismiss { phase = .visible }
     }
 
     private var canDismiss: Bool {
@@ -121,15 +140,15 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         }
         currentTouch = touch
         touchOrigin = touch.location(in: controller.view)
-        return allowsDismiss(at: touchOrigin, hit: hit, controller: controller)
+        return allowsDismiss(at: touchOrigin, hit: hit, controller: controller, fromEdge: gestureRecognizer === edge)
     }
 
-    private func allowsDismiss(at point: CGPoint, hit: UIView?, controller: NativePlayerHostingController) -> Bool {
+    private func allowsDismiss(at point: CGPoint, hit: UIView?, controller: NativePlayerHostingController, fromEdge: Bool = false) -> Bool {
         guard !NativePlayerDismissal.ownsControl(point, scrubber: controller.scrubberFrame, buttons: controller.controlFrames) else { return false }
         var cursor: UIView? = hit
         while let current = cursor, current !== controller.view {
             if current is UIControl { return false }
-            if let scroll = current as? UIScrollView, scroll.contentOffset.y > -scroll.adjustedContentInset.top + 2 { return false }
+            if !fromEdge, let scroll = current as? UIScrollView, scroll.contentOffset.y > -scroll.adjustedContentInset.top + 2 { return false }
             cursor = current.superview
         }
         return true
@@ -149,13 +168,18 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
         // Let UIKit drive its interactive zoom/edge-back when available. Our pan
         // covers transition surfaces and OS versions without that interaction.
+        if controller?.liveZoom != nil { return gestureRecognizer === pan && other === edge }
         guard let controller, controller.transitionController == nil, other is UIPanGestureRecognizer,
               let surface = other.view else { return false }
         return controller.view.isDescendant(of: surface)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        canBegin(velocity: pan.velocity(in: pan.view))
+        if gestureRecognizer === edge {
+            return canDismiss && NativePlayerDismissal.edgeBack(velocity: edge.velocity(in: edge.view?.window),
+                                                                 rightToLeft: edge.edges == .right)
+        }
+        return canBegin(velocity: pan.velocity(in: pan.view?.window))
     }
 
     func canBegin(velocity: CGPoint) -> Bool {
@@ -164,6 +188,11 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
     }
 
     func presentationCompleted() {
+        if let zoom = controller?.liveZoom {
+            zoom.start()
+            if phase == .closing { zoom.move(toMini: true) }
+            return
+        }
         // UIKit may still be unwinding the zoom transition inside present's completion.
         // Keep the request pending until the next main turn and recheck modal ownership then.
         DispatchQueue.main.async { [weak self] in
@@ -182,14 +211,47 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
     }
 
     func requestClose() {
-        guard canDismiss, phase.request() else { return }
-        dismissPlayer()
+        let zoom = controller?.liveZoom
+        guard canDismiss, phase.request(interruptible: zoom != nil) else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("closeStart")
+        #endif
+        if let zoom { zoom.move(toMini: true) }
+        else { dismissPlayer() }
     }
 
-    private func dismissPlayer() {
+    func reopen() -> Bool {
+        guard canDismiss, let zoom = controller?.liveZoom, phase.reopen() else { return false }
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("reverse")
+        #endif
+        zoom.move(toMini: false)
+        return true
+    }
+
+    func prepareForRotation() {
+        guard let zoom = controller?.liveZoom, zoom.started, phase != .closing else { return }
+        zoom.reset()
+        phase = .visible
+    }
+
+    func settledZoom(closed: Bool) {
+        guard let zoom = controller?.liveZoom else { return }
+        if closed, phase == .closing, canDismiss {
+            dismissPlayer(animated: false)
+        } else {
+            if closed { zoom.reset() }
+            phase = .visible
+            #if DEBUG && targetEnvironment(simulator)
+            MoraTouchWindow.mark("presented")
+            #endif
+        }
+    }
+
+    private func dismissPlayer(animated: Bool = true) {
         guard let controller, let parent = controller.presentingViewController else { return }
         let model = controller.rootView.model
-        parent.dismiss(animated: true) { [weak controller] in
+        parent.dismiss(animated: animated) { [weak controller] in
             // During a rapid zoom reversal the disappearance callback can arrive before
             // the presenting relationship is cleared. Only finish a fully detached player.
             guard controller?.presentingViewController == nil, model.onFinish != nil else { return }
@@ -204,11 +266,37 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         if pan.state == .cancelled { MoraTouchWindow.mark("panCancelled") }
         if pan.state == .ended { MoraTouchWindow.mark("panEnded") }
         #endif
-        handle(pan.state, dy: pan.translation(in: view).y, vy: pan.velocity(in: view).y, height: view.bounds.height)
+        let space: UIView = view.window ?? view
+        if pan === edge {
+            let sign: CGFloat = edge.edges == .right ? -1 : 1
+            handle(pan.state, dy: sign * pan.translation(in: space).x, vy: sign * pan.velocity(in: space).x, height: space.bounds.width)
+        } else {
+            handle(pan.state, dy: pan.translation(in: space).y, vy: pan.velocity(in: space).y, height: space.bounds.height)
+        }
     }
 
     func handle(_ state: UIGestureRecognizer.State, dy: CGFloat, vy: CGFloat, height: CGFloat) {
         guard let controller else { return }
+        if let zoom = controller.liveZoom {
+            guard phase == .opening || phase == .visible else { return }
+            switch state {
+            case .began:
+                zoom.beginPan()
+            case .changed:
+                zoom.updatePan(distance: dy, extent: height)
+            case .ended, .cancelled, .failed:
+                if canDismiss && NativePlayerDismissal.confirms(ended: state == .ended, distance: dy, velocity: vy, customHeight: nil) {
+                    requestClose()
+                } else {
+                    #if DEBUG && targetEnvironment(simulator)
+                    MoraTouchWindow.mark("closeCancelled")
+                    #endif
+                    zoom.move(toMini: false)
+                }
+            default: break
+            }
+            return
+        }
         let custom = controller.transitionController
         switch state {
         case .began:
@@ -231,6 +319,145 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
         default:
             break
         }
+    }
+}
+
+/// Keep one live hosting controller throughout the trip. UIKit owns the modal
+/// and orientation. The same property animator can be scrubbed or reversed
+/// before either endpoint, without an intervening dismiss/present transaction.
+@MainActor private final class NativePlayerZoom: NSObject {
+    private weak var player: NativePlayerHostingController?
+    private weak var source: UIView?
+    private let clip = UIView()
+    private let shade = UIView()
+    private let reopen = UIButton(type: .custom)
+    private var animator: UIViewPropertyAnimator?
+    private var startsClosed = true
+    private var dragStart: CGFloat?
+    private(set) var started = false
+
+    init(_ player: NativePlayerHostingController, source: UIView) {
+        self.player = player
+        self.source = source
+        super.init()
+        clip.backgroundColor = .black
+        clip.layer.cornerCurve = .continuous
+        shade.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        shade.isUserInteractionEnabled = false
+        shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        reopen.accessibilityLabel = "Открыть плеер"
+        reopen.addTarget(self, action: #selector(hold), for: .touchDown)
+        reopen.addTarget(self, action: #selector(expand), for: .touchUpInside)
+        reopen.addTarget(self, action: #selector(resume), for: [.touchCancel, .touchUpOutside])
+    }
+
+    func start() {
+        guard !started, let player, let container = player.view.superview else { return }
+        started = true
+        shade.frame = container.bounds
+        container.insertSubview(shade, belowSubview: player.view)
+        makeAnimator(fromMini: true)
+        animator?.startAnimation()
+        #if DEBUG && targetEnvironment(simulator)
+        CADisplayLink(target: self, selector: #selector(firstFrame(_:))).add(to: .main, forMode: .common)
+        #endif
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @objc private func firstFrame(_ link: CADisplayLink) {
+        link.invalidate()
+        if player?.viewIfLoaded?.window != nil { MoraTouchWindow.mark("firstFrame") }
+    }
+    #endif
+
+    private func makeAnimator(fromMini: Bool) {
+        guard let view = player?.viewIfLoaded, let container = view.superview else { return }
+        let bounds = view.bounds
+        let target = source.map { $0.convert($0.bounds, to: container) } ?? .zero
+        let fade = UIAccessibility.isReduceMotionEnabled || target.isEmpty || bounds.width > bounds.height
+        let scale = fade ? 1 : target.width / max(1, bounds.width)
+        let height = fade ? bounds.height : target.height / max(0.01, scale)
+        let pill = CGRect(x: bounds.minX, y: bounds.midY - height / 2, width: bounds.width, height: height)
+        let transform = CGAffineTransform(translationX: target.midX - view.center.x, y: target.midY - view.center.y)
+            .scaledBy(x: scale, y: scale)
+        // A moving clip keeps the SwiftUI layout and artwork aspect ratio stable.
+        let apply: (Bool) -> Void = { [clip, shade] mini in
+            view.transform = mini && !fade ? transform : .identity
+            view.alpha = mini ? 0 : 1
+            clip.frame = mini ? pill : bounds
+            clip.layer.cornerRadius = mini && !fade ? min(26, height / 2) : 0
+            shade.alpha = mini ? 0 : 1
+        }
+        startsClosed = fromMini
+        UIView.performWithoutAnimation {
+            apply(fromMini)
+            if !fade { view.mask = self.clip }
+        }
+        let motion = UIViewPropertyAnimator(duration: fade ? 0.16 : 0.38, dampingRatio: 0.92) {
+            apply(!fromMini)
+        }
+        motion.isUserInteractionEnabled = true
+        motion.addCompletion { [weak self, weak motion] end in
+            guard let self, let motion, self.animator === motion, end != .current else { return }
+            self.animator = nil
+            self.reopen.removeFromSuperview()
+            view.mask = nil
+            self.player?.dismissGesture?.settledZoom(closed: end == .start ? fromMini : !fromMini)
+        }
+        animator = motion
+    }
+
+    func beginPan() {
+        guard started else { return }
+        if animator == nil { makeAnimator(fromMini: false) }
+        guard let animator else { return }
+        animator.pauseAnimation()
+        dragStart = startsClosed ? 1 - animator.fractionComplete : animator.fractionComplete
+    }
+
+    func updatePan(distance: CGFloat, extent: CGFloat) {
+        guard let dragStart else { return }
+        let f = NativePlayerDismissal.collapseFraction(start: dragStart, distance: distance, extent: extent)
+        animator?.fractionComplete = startsClosed ? 1 - f : f
+    }
+
+    func move(toMini: Bool) {
+        guard started, let player else { return }
+        dragStart = nil
+        if animator == nil && toMini { makeAnimator(fromMini: false) }
+        guard let animator else { return }
+        if toMini, let root = player.presentingViewController as? MoraRootViewController,
+           let source, let container = player.view.superview, source.window != nil,
+           !root.shell.miniOpenFrame.isEmpty, player.view.bounds.width < player.view.bounds.height {
+            // During collapse UIKit still covers the mini. Mirror just its
+            // measured open button (excluding all transport and dock buttons).
+            reopen.frame = source.convert(root.shell.miniOpenFrame, to: container)
+            container.addSubview(reopen)
+        } else {
+            reopen.removeFromSuperview()
+        }
+        animator.isReversed = startsClosed == toMini
+        if !animator.isRunning { animator.startAnimation() }
+    }
+
+    @objc private func hold() { animator?.pauseAnimation() }
+    @objc private func resume() {
+        if let animator, !animator.isRunning { animator.startAnimation() }
+    }
+    @objc private func expand() {
+        (player?.presentingViewController as? MoraRootViewController)?.shell.openPlayerFromMini()
+        resume()
+    }
+
+    func reset() {
+        if animator?.state == .active { animator?.stopAnimation(true) }
+        animator = nil
+        dragStart = nil
+        reopen.removeFromSuperview()
+        shade.removeFromSuperview()
+        player?.viewIfLoaded?.mask = nil
+        player?.viewIfLoaded?.transform = .identity
+        player?.viewIfLoaded?.alpha = 1
     }
 }
 
@@ -355,7 +582,7 @@ private final class NativePlayerTransitionController: NSObject, UIViewController
     }
 }
 
-enum NativePlayerSheet {
+@MainActor enum NativePlayerSheet {
     /// `finished` receives "close" or "more" («Ещё»: the page opens its own full player).
     static func present(host: NativeMixHost, from parent: UIViewController, sourceView: UIView? = nil, finished: @escaping (String) -> Void) {
         let resolvedSource = sourceView ?? (parent as? MoraRootViewController)?.miniPlayerSourceView
@@ -365,7 +592,10 @@ enum NativePlayerSheet {
         model.onFinish = finished
         controller.overrideUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
         controller.view.backgroundColor = UIColor(Color.moraBackground)
-        if #available(iOS 18.0, *), resolvedSource != nil {
+        if #available(iOS 18.0, *), let resolvedSource, parent is MoraRootViewController, sourceView == nil {
+            controller.modalPresentationStyle = .overFullScreen
+            controller.liveZoom = NativePlayerZoom(controller, source: resolvedSource)
+        } else if #available(iOS 18.0, *), resolvedSource != nil {
             let options = UIViewController.Transition.ZoomOptions()
             options.dimmingColor = UIColor.black.withAlphaComponent(0.45)
             options.interactiveDismissShouldBegin = { [weak controller] context in
@@ -384,9 +614,9 @@ enum NativePlayerSheet {
             controller.sheetPresentationController?.prefersGrabberVisible = true
         }
         if resolvedSource != nil { controller.dismissGesture = NativePlayerDismissGesture(controller: controller) }
-        parent.present(controller, animated: true) { [weak controller] in
+        parent.present(controller, animated: controller.liveZoom == nil) { [weak controller] in
             #if DEBUG && targetEnvironment(simulator)
-            MoraTouchWindow.mark("presented")
+            if controller?.liveZoom == nil { MoraTouchWindow.mark("presented") }
             #endif
             controller?.dismissGesture?.presentationCompleted()
         }
@@ -2729,24 +2959,17 @@ private struct NativeLyricTimeline<Content: View>: View {
     @ObservedObject var clock: NativePlayerClock
     let offset: Double
     let seek: Double?
-    @ViewBuilder let content: (NativeLyricFrame) -> Content
+    @ViewBuilder let content: (NativeLyricFrame, NativePlaybackAnchor) -> Content
     @Environment(\.scenePhase) private var scenePhase
     @State private var lastWake: TimeInterval = 0
 
     var body: some View {
         let now = max(lastWake, ProcessInfo.processInfo.systemUptime)
-        let frame = display.frame(anchor: clock.anchor, at: now, offset: offset, seek: seek)
+        let frame = display.frame(anchor: clock.anchor, at: now, offset: offset, seek: seek, linesOnly: true)
         // Bound pathological timestamps and sub-millisecond rounding. A
         // replaced deadline cancels the old task; it never stores a cue.
         let wake = scenePhase == .active ? frame.deadline.map { min(now + 86400, max(now + 0.001, $0)) } : nil
-        content(frame)
-            #if DEBUG && targetEnvironment(simulator)
-            .onChange(of: frame.phase) { _, phase in
-                guard phase.isFinite, seek == nil, clock.anchor.rate > 0 else { return }
-                let delta = (clock.anchor.projected() + offset - phase) * 1000
-                MoraTouchWindow.mark("cueMs-\(delta.rounded())")
-            }
-            #endif
+        content(frame, clock.anchor)
             .task(id: wake) { @MainActor in
                 guard let wake else { return }
                 let delay = max(0, wake - ProcessInfo.processInfo.systemUptime)
@@ -2758,21 +2981,309 @@ private struct NativeLyricTimeline<Content: View>: View {
     }
 }
 
-/// Between word boundaries the text and all its colour runs are unchanged.
-private struct NativeKaraokeText: View, Equatable {
+/// TextKit shapes the entire label once per size/font. Animation only changes
+/// two clipped paths on the active label; it never changes its text or size.
+private struct NativeKaraokeText: UIViewRepresentable {
+    let line: Int
     let text: String
-    let words: [NativeLyricWord]
-    let phase: Double?
-    var body: some View {
-        let ink = Color.moraTextPrimary
-        guard let phase, !words.isEmpty else {
-            return Text(text).foregroundColor(self.phase == nil ? ink.opacity(0.95) : ink)
+    let timing: NativeLyricTiming
+    let fontSize: CGFloat
+    let design: NativeLayoutFont
+    let anchor: NativePlaybackAnchor?
+    let seek: Double?
+    let offset: Double
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeUIView(context: Context) -> NativeLyricLabel { NativeLyricLabel(frame: .zero) }
+    func updateUIView(_ view: NativeLyricLabel, context: Context) {
+        let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+        let face: UIFontDescriptor.SystemDesign
+        switch design {
+        case .system: face = .default
+        case .serif: face = .serif
+        case .rounded: face = .rounded
+        case .monospaced: face = .monospaced
         }
-        return words.reduce(Text("")) { line, word in
-            let color: Color = phase >= word.end ? ink : (phase >= word.time ? .moraMint : ink.opacity(0.38))
-            return line + Text(word.text).foregroundColor(color)
+        let selected = UIFont(descriptor: font.fontDescriptor.withDesign(face) ?? font.fontDescriptor, size: fontSize)
+        view.configure(text: text, font: selected, timing: timing, line: line,
+                       anchor: anchor, seek: seek, offset: offset, running: scenePhase == .active, reduced: reduceMotion)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: NativeLyricLabel, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return uiView.measure(width: width)
+    }
+
+    static func dismantleUIView(_ uiView: NativeLyricLabel, coordinator: ()) { uiView.stop() }
+}
+
+private final class NativeLyricLabel: UIView {
+    private struct Piece {
+        let rect: CGRect
+        let sweep: NativeLyricSweep
+        let word: Int
+        func clip(_ range: ClosedRange<Double>) -> CGRect {
+            CGRect(x: rect.minX + rect.width * CGFloat(range.lowerBound), y: rect.minY,
+                   width: rect.width * CGFloat(range.upperBound - range.lowerBound), height: rect.height)
         }
     }
+    private let storage = NSTextStorage()
+    private let layout = NSLayoutManager()
+    private let box = NSTextContainer(size: .zero)
+    private let reveal = CALayer(), stencil = CALayer()
+    private let sung = CAShapeLayer(), accent = CAShapeLayer()
+    private var pieces: [Piece] = []
+    private var font: UIFont?
+    private var ink = UIColor.white
+    private var timing: NativeLyricTiming?
+    private var clock: NativeLyricMotionClock?
+    private var line = -1
+    private var reduced = false
+    private var running = false
+    private var ready = false
+    private var link: CADisplayLink?
+    private var wake: Timer?
+    #if DEBUG && targetEnvironment(simulator)
+    private var lastProbe = 0.0
+    private var previousPhase: Double?
+    #endif
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        contentMode = .redraw
+        storage.addLayoutManager(layout)
+        box.lineFragmentPadding = 0
+        layout.addTextContainer(box)
+        reveal.mask = stencil
+        reveal.addSublayer(sung)
+        reveal.addSublayer(accent)
+        layer.addSublayer(reveal)
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic label") }
+
+    func configure(text: String, font: UIFont, timing: NativeLyricTiming, line: Int,
+                   anchor: NativePlaybackAnchor?, seek: Double?, offset: Double, running: Bool, reduced: Bool) {
+        let color = MoraThemeStore.shared.textPrimary
+        let changed = self.font != font || storage.string != text || ink != color
+        if changed {
+            self.font = font
+            ink = color
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 3
+            paragraph.lineBreakMode = .byWordWrapping
+            storage.setAttributedString(NSAttributedString(string: text, attributes: [
+                .foregroundColor: ink, .font: font, .paragraphStyle: paragraph
+            ]))
+            invalidateIntrinsicContentSize()
+            setNeedsDisplay()
+        }
+        let current = anchor == nil || timing.words.isEmpty ? nil : timing
+        if changed || self.line != line || self.timing?.words != current?.words {
+            self.line = line
+            self.timing = current
+            ready = false
+            setNeedsDisplay()
+            setNeedsLayout()
+            #if DEBUG && targetEnvironment(simulator)
+            previousPhase = nil
+            #endif
+        }
+        self.running = running
+        self.reduced = reduced
+        if let anchor, current != nil {
+            let now = ProcessInfo.processInfo.systemUptime
+            let target = seek.map { NativePlaybackAnchor(position: $0 + offset, rate: 0, uptime: now) }
+                ?? NativePlaybackAnchor(position: anchor.position + offset, rate: anchor.rate, uptime: anchor.uptime)
+            if clock?.anchor != target || !ready {
+                clock = NativeLyricMotionClock(anchor: target, previous: ready ? clock : nil, at: now)
+            }
+        } else { clock = nil }
+        if ready { paint() } else { stop() }
+    }
+
+    func measure(width: CGFloat) -> CGSize {
+        if box.size.width != width { box.size = CGSize(width: width, height: .greatestFiniteMagnitude) }
+        layout.ensureLayout(for: box)
+        return CGSize(width: width, height: ceil(layout.usedRect(for: box).maxY))
+    }
+
+    private func drawText() {
+        _ = measure(width: bounds.width)
+        layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: box), at: .zero)
+    }
+
+    override func draw(_ rect: CGRect) {
+        UIGraphicsGetCurrentContext()?.setAlpha(timing == nil || pieces.isEmpty ? 0.95 : 0.42)
+        drawText()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !bounds.isEmpty, !ready || reveal.frame != bounds else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        reveal.frame = bounds
+        stencil.frame = bounds
+        sung.frame = bounds
+        accent.frame = bounds
+        pieces.removeAll(keepingCapacity: true)
+        sung.path = nil
+        accent.path = nil
+        guard let timing else {
+            stencil.contents = nil
+            reveal.isHidden = true
+            ready = true
+            return
+        }
+        reveal.isHidden = false
+        sung.fillColor = ink.cgColor
+        accent.fillColor = MoraThemeStore.shared.mint.cgColor
+        // Keep pathological imported lines readable without allocating a second huge bitmap.
+        guard bounds.height <= 2048 else {
+            reveal.isHidden = true
+            stencil.contents = nil
+            stop()
+            ready = true
+            return
+        }
+        let mask = UIGraphicsImageRenderer(size: bounds.size).image { _ in drawText() }
+        stencil.contents = mask.cgImage
+        var cursor = 0
+        for (index, word) in timing.words.enumerated() {
+            let range = NSRange(location: cursor, length: word.text.utf16.count)
+            cursor = NSMaxRange(range)
+            let content = (word.text as NSString).rangeOfCharacter(from: .whitespacesAndNewlines.inverted)
+            let last = (word.text as NSString).rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards)
+            guard content.location != NSNotFound, cursor <= storage.length else { continue }
+            let token = NSRange(location: range.location + content.location, length: NSMaxRange(last) - content.location)
+            let glyphs = layout.glyphRange(forCharacterRange: token, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { continue }
+            var level: UInt8 = 0
+            _ = layout.getGlyphs(in: NSRange(location: glyphs.location, length: 1),
+                                 glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: &level)
+            var rects: [CGRect] = []
+            layout.enumerateEnclosingRects(forGlyphRange: glyphs,
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: box) { rect, _ in
+                if !rect.isEmpty { rects.append(rect) }
+            }
+            if rects.isEmpty {
+                let rect = layout.boundingRect(forGlyphRange: glyphs, in: box)
+                if !rect.isEmpty { rects.append(rect) }
+            }
+            let total = rects.reduce(0.0) { $0 + Double($1.width) }
+            guard total > 0 else { continue }
+            var preceding = 0.0
+            for rect in rects {
+                let sweep = NativeLyricSweep(word: word, preceding: preceding, width: Double(rect.width),
+                                             total: total, reversed: level & 1 == 1)
+                pieces.append(Piece(rect: rect, sweep: sweep, word: index))
+                preceding += Double(rect.width)
+            }
+        }
+        ready = true
+        paint()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stop() } else if ready { paint() }
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        wake?.invalidate()
+        wake = nil
+    }
+
+    @objc private func repaint(_ sender: CADisplayLink) { paint() }
+
+    private func paint() {
+        guard running, let clock, let timing, window != nil, !pieces.isEmpty else { stop(); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let time = clock.time(at: now)
+        let white = CGMutablePath(), mint = CGMutablePath()
+        var moving = false
+        for piece in pieces {
+            let word = timing.words[piece.word]
+            if reduced {
+                if time >= word.end { white.addRect(piece.rect) }
+                else if time >= word.time { mint.addRect(piece.rect) }
+                continue
+            }
+            let progress = piece.sweep.fraction(at: time)
+            guard progress > 0 || time == piece.sweep.start else { continue }
+            let trail = piece.sweep.fraction(at: time - 0.18)
+            white.addRect(piece.clip(piece.sweep.region(from: 0, to: progress)))
+            if trail < 1 {
+                moving = true
+                mint.addRect(piece.clip(piece.sweep.region(from: trail, to: progress)))
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sung.path = white
+        accent.path = mint
+        CATransaction.commit()
+        #if DEBUG && targetEnvironment(simulator)
+        if MoraTouchWindow.sampling { probe(timing: timing, time: time, now: now) }
+        #endif
+        guard clock.anchor.rate > 0 else { stop(); return }
+        wake?.invalidate()
+        wake = nil
+        if moving {
+            if link == nil {
+                let tick = CADisplayLink(target: self, selector: #selector(repaint(_:)))
+                tick.add(to: .main, forMode: .common)
+                link = tick
+            }
+        } else {
+            stop()
+            if let next = timing.sample(at: time).next {
+                let delay = min(86400, max(0.001, (next - time) / clock.anchor.rate))
+                let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 0, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.paint() }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                wake = timer
+            }
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private func probe(timing: NativeLyricTiming, time: Double, now: Double) {
+        let phase = timing.phase(at: time)
+        if phase != previousPhase {
+            // Opening a panel halfway through a word is not a late cue.
+            if previousPhase != nil, phase.isFinite, clock?.anchor.rate != 0 {
+                MoraTouchWindow.mark("cueMs-\(((time - phase) * 1000).rounded())")
+            }
+            previousPhase = phase
+        }
+        guard now - lastProbe >= 0.10, let path = sung.presentation()?.path,
+              let source = layer.presentation(), let dest = window?.layer.presentation() else { return }
+        lastProbe = now
+        func amount(_ index: Int) -> Int {
+            var width: CGFloat = 0, filled: CGFloat = 0
+            for part in pieces where part.word == index {
+                width += part.rect.width
+                for sample in 0..<32 {
+                    let x = part.rect.minX + part.rect.width * (CGFloat(sample) + 0.5) / 32
+                    if path.contains(CGPoint(x: x, y: part.rect.midY)) { filled += part.rect.width / 32 }
+                }
+            }
+            return width > 0 ? Int((filled / width * 1000).rounded()) : 0
+        }
+        let n = timing.words.count
+        let y = source.convert(CGPoint(x: bounds.midX, y: bounds.midY), to: dest).y
+        MoraTouchWindow.mark("fill-\(line)-\(Int(time * 1000))-\(amount(0))-\(amount(n / 2))-\(amount(n - 1))-\(Int(y))")
+    }
+    #endif
 }
 
 private struct NativeLyricsView: View {
@@ -2822,18 +3333,20 @@ private struct NativeLyricsView: View {
                         .padding(.top, 56)
                     } else if let lyrics, let display {
                         if !lines.isEmpty {
-                            NativeLyricTimeline(display: display, clock: model.clock, offset: activeOffset, seek: model.scrub) { frame in
+                            NativeLyricTimeline(display: display, clock: model.clock, offset: activeOffset, seek: model.scrub) { frame, sample in
                                 let active = frame.index
                                 LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
-                                        lyricRow(display, index: index, active: active, phase: frame.phase)
+                                        lyricRow(display, index: index, active: active, sample: sample)
                                     }
                                 }
                                 .onChange(of: follow ? active : nil, initial: true) { previous, index in
                                     guard let index else { return }
                                     let animate = NativeLyricFrame.animateScroll(from: previous, to: index,
                                         seeking: model.scrub != nil, reduceMotion: reduceMotion)
-                                    withAnimation(animate ? .spring(response: 0.55, dampingFraction: 0.9) : nil) {
+                                    let duration = NativeLyricFrame.scrollDuration(lines: lines, index: index,
+                                         rate: model.clock.anchor.rate)
+                                    withAnimation(animate ? .easeInOut(duration: duration) : nil) {
                                         proxy.scrollTo(max(0, index), anchor: index < 0 ? .top : anchor)
                                     }
                                 }
@@ -2841,6 +3354,7 @@ private struct NativeLyricsView: View {
                                     if follow && active >= 0 { proxy.scrollTo(active, anchor: anchor) }
                                 }
                             }
+                            .id(display.recording)
                         } else if lyrics.status == "plain" && !lyrics.plain.isEmpty {
                             Text("Текст без синхронизации")
                                 .font(.caption.weight(.semibold))
@@ -3011,7 +3525,7 @@ private struct NativeLyricsView: View {
 
     private var ink: Color { Color.moraTextPrimary }
 
-    private func lyricRow(_ display: NativeLyricsDisplay, index: Int, active: Int, phase: Double) -> some View {
+    private func lyricRow(_ display: NativeLyricsDisplay, index: Int, active: Int, sample: NativePlaybackAnchor) -> some View {
         let line = display.result.lines[index]
         let timing = display.timings[index]
         let isActive = index == active
@@ -3025,15 +3539,6 @@ private struct NativeLyricsView: View {
             default: return 0.14
             }
         }()
-        let scaleValue: CGFloat = {
-            if isActive || !follow || active < 0 || reduceMotion { return 1.0 }
-            switch distance {
-            case 1: return 0.98
-            case 2: return 0.96
-            default: return 0.95
-            }
-        }()
-
         return Button {
             let id = model.state.trackId
             guard display.canSeek(currentRecording: NativeShellStore.shared?.byId[id]?.binding ?? id,
@@ -3041,19 +3546,14 @@ private struct NativeLyricsView: View {
             follow = true
             model.seek(to: max(0, line.time - activeOffset))
         } label: {
-            NativeKaraokeText(text: line.text.isEmpty ? "♪" : line.text,
-                              words: timing.words, phase: isActive ? phase : nil)
-            .equatable()
-            .contentTransition(.interpolate)
-            .animation(reduceMotion || model.scrub != nil ? nil : .easeOut(duration: 0.08), value: isActive ? phase : nil)
-            .font(.system(size: fontSize, weight: .bold, design: partyFont.design))
-            .lineSpacing(3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .multilineTextAlignment(.leading)
-            .shadow(color: isActive ? Color.moraMint.opacity(0.32) : .clear, radius: isActive ? 14 : 0, y: 2)
-            .opacity(opacityValue)
-            .scaleEffect(scaleValue, anchor: .leading)
-            .animation(reduceMotion || model.scrub != nil ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: distance)
+            NativeKaraokeText(line: index, text: line.text.isEmpty ? "♪" : line.text, timing: timing,
+                              fontSize: fontSize, design: partyFont, anchor: isActive ? sample : nil,
+                              seek: isActive ? model.scrub : nil, offset: activeOffset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .shadow(color: isActive ? Color.moraMint.opacity(0.32) : .clear, radius: isActive ? 14 : 0, y: 2)
+                .opacity(opacityValue)
+                .animation(reduceMotion || model.scrub != nil ? nil : .easeInOut(duration: 0.22), value: opacityValue)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("mora.lyrics.line.\(index)")

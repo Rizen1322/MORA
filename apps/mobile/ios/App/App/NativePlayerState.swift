@@ -7,13 +7,28 @@ import CoreGraphics
 enum NativePlayerDismissal {
     case opening, pending, visible, closing
 
-    mutating func request() -> Bool {
+    mutating func request(interruptible: Bool = false) -> Bool {
         switch self {
+        case .opening where interruptible: self = .closing; return true
         case .opening: self = .pending
         case .visible: self = .closing; return true
         case .pending, .closing: break
         }
         return false
+    }
+
+    mutating func reopen() -> Bool {
+        guard self == .closing else { return false }
+        self = .opening
+        return true
+    }
+
+    static func collapseFraction(start: CGFloat, distance: CGFloat, extent: CGFloat) -> CGFloat {
+        min(1, max(0, start + distance / (max(320, extent) * 0.65)))
+    }
+
+    static func edgeBack(velocity: CGPoint, rightToLeft: Bool) -> Bool {
+        (rightToLeft ? -velocity.x : velocity.x) > abs(velocity.y) * 1.2
     }
 
     mutating func presented(canDismiss: Bool = true) -> Bool {

@@ -162,6 +162,56 @@ do {
     }
 }
 
+// Build 93 selected only one colour per word phase. Sample the new reveal
+// at synthetic times, independent of the simulator's real frame cadence.
+do {
+    let word = NativeLyricWord(time: 2, end: 3, text: "Пример")
+    let timing = NativeLyricTiming(NativeLyricLine(time: 2, text: word.text, words: [word]), next: 4, duration: 5)
+    let whole = NativeLyricSweep(word: word, preceding: 0, width: 120, total: 120, reversed: false)
+    for hz in [60, 120] {
+        let times = (0..<hz).map { 2 + Double($0) / Double(hz) }
+        let old = Set(times.map { timing.phase(at: $0) })
+        let new = times.map { whole.fraction(at: $0) }
+        let jumps = zip(new, new.dropFirst()).map { abs($1 - $0) }
+        check(old.count == 1 && Set(new).count == hz, "continuous fill within one word")
+        check(new == new.sorted() && jumps.max()! <= 1 / Double(hz) + 1e-9, "no backward or stepped reveal")
+        print("Synthetic \(hz) Hz one-second word: phase states \(old.count), reveal fractions \(new.count)")
+    }
+    check(whole.fraction(at: 1) == 0 && whole.fraction(at: 3.6) == 1, "hold gaps and completed words")
+    let first = NativeLyricSweep(word: word, preceding: 0, width: 30, total: 120, reversed: false)
+    let rest = NativeLyricSweep(word: word, preceding: 30, width: 90, total: 120, reversed: true)
+    check(first.fraction(at: 2.25) == 1 && rest.fraction(at: 2.25) == 0, "wrapped fragments meet at one boundary")
+    check(rest.fraction(at: 2.625) == 0.5 && rest.region(from: 0, to: 0.5) == 0.5...1, "RTL starts on the right")
+    check(first.region(from: 0, to: 0.5) == 0...0.5, "LTR starts on the left")
+    for label in ["Пример  42", "لون  أزرق", "緑色の長い文字列", "👩🏽‍💻  e\u{301}"] {
+        let runs = NativeLyricLine(time: 0, text: label).displayWords(next: 2, duration: 4)
+        check(runs.map(\.text).joined().utf16.elementsEqual(label.utf16), "glyph ranges preserve Unicode spelling")
+        if label.hasPrefix("緑") { check(runs.first!.end > 0.65 && runs.first!.end <= 2, "unspaced estimate") }
+    }
+    let decomposed = NativeLyricLine(time: 0, text: "é", words: [NativeLyricWord(time: 0, end: 1, text: "e\u{301}")])
+    check(decomposed.displayWords(next: 1, duration: 2).first?.text.utf16.count == 1,
+          "canonically equivalent words still use the label's exact UTF-16 ranges")
+    let row = eventDisplay.frame(anchor: base, at: 0, linesOnly: true)
+    check(row.deadline == 4 && eventDisplay.frame(anchor: base, at: 0).deadline == 0.5, "list wakes once per line")
+    check(eventDisplay.frame(anchor: base, at: 2.1, seek: 4, linesOnly: true).index == 1, "seek replaces line")
+    let rapid = [NativeLyricLine(time: 0, text: "A"), NativeLyricLine(time: 0.24, text: "B")]
+    check(NativeLyricFrame.scrollDuration(lines: rapid, index: 0, rate: 1.2) < 0.2, "finish before rapid next cue")
+}
+
+do {
+    let prior = NativeLyricMotionClock(anchor: base, previous: nil, at: 0)
+    let resample = NativePlaybackAnchor(position: 0.95, rate: 1, uptime: 1)
+    let motion = NativeLyricMotionClock(anchor: resample, previous: prior, at: 1)
+    check(motion.time(at: 1) == 1 && motion.time(at: 1.08) > 1, "small clock correction never flashes backward")
+    check(abs(motion.time(at: 1.17) - resample.projected(at: 1.17)) < 1e-9, "no accumulated drift")
+    for jump in [NativePlaybackAnchor(position: 0.95, rate: 0, uptime: 1),
+                 NativePlaybackAnchor(position: 0.95, rate: 1.2, uptime: 1),
+                 NativePlaybackAnchor(position: 0.30, rate: 1, uptime: 1)] {
+        check(NativeLyricMotionClock(anchor: jump, previous: prior, at: 1).time(at: 1) == jump.position,
+              "pause, rate change and seek immediately override smoothing")
+    }
+}
+
 // MARK: service retries, search fallback & cache
 
 let row: [String: Any] = [

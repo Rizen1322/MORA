@@ -95,14 +95,23 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 // Passive observation only. No gesture recognizer or view between XCUITest and the app.
 final class MoraTouchWindow: UIWindow {
     private static weak var active: MoraTouchWindow?
+    static var sampling: Bool { active != nil }
     private var link: CADisplayLink?
     private var lastFrame: CFTimeInterval?
     private var frames = [Double]()
     private var rows = [String]()
-    private var flush: DispatchWorkItem?
+    private let writer = DispatchQueue(label: "ru.mora.fixture.touches", qos: .utility)
+    private var scheduled = false
+    private lazy var reportURL: URL = {
+        let idle = ProcessInfo.processInfo.arguments.contains("--home-without-track")
+        return URL.documentsDirectory.appendingPathComponent(idle ? "mora-touches-idle.txt" : "mora-touches.txt")
+    }()
 
     func startSampling() {
         Self.active = self
+        if ProcessInfo.processInfo.arguments.contains("--home-without-track") {
+            MoraTideRenderCheck.run()
+        }
         link = CADisplayLink(target: self, selector: #selector(sample))
         link?.add(to: .main, forMode: .common)
         Self.mark("ready")
@@ -120,16 +129,16 @@ final class MoraTouchWindow: UIWindow {
     override func sendEvent(_ event: UIEvent) {
         if event.type == .touches, let touch = event.allTouches?.first {
             switch touch.phase {
-            case .began: Self.mark("touch")
-            case .ended: Self.mark("release")
-            case .cancelled: Self.mark("cancel")
+            case .began: Self.mark("touch", input: touch.timestamp)
+            case .ended: Self.mark("release", input: touch.timestamp)
+            case .cancelled: Self.mark("cancel", input: touch.timestamp)
             default: break
             }
         }
         super.sendEvent(event)
     }
 
-    static func mark(_ name: String) {
+    static func mark(_ name: String, input: TimeInterval? = nil) {
         guard let window = active else { return }
         let stamp = CACurrentMediaTime() * 1000
         let host = NativeMixHost.shared.snapshot
@@ -140,14 +149,21 @@ final class MoraTouchWindow: UIWindow {
         let sorted = window.frames.sorted()
         let p95 = count > 0 ? sorted[(count - 1) * 95 / 100] : 0
         window.frames.removeAll(keepingCapacity: true)
-        window.rows.append("\(name) \(stamp) \(index) \(playing) \(position) \(count) \(p95) \(sorted.last ?? 0)")
-        window.flush?.cancel()
-        let rows = window.rows
-        let idle = ProcessInfo.processInfo.arguments.contains("--home-without-track")
-        let file = URL.documentsDirectory.appendingPathComponent(idle ? "mora-touches-idle.txt" : "mora-touches.txt")
-        let write = DispatchWorkItem { try? (rows.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8) }
-        window.flush = write
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: write)
+        let delivered = input.map { $0 * 1000 } ?? stamp
+        window.rows.append("\(name) \(stamp) \(index) \(playing) \(position) \(count) \(p95) \(sorted.last ?? 0) \(delivered)")
+        guard !window.scheduled else { return }
+        window.scheduled = true
+        // Throttle rather than debounce. Continuous fill samples should not
+        // prevent persistence, and file writes should not perturb the display.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            window.scheduled = false
+            let rows = window.rows
+            let file = window.reportURL
+            window.writer.async {
+                do { try (rows.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8) }
+                catch { NSLog("Touch trace write error %ld", (error as NSError).code) }
+            }
+        }
     }
 }
 #endif

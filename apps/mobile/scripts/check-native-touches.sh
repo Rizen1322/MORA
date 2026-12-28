@@ -15,7 +15,7 @@ report() {
   data=$(xcrun simctl get_app_container "$device" ru.mora.player data 2>/dev/null) || return 0
   if [[ -f "$data/Documents/mora-touches-idle.txt" ]]; then cat "$data/Documents/mora-touches-idle.txt"; fi
   if [[ -f "$data/Documents/mora-touches.txt" ]]; then
-    echo "Event, uptime ms, queue index, playing, media seconds, display callbacks, interval p95/max ms since prior event"
+    echo "Event, uptime ms, queue index, playing, media seconds, display callbacks, interval p95/max ms since prior event, event timestamp ms"
     cat "$data/Documents/mora-touches.txt"
   fi
   xcrun simctl uninstall "$device" ru.mora.player
@@ -23,7 +23,7 @@ report() {
 trap report EXIT
 xcodebuild test -project apps/mobile/ios/App/App.xcodeproj -scheme TouchTests \
   -configuration Debug -destination "id=$device" -derivedDataPath "$work/mora-ui" \
-  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 \
+  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
   2>&1 | tee "$work/mora-touch-build.log" | awk '
     /Test Case|Test Suite|^ +t =|error:|TEST (FAILED|SUCCEEDED)|Build target|Testing started/ {
@@ -40,12 +40,18 @@ data=$(xcrun simctl get_app_container "$device" ru.mora.player data)
 python3 - "$data/Documents/mora-touches.txt" "$data/Documents/mora-touches-idle.txt" <<'PYTHON'
 import sys
 idle = [r.split()[0] for r in open(sys.argv[2])]
+assert "tidePixelsOK" in idle and "tidePixelsError" not in idle, idle
+assert "tideMoved" in idle, "Home never painted two different nonempty frames"
 assert idle.count("homeTop") >= 2 and idle.count("homeRetap") >= 2, idle
 assert "discoveryLoad" not in idle[idle.index("homeRetap"):], idle
 rows = [r.split() for r in open(sys.argv[1])]
 events = [r[0] for r in rows]
+assert "localAdvanced" in events and not any(e.startswith("setupFailed") for e in events), events
 assert events.count("miniOpen") == 3, events
-assert events.count("dismissed") == 3, events
+assert events.count("closeStart") == 3 and "closeCancelled" in events, events
+assert events.count("dismissed") + events.count("reverse") == 3, events
+assert events.count("dismissed") == events.count("sheetCleared"), events
+assert "tideMoved" in events[events.index("sheetCleared"):], "No animated frame pair after closing"
 assert events.count("action") == 2, events  # the drag out must cancel
 assert events.count("lyrics") == 3 and events.count("cover") == 3, events
 assert any(r[0] == "dismissed" and r[2:4] == ["1", "1"] for r in rows)
@@ -54,9 +60,31 @@ assert events[home:].count("homeTop") >= 4, events
 assert "discoveryLoad" not in events[home:], events
 assert all(r[2:4] == ["1", "1"] for r in rows[home:]), "Home changed the track or stopped playback"
 assert float(rows[-1][4]) + 0.2 >= float(rows[home][4]), "Home reset playback progress"
+# Classify by delivered input, not by how fast the test requested it.
+def stamp(i):
+    return float(rows[i][1])
 first = events.index("opening")
 end = events.index("dismissed")
 touch = events.index("touch", first, end)
-print("First reverse touch:", "during presentation" if "presented" in events[touch:end] else "no evidence of pre-completion input")
-print("First reverse touch ms after willAppear:", float(rows[touch][1]) - float(rows[first][1]))
+assert "panBegan" in events[touch:end] and "closeStart" in events[touch:end]
+print("First reverse touch:", "before presentation completion" if "presented" in events[touch:end] else "pre-completion input not established")
+print("First reverse touch ms after willAppear:", round(stamp(touch)-stamp(first), 1))
+for i,event in enumerate(events):
+    if event not in ("miniOpen","action","closeStart","homeRetap"): continue
+    start = max(k for k in range(i) if events[k]=="touch")
+    lag = stamp(start) - float(rows[start][8])
+    print(event, "delivery and touch-to-action ms",round(lag,1),round(stamp(i)-stamp(start),1))
+    if event=="miniOpen":
+        k = next(j for j in range(i+1,len(rows)) if events[j] in ("reverse","firstFrame"))
+        print("open action to", events[k], round(stamp(k)-stamp(i),1), "ms")
+        if events[k]=="reverse":
+            assert events.index("closeStart") < start and "dismissed" not in events[start:k]
+            print("Reopen reached the live closing transition")
+    if event=="homeRetap":
+        following = next((k for k in range(i+1,len(rows)) if events[k]=="homeTop"),None)
+        if following is not None: print("Home top after",round(stamp(following)-stamp(i),1),"ms")
+if "reverse" not in events: print("Reopen after dismissal only; no early reopen claim")
+samples = [r[0].split("-", 6)[1:] for r in rows if r[0].startswith("fill-")]
+assert any(any(0<int(f)<1000 for f in s[2:5]) for s in samples), "No partial word fill reached the compositor"
+print("Word presentation samples",len(samples))
 PYTHON

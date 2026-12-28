@@ -1183,6 +1183,8 @@ private struct MoraCatalogRail: View {
     }
 }
 
+private enum MoraHomeSpace: Hashable { case viewport }
+
 struct NativeHomeView: View {
     private enum ScrollTarget: Hashable { case top }
     @State private var dockScroll = MoraDockScroll()
@@ -1266,6 +1268,7 @@ struct NativeHomeView: View {
                 // the first enabled block, horizontal rails and device safe areas.
                 .id(ScrollTarget.top)
             }
+            .coordinateSpace(name: MoraHomeSpace.viewport)
             .onReceive(store.homeScrollToTop) { _ in
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.34)) {
                     reader.scrollTo(ScrollTarget.top, anchor: .top)
@@ -1728,7 +1731,8 @@ private struct MoraTide: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     let active: Bool
     @State private var visible = true
-
+    @State private var mounted = false
+    @State private var foreground = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var phase = MoraTidePhase()
     static let skyRows = 12
@@ -1773,7 +1777,27 @@ private struct MoraTide: View {
         (-skyRows..<31).map { row in hypot(Double(dx), (Double(row) - 18) * 1.5) }
     }
 
-    private func render(_ context: CGContext, size: CGSize, time: Double) {
+    #if DEBUG && targetEnvironment(simulator)
+    private final class FramePair {
+        var first: [[CGGlyph]]?
+        var moved = false
+        @MainActor func record(_ glyphs: [[CGGlyph]]) {
+            guard MoraTouchWindow.sampling, !moved else { return }
+            if let first {
+                guard first != glyphs else { return }
+                moved = true
+                self.first = nil
+                MoraTouchWindow.mark("tideMoved")
+            } else {
+                first = glyphs
+                MoraTouchWindow.mark("tideStart")
+            }
+        }
+    }
+    @State private var pair = FramePair()
+    #endif
+
+    fileprivate func render(_ context: CGContext, size: CGSize, time: Double, individual: Bool = false, live: Bool = false) {
         let colors = palette
         let rowShine = (31..<Self.sceneRows).map { 0.47 * sin(Double($0) * 4 + time * 1.8) }
         var letters = [[CGGlyph]](repeating: [], count: colors.count)
@@ -1847,31 +1871,142 @@ private struct MoraTide: View {
         for (index, rgb) in colors.enumerated() where !letters[index].isEmpty {
             context.setFillColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                                  blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            #if DEBUG && targetEnvironment(simulator)
+            if individual {
+                for i in letters[index].indices {
+                    var glyph = letters[index][i], point = points[index][i]
+                    CTFontDrawGlyphs(Self.font, &glyph, &point, 1, context)
+                }
+                continue
+            }
+            #endif
             CTFontDrawGlyphs(Self.font, letters[index], points[index], letters[index].count, context)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        // Only the live Canvas can emit these, after Core Text has drawn the
+        // actual nonempty glyph batches. A timer callback alone cannot pass.
+        if live, size.width > 0, size.height > 0, letters.contains(where: { !$0.isEmpty }) {
+            DispatchQueue.main.async { [pair, letters] in pair.record(letters) }
+        }
+        #endif
+    }
+
+    private func canvas(time: Double, moving: Bool) -> some View {
+        #if DEBUG && targetEnvironment(simulator)
+        let live = moving && MoraTouchWindow.sampling && !pair.moved
+        #else
+        let live = false
+        #endif
+        return Canvas { graphics, size in
+            graphics.withCGContext { render($0, size: size, time: time, live: live) }
         }
     }
 
     var body: some View {
-        let running = active && visible && !reduced && scenePhase == .active
-        let rate = running ? (playing ? 1.65 : 0.65) : 0.0
-        TimelineView(.animation(minimumInterval: playing ? 1.0 / 60.0 : 1.0 / 30.0, paused: !running)) { _ in
-            let time = reduced ? 0 : phase.value(at: ProcessInfo.processInfo.systemUptime)
-            Canvas { graphics, size in
-                graphics.withCGContext { render($0, size: size, time: time) }
+        let rate = MoraTidePhase.rate(playing: playing, active: active && mounted, visible: visible,
+                                      foreground: foreground, reduced: reduced)
+        // Keep the measured container alive. Re-entering the viewport creates a
+        // fresh schedule even if SwiftUI stopped delivering ticks to the old one.
+        ZStack {
+            if rate > 0 {
+                TimelineView(.animation(minimumInterval: playing ? 1.0 / 60.0 : 1.0 / 30.0)) { _ in
+                    canvas(time: phase.value(at: ProcessInfo.processInfo.systemUptime), moving: true)
+                }
+            } else {
+                canvas(time: reduced ? 0 : phase.value(at: ProcessInfo.processInfo.systemUptime), moving: false)
             }
         }
         .onChange(of: rate, initial: true) { _, value in
             phase.setSpeed(value, at: ProcessInfo.processInfo.systemUptime)
+            #if DEBUG && targetEnvironment(simulator)
+            if value == 0 { pair = FramePair() }
+            #endif
         }
         .onGeometryChange(for: Bool.self) { proxy in
-            let frame = proxy.frame(in: .scrollView(axis: .vertical))
-            guard let bounds = proxy.bounds(of: .scrollView(axis: .vertical)), bounds.height > 0 else { return true }
-            return frame.maxY > 0 && frame.minY < bounds.height
+            MoraTidePhase.intersects(height: proxy.size.height, viewport: proxy.bounds(of: .named(MoraHomeSpace.viewport)))
         } action: { visible = $0 }
+        .onAppear {
+            mounted = true
+            // This app embeds SwiftUI in UIKit. The scene environment may still
+            // report inactive on the first layout or when returning from a modal.
+            let ready = UIApplication.shared.applicationState == .active
+            foreground = ready
+            // A rapid disappear/appear can be coalesced into one unchanged rate.
+            // Restart the monotonic phase even if onChange receives no edge.
+            phase.setSpeed(MoraTidePhase.rate(playing: playing, active: active, visible: visible,
+                                               foreground: ready, reduced: reduced),
+                           at: ProcessInfo.processInfo.systemUptime)
+        }
+        .onDisappear {
+            mounted = false
+            phase.setSpeed(0, at: ProcessInfo.processInfo.systemUptime)
+            #if DEBUG && targetEnvironment(simulator)
+            pair = FramePair()
+            #endif
+        }
+        .onChange(of: scenePhase) { _, next in
+            if next == .active { foreground = true }
+            if next == .background { foreground = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in foreground = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in foreground = false }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor enum MoraTideRenderCheck {
+    // Compare the production draw with one glyph per call on identical,
+    // UIKit-oriented RGBA surfaces. Both versions must paint and move.
+    private static func pixels(_ tide: MoraTide, time: Double, individual: Bool) -> [UInt8]? {
+        let width = 396, height = 348
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let data = context.data else { return nil }
+        let size = CGSize(width: width, height: height)
+        context.clear(CGRect(origin: .zero, size: size))
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
+        tide.render(context, size: size, time: time, individual: individual)
+        context.flush()
+        let rgba = data.assumingMemoryBound(to: UInt8.self)
+        return withExtendedLifetime(context) { (0..<(width * height)).map { rgba[$0 * 4 + 3] } }
+    }
+
+    static func run() {
+        for feed in MoraFeed.allCases {
+            let tide = MoraTide(feed: feed, playing: false, active: true)
+            var previous: ([UInt8], [UInt8])?
+            for time in [0.0, 1.0] {
+                guard let batch = pixels(tide, time: time, individual: false),
+                      let single = pixels(tide, time: time, individual: true) else {
+                    MoraTouchWindow.mark("tidePixelsError")
+                    return
+                }
+                var painted = 0, common = 0, changed = 0, singleChanged = 0
+                for i in batch.indices {
+                    if batch[i] > 8 || single[i] > 8 { painted += 1 }
+                    if batch[i] > 8 && single[i] > 8 { common += 1 }
+                    if let previous {
+                        if abs(Int(batch[i]) - Int(previous.0[i])) > 8 { changed += 1 }
+                        if abs(Int(single[i]) - Int(previous.1[i])) > 8 { singleChanged += 1 }
+                    }
+                }
+                print("MORA tide \(feed.rawValue) phase=\(time) occupied=\(painted) shared=\(common) changed=\(changed)/\(singleChanged)")
+                guard painted > batch.count / 100, common * 10 >= painted * 9,
+                      previous == nil || (changed > 100 && singleChanged > 100) else {
+                    MoraTouchWindow.mark("tidePixelsError")
+                    return
+                }
+                previous = (batch, single)
+            }
+        }
+        MoraTouchWindow.mark("tidePixelsOK")
+    }
+}
+#endif
 
 private struct NativeWaveHero: View {
     let feed: MoraFeed
@@ -1952,6 +2087,7 @@ private struct NativeWaveHero: View {
         VStack(spacing: 4) {
             GeometryReader { geo in
                 let travel = geo.size.width * displacement
+                let sky = geo.size.height * CGFloat(MoraTide.skyRows) / CGFloat(MoraTide.sceneRows)
                 ZStack {
                     ForEach(choices, id: \.rawValue) { option in
                         if option == feed || option == preview?.target {
@@ -1963,13 +2099,14 @@ private struct NativeWaveHero: View {
                         }
                     }
                 }
+                .frame(width: geo.size.width, height: geo.size.height + sky)
                 .clipped()
                 .background(skyScheme == .light ? Color.black : Color.clear)
                 .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.20),
                                              .init(color: .white, location: 0.86), .init(color: .clear, location: 1)],
                                      startPoint: .top, endPoint: .bottom))
                 // Add sky above the existing grid, keeping the horizon and controls in place.
-                .padding(.top, -geo.size.height * CGFloat(MoraTide.skyRows) / CGFloat(MoraTide.sceneRows))
+                .padding(.top, -sky)
             }
             .aspectRatio(99.0 / 69.0, contentMode: .fit)
             .frame(maxHeight: 340)

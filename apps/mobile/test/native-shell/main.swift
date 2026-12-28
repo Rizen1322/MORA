@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 let albumRows = [["title": "Same", "externalId": "11"], ["title": "Same", "externalId": "12"]]
 func albumAct(_ index: Int) -> NativePageAct? {
@@ -205,6 +208,33 @@ precondition(discovery(.yandex, "A", retry: 1).canKeep(warm))
 precondition(!warm.canKeep(discovery(.duo, "A")))
 precondition(discovery(.duo, "A") != discovery(.duo, "B"))
 precondition(discovery(.duo, "B").canKeep(discovery(.duo, "A")))
+func tideVisible(_ y: CGFloat, height: CGFloat = 348) -> Bool {
+    MoraTidePhase.intersects(height: height, viewport: CGRect(x: 0, y: y, width: 396, height: 720))
+}
+precondition(MoraTidePhase.intersects(height: 0, viewport: nil))
+precondition(MoraTidePhase.intersects(height: 348, viewport: .zero))
+precondition(tideVisible(600, height: 0))
+precondition(tideVisible(-719) && tideVisible(347) && tideVisible(-80))
+precondition(!tideVisible(-720) && !tideVisible(348) && !tideVisible(900))
+for playing in [false, true] {
+    var clock = MoraTidePhase()
+    func rate(_ active: Bool = true, _ y: CGFloat = 0, _ foreground: Bool = true, _ reduced: Bool = false) -> Double {
+        MoraTidePhase.rate(playing: playing, active: active, visible: tideVisible(y), foreground: foreground, reduced: reduced)
+    }
+    let normal = rate()
+    precondition(normal == (playing ? 1.65 : 0.65))
+    clock.setSpeed(normal, at: 0)
+    for (index, halted) in [rate(false), rate(true, 900), rate(true, 0, false), rate(true, 0, true, true)].enumerated() {
+        let now = Double(index * 100 + 1)
+        precondition(halted == 0)
+        clock.setSpeed(halted, at: now)
+        let frozen = clock.value(at: now)
+        precondition(clock.value(at: now + 60) == frozen)
+        clock.setSpeed(normal, at: now + 60)
+        precondition(clock.value(at: now + 60) == frozen)
+        precondition(abs(clock.value(at: now + 61) - frozen - normal) < 1e-8)
+    }
+}
 var tide = MoraTidePhase()
 tide.setSpeed(0.65, at: 0)
 let phaseAtTap = tide.value(at: 1234)

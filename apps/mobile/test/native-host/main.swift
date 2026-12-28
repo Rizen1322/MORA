@@ -31,6 +31,42 @@ final class EngineCapture: @unchecked Sendable {
     var latest: AVAudioEngine? { lock.lock(); defer { lock.unlock() }; return value }
 }
 
+/// The probe must be able to describe its own failures even if a state or
+/// journal field was not JSON. A failed write must never turn green later.
+struct FixtureReport {
+    struct ErrorReport: Encodable {
+        let status = "failed"
+        let pid: Int32
+        let phase: String
+        let reason: String
+    }
+    static func save(_ values: [String: Any], phase: String, to url: URL) -> Bool {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        var stage = "serialize"
+        do {
+            guard JSONSerialization.isValidJSONObject(values) else { throw CocoaError(.propertyListWriteInvalid) }
+            let data = try JSONSerialization.data(withJSONObject: values)
+            stage = "write"
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            let reason = "\(stage): \((error as NSError).domain) \((error as NSError).code)"
+            NSLog("HostCheck pid=%d phase=%@ error=%@", pid, phase, reason)
+            do {
+                let data = try JSONEncoder().encode(ErrorReport(pid: pid, phase: phase, reason: reason))
+                do { try data.write(to: url, options: .atomic) }
+                catch {
+                    let fallback = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
+                    try data.write(to: fallback, options: .atomic)
+                }
+            } catch {
+                NSLog("HostCheck fallback report failed, pid=%d phase=%@ code=%ld", pid, phase, (error as NSError).code)
+            }
+            return false
+        }
+    }
+}
+
 @MainActor
 final class HostCheck: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
@@ -62,12 +98,19 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
     private var backgrounded = false
     private var seen: Set<Int> = []
     private var last: [String: Any] = [:]
+    private var phase = "launch"
+    private var reportFailed = false
     private var reportURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(sourceStart ? "source-start.json" : retainedAnalysis ? "retained-analysis.json" : slowAnalysisEOF ? "slow-analysis-eof.json" : slowAnalysis ? "slow-analysis.json" : skip ? "skip.json" : "natural.json")
     }
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         skip = (slowAnalysis && !slowAnalysisEOF) || CommandLine.arguments.contains("--skip")
+        heartbeat("launch")
+        if retainedAnalysis {
+            let negative = reportURL.deletingLastPathComponent().appendingPathComponent("invalid-report.json")
+            _ = FixtureReport.save(["bad": Double.nan], phase: "negative", to: negative)
+        }
         let window = UIWindow(frame: UIScreen.main.bounds); window.rootViewController = UIViewController()
         window.makeKeyAndVisible(); self.window = window
         Task { do { try await run() } catch { write("failed", reason: String(describing: error)) } }
@@ -76,10 +119,17 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
     private func call(_ operation: (@escaping NativeMixHost.Reply) -> Void) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { continuation in operation { continuation.resume(with: $0) } }
     }
+    private func heartbeat(_ name: String) {
+        phase = name
+        NSLog("HostCheck pid=%d phase=%@", ProcessInfo.processInfo.processIdentifier, phase)
+        write("running")
+    }
     private func write(_ status: String, reason: String = "none") {
-        let data: [String: Any] = ["status": status, "reason": reason, "indexes": seen.sorted(), "backgrounded": backgrounded,
-            "state": last, "events": MoraPlaybackJournal.snapshot]
-        if let bytes = try? JSONSerialization.data(withJSONObject: data) { try? bytes.write(to: reportURL, options: .atomic) }
+        guard !reportFailed else { return }
+        let data: [String: Any] = ["status": status, "phase": phase, "pid": ProcessInfo.processInfo.processIdentifier,
+            "uptime": ProcessInfo.processInfo.systemUptime, "reason": reason, "indexes": seen.sorted(),
+            "backgrounded": backgrounded, "state": last, "events": MoraPlaybackJournal.snapshot]
+        reportFailed = !FixtureReport.save(data, phase: phase, to: reportURL)
     }
     enum Failure: Error { case check(String) }
     private func require(_ value: Bool, _ message: String) throws { if !value { throw Failure.check(message) } }
@@ -326,15 +376,19 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                     "The interrupted track cancelled its replacement")
     }
     private func retainedAnalysisRegression(id: String) async throws {
+        heartbeat("append")
         let pcm = [Float](repeating: 0.1, count: 48000 * 6 * 2).withUnsafeBytes { Data($0) }
         for offset in stride(from: 0, to: pcm.count, by: 262144) {
             let block = pcm.subdata(in: offset..<min(pcm.count, offset + 262144))
             _ = try await call { host.append(id: id, track: 0, offset: offset, base64: block.base64EncodedString(), completion: $0) }
         }
         let seed: [String: Any] = ["file": 0, "totalFrames": 48000 * 6, "gainDb": 0.0, "entryId": "retained-seed", "trackId": "retained-seed"]
+        heartbeat("start")
         _ = try await call { host.start(id: id, config: ["sampleRate": 48000.0, "position": 0.0, "paused": true, "tracks": [seed]], completion: $0) }
+        heartbeat("reserve")
         let reserved = try await call { host.reserveSources(id: id, count: 1, completion: $0) }
-        let key = (reserved["keys"] as! [Int])[0], wave = NativeProbeWave.make(track: 1, seconds: 3)
+        guard let key = (reserved["keys"] as? [Int])?.first else { throw Failure.check("Missing retained lease") }
+        let wave = NativeProbeWave.make(track: 1, seconds: 3)
         for offset in stride(from: 0, to: wave.count, by: 262144) {
             let block = wave.subdata(in: offset..<min(wave.count, offset + 262144))
             _ = try await call { host.sourceAppend(id: id, key: key, offset: offset, base64: block.base64EncodedString(), completion: $0) }
@@ -346,6 +400,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             return ["from": 1, "items": [candidate], "settings": ["enabled": true, "loudnessTarget": target],
              "previous": ["trackId": "retained-seed", "duration": 6.0, "mixingAllowed": true]]
         }
+        heartbeat("prepare")
         _ = try await call { host.prepareQueue(id: id, manifest: manifest(-16), completion: $0) }
         var entered = false
         let deadline = ProcessInfo.processInfo.systemUptime + 10
@@ -356,8 +411,10 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             if entered { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
+        heartbeat("analyzing")
         try require(entered && last["count"] as? Int == 2, "Retained MIR fixture did not start after PCM readiness")
         _ = try await call { host.prepareQueue(id: id, manifest: manifest(-16), completion: $0) }
+        heartbeat("retained")
         for expected in [-3.0, -6.0] {
             if expected == -6 { _ = try await call { host.prepareQueue(id: id, manifest: manifest(-18), completion: $0) } }
             let deadline = ProcessInfo.processInfo.systemUptime + 10
@@ -371,6 +428,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             try require((next?["gainDb"] as? NSNumber)?.doubleValue == expected && last["count"] as? Int == 2,
                 "Manifest replacement lost retained analysis or new settings; expected gain \(expected)")
         }
+        heartbeat("replan")
         _ = try await call { host.prepareQueue(id: id, manifest: manifest(-22), completion: $0) }
         var planning = false
         let planningDeadline = ProcessInfo.processInfo.systemUptime + 10
@@ -380,8 +438,10 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             if planning { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
+        heartbeat("planning")
         try require(planning, "Policy fixture did not enter its delayed planner")
         _ = try await call { host.prepareQueue(id: id, manifest: manifest(-22, allowed: false), completion: $0) }
+        heartbeat("policy")
         let policyDeadline = ProcessInfo.processInfo.systemUptime + 10
         var gain: Double?
         while ProcessInfo.processInfo.systemUptime < policyDeadline {
@@ -481,7 +541,9 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             "Configuration change lost automatic continuation after waiting")
     }
     private func run() async throws {
-        let begin = try await call { host.begin($0) }, id = begin["id"] as! String
+        heartbeat("begin")
+        let begin = try await call { host.begin($0) }
+        guard let id = begin["id"] as? String else { throw Failure.check("Missing host lease") }
         if sourceStart { try await sourceStartRegression(id: id); return }
         if retainedAnalysis { try await retainedAnalysisRegression(id: id); return }
         let frames = 3 * 48000

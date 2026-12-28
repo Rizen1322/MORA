@@ -60,7 +60,7 @@ struct NativeLyricLine: Equatable {
         // The active and inactive labels must wrap identically. Whisper may
         // include an extra leading space, or LRC runs omit the separators.
         if !words.isEmpty {
-            if words.map(\.text).joined() == text { return words }
+            if words.map(\.text).joined().utf16.elementsEqual(text.utf16) { return words }
             var aligned: [NativeLyricWord] = []
             var start = text.startIndex
             for (index, word) in words.enumerated() {
@@ -77,7 +77,11 @@ struct NativeLyricLine: Equatable {
         let weights = tokens.map(\.count)
         let total = weights.reduce(0, +)
         let boundary = next ?? (duration > time ? duration : .infinity)
-        let span = min(boundary - time, max(0.65, Double(tokens.count) * 0.62))
+        // Line-only sources have no true word timing. Keep the existing
+        // estimate for separated words. An entire unspaced phrase must not
+        // be forced through a single short syllable's window.
+        let estimate = tokens.count == 1 ? max(0.65, Double(total) * 0.11) : Double(tokens.count) * 0.62
+        let span = min(boundary - time, estimate)
         guard total > 0, span > 0 else { return [] }
         var cursor = time
         var startIndex = text.startIndex
@@ -88,6 +92,51 @@ struct NativeLyricLine: Equatable {
             defer { startIndex = endIndex }
             return NativeLyricWord(time: start, end: cursor, text: String(text[startIndex..<endIndex]))
         }
+    }
+}
+
+/// A word may occupy several visual fragments. Fractions are based on
+/// measured widths in reading order, never on UTF-16 lengths or glyph counts.
+struct NativeLyricSweep {
+    let start: Double
+    let end: Double
+    let reversed: Bool
+
+    init(word: NativeLyricWord, preceding: Double, width: Double, total: Double, reversed: Bool) {
+        let seconds = max(0, word.end - word.time)
+        start = word.time + seconds * (preceding / total)
+        end = word.time + seconds * ((preceding + width) / total)
+        self.reversed = reversed
+    }
+
+    func fraction(at time: Double) -> Double {
+        guard time > start else { return 0 }
+        guard time < end else { return 1 }
+        return (time - start) / (end - start)
+    }
+
+    func region(from: Double, to: Double) -> ClosedRange<Double> {
+        reversed ? (1 - to)...(1 - from) : from...to
+    }
+}
+
+/// Reconcile small host timing corrections continuously. Explicit seeks,
+/// offsets, rate changes, pauses and large jumps are always immediate.
+struct NativeLyricMotionClock {
+    let anchor: NativePlaybackAnchor
+    private let correction: Double
+    private let received: TimeInterval
+
+    init(anchor: NativePlaybackAnchor, previous: Self?, at now: TimeInterval) {
+        self.anchor = anchor
+        received = now
+        let delta = (previous?.time(at: now) ?? 0) - anchor.projected(at: now)
+        correction = previous?.anchor.rate == anchor.rate && anchor.rate > 0 &&
+            abs(delta) <= min(0.065, 0.10 * anchor.rate) ? delta : 0
+    }
+
+    func time(at now: TimeInterval) -> Double {
+        anchor.projected(at: now) + correction * max(0, 1 - max(0, now - received) / 0.16)
     }
 }
 
@@ -119,6 +168,12 @@ struct NativeLyricFrame {
     let phase: Double
     let deadline: TimeInterval?
 
+    static func scrollDuration(lines: [NativeLyricLine], index: Int, rate: Double) -> Double {
+        guard index >= 0, index + 1 < lines.count, rate > 0 else { return 0.38 }
+        // Finish following this line before a quick subsequent cue interrupts it.
+        return min(0.38, max(0, lines[index + 1].time - lines[index].time) * 0.8 / rate)
+    }
+
     static func animateScroll(from previous: Int?, to next: Int, seeking: Bool, reduceMotion: Bool) -> Bool {
         guard !reduceMotion, !seeking, let previous else { return false }
         return next == previous + 1
@@ -143,10 +198,10 @@ struct NativeLyricsDisplay {
     /// host projection afresh after every wake, including late wakes and
     /// corrections, rather than adding elapsed ticks or replaying old cues.
     func frame(anchor: NativePlaybackAnchor, at uptime: TimeInterval,
-               offset: Double = 0, seek: Double? = nil) -> NativeLyricFrame {
+               offset: Double = 0, seek: Double? = nil, linesOnly: Bool = false) -> NativeLyricFrame {
         let time = (seek ?? anchor.projected(at: uptime)) + offset
         let index = result.activeIndex(at: time)
-        let word = index >= 0 ? timings[index].sample(at: time) : nil
+        let word = index >= 0 && !linesOnly ? timings[index].sample(at: time) : nil
         let nextLine = index + 1 < result.lines.count ? result.lines[index + 1].time : Double.infinity
         let boundary = min(nextLine, word?.next ?? .infinity)
         let deadline = anchor.rate > 0 && seek == nil

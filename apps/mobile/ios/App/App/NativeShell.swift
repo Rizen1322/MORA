@@ -370,10 +370,9 @@ extension MoraRootViewController {
                 try await Task.sleep(for: .milliseconds(100))
             }
             guard shell.sharedLibrary, shell.ui.loaded else { throw NativeShellError.page }
-            if ProcessInfo.processInfo.arguments.contains("--home-without-track") {
-                (view.window as? MoraTouchWindow)?.startSampling()
-                return
-            }
+            (view.window as? MoraTouchWindow)?.startSampling()
+            if ProcessInfo.processInfo.arguments.contains("--home-without-track") { return }
+            MoraTouchWindow.mark("prepareFiles")
             let folder = FileManager.default.temporaryDirectory
             let ids = ["tap-alpha", "tap-beta"]
             let downloads = NativeDownloadManager.shared
@@ -412,9 +411,21 @@ extension MoraRootViewController {
             let records = state.downloaded(in: [], byId: [:]) { downloads.localFile($0) != nil }
             let list = ids.compactMap { id in records.first { $0.id == id } }
             guard list.count == 2 else { throw NativeShellError.page }
+            MoraTouchWindow.mark("startLocal")
             try await shell.playDownload(list, at: 0)
-            (view.window as? MoraTouchWindow)?.startSampling()
+            MoraTouchWindow.mark("localStarted")
+            for _ in 0..<600 {
+                let state = NativeMixHost.shared.snapshot
+                if state["playing"] as? Bool == true,
+                   ((state["position"] as? NSNumber)?.doubleValue ?? 0) > 0 {
+                    MoraTouchWindow.mark("localAdvanced")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw NativeShellError.timeout
         } catch {
+            MoraTouchWindow.mark("setupFailed-\((error as NSError).code)")
             print("MORA touch fixture failed: \(error)")
         }
     }
@@ -2873,13 +2884,19 @@ final class NativeShellStore: ObservableObject {
     func playlistCovers(for playlistId: String) -> [String] {
         playlistCoversById[playlistId] ?? []
     }
-    // During interactive zoom the source may already accept touches while
-    // UIKit still owns the old presentation. Only replay that explicit tap
-    // after a completed dismissal of this player, never over another modal.
+    var miniOpenFrame = CGRect.zero
+
+    // Reverse a live collapse in place. Only a UIKit-owned dismissal needs
+    // to defer a tap until it has detached the original player.
     @MainActor func openPlayerFromMini() {
         #if DEBUG && targetEnvironment(simulator)
         MoraTouchWindow.mark("miniOpen")
         #endif
+        if let current = presenter?.presentedViewController as? NativePlayerHostingController {
+            guard shown, miniTitle != nil, presenter?.viewIfLoaded?.window != nil,
+                  UIApplication.shared.applicationState == .active else { return }
+            if current.reverseCloseFromMini() { return }
+        }
         guard let player = presenter?.presentedViewController as? NativePlayerHostingController,
               player.isBeingDismissed, let transition = player.transitionCoordinator else {
             openPlayer()
@@ -2899,11 +2916,14 @@ final class NativeShellStore: ObservableObject {
     }
 
     /// A restored track opens natively before the audio engine starts.
-    func openPlayer() {
+    @MainActor func openPlayer() {
         guard miniTitle != nil, let host, let presenter, presenter.presentedViewController == nil, !sheetOpen else { return }
         sheetOpen = true
         NativePlayerSheet.present(host: host, from: presenter) { [weak self] action in
             self?.sheetOpen = false
+            #if DEBUG && targetEnvironment(simulator)
+            MainActor.assumeIsolated { MoraTouchWindow.mark("sheetCleared") }
+            #endif
             if action == "more" { self?.run("player") }
         }
     }
@@ -3360,6 +3380,7 @@ struct NativeShellBar: View {
             if let title = store.miniTitle { mini(station.changedTrack ? station.playback?.title ?? title : title) }
             if store.compactDock { dockButton(.settings, "gearshape", "Настройки") }
         }
+        .coordinateSpace(name: "MoraMiniBar")
         .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: store.compactDock)
         .onChange(of: store.player.entryId) { _, id in
             if station.device != nil && !id.isEmpty && station.entry != id { station.clear() }
@@ -3408,6 +3429,7 @@ struct NativeShellBar: View {
             .accessibilityLabel("\(title), \(artist)")
             .accessibilityHint("Открыть плеер")
             .accessibilityIdentifier("mora.mini.open")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("MoraMiniBar")) } action: { store.miniOpenFrame = $0 }
             // Only the artwork/title owns the swipe. A drag over transport buttons
             // used to cancel touch-up even when it was too short to skip or expand.
             .highPriorityGesture(miniSwipe)

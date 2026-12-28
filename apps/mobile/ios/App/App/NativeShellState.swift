@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// What the native shell shows, mapped from the page's snapshot (apps/web/src/lib/native-ui.ts).
 /// Foundation only (swiftc test).
@@ -551,6 +554,19 @@ struct MoraFeedRequest: Equatable {
 
 /// Advance continuously across Play/Pause, even after a long session.
 struct MoraTidePhase {
+    /// The named viewport is expressed in the canvas's local coordinates.
+    /// An unresolved initial layout must not permanently stop the first frame.
+    static func intersects(height: CGFloat, viewport: CGRect?) -> Bool {
+        guard height > 0, height.isFinite, let viewport, viewport.height > 0,
+              viewport.minY.isFinite, viewport.maxY.isFinite else { return true }
+        return viewport.maxY > 0 && viewport.minY < height
+    }
+
+    static func rate(playing: Bool, active: Bool, visible: Bool, foreground: Bool, reduced: Bool) -> Double {
+        guard active, visible, foreground, !reduced else { return 0 }
+        return playing ? 1.65 : 0.65
+    }
+
     private var anchor = ProcessInfo.processInfo.systemUptime
     private var phase = 0.0
     private var speed = 0.0
