@@ -4133,6 +4133,7 @@ dependencies = [
  "rusqlite",
  "rustfft",
  "rustix 1.1.7",
+ "rustls-native-certs 0.8.5",
  "serde",
  "serde_json",
  "sha2",

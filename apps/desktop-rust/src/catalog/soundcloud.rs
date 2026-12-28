@@ -144,6 +144,31 @@ fn stream_urls(v: &Value, quality: Quality) -> Vec<(Url, bool)> {
         .collect()
 }
 
+fn public_stream_urls(formats: &Value, quality: Quality) -> Vec<(Url, bool)> {
+    let mut streams = rows(formats)
+        .iter()
+        .filter_map(|f| {
+            let id = f["format_id"].as_str()?;
+            if id.contains("preview") || f["has_drm"] == true {
+                return None;
+            }
+            let hls = match f["protocol"].as_str()? {
+                "m3u8_native" if id.starts_with("hls_") => true,
+                "http" | "https" if id.starts_with("http_") => false,
+                _ => return None,
+            };
+            let url = Url::parse(f["url"].as_str()?).ok()?;
+            if !allowed(&url, Catalog::SoundCloud.hosts()) || url.path().contains("/preview/") {
+                return None;
+            }
+            let rate = f["abr"].as_f64().unwrap_or(0.) as u64;
+            Some((url, hls, rate))
+        })
+        .collect::<Vec<_>>();
+    streams.sort_by_key(|(_, _, rate)| std::cmp::Reverse(quality.rank(rate * 1000)));
+    streams.into_iter().map(|(url, hls, _)| (url, hls)).collect()
+}
+
 pub async fn audio(
     c: Client,
     accounts: &Accounts,
@@ -153,7 +178,15 @@ pub async fn audio(
 ) -> Result<Media> {
     let kind = Catalog::SoundCloud;
     let open = |url, playlist| open_stream(&c, accounts, url, playlist, quality, stop.clone());
-    if let Some(token) = &accounts.soundcloud {
+    if accounts.soundcloud.is_none()
+        && let Some(entry) = public::cached(kind, id, quality)
+        && let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_secs(4), open(entry.0.clone(), false)).await
+    {
+        public::remember(kind, id, quality, entry);
+        return Ok(stream);
+    }
+    let urls = if let Some(token) = &accounts.soundcloud {
         let streams = tokio::time::timeout(
             Duration::from_secs(10),
             fetch(api(
@@ -167,44 +200,35 @@ pub async fn audio(
             "SoundCloud не ответил вовремя",
             "SoundCloud timed out",
         ))??;
-        let attempt = async |(url, playlist)| {
-            tokio::time::timeout(Duration::from_secs(8), open(url, playlist))
-                .await
-                .context(crate::i18n::tr(
-                    "SoundCloud не ответил вовремя",
-                    "SoundCloud timed out",
-                ))?
-        };
-        let mut last_error = None;
-        let mut urls = stream_urls(&streams, quality).into_iter();
-        while let Some(first) = urls.next() {
-            let Some(second) = urls.next() else {
-                return attempt(first).await;
-            };
-            match fallback(attempt(first), attempt(second)).await {
-                Ok(stream) => return Ok(stream),
-                Err(error) => last_error = Some(error),
-            }
+        stream_urls(&streams, quality)
+    } else {
+        public_stream_urls(&public::soundcloud_formats(id).await?, quality)
+    };
+    let attempt = async |(url, playlist): (Url, bool)| {
+        let stream = tokio::time::timeout(Duration::from_secs(8), open(url.clone(), playlist))
+            .await
+            .context(crate::i18n::tr("SoundCloud не ответил вовремя", "SoundCloud timed out"))??;
+        if accounts.soundcloud.is_none() {
+            public::remember(kind, id, quality, (url, None, std::time::Instant::now()));
         }
-        return Err(last_error.unwrap_or_else(|| {
-            anyhow::anyhow!(crate::i18n::tr(
-                "SoundCloud не вернул доступный полный поток",
-                "SoundCloud returned no accessible full stream"
-            ))
-        }));
+        Ok(stream)
+    };
+    let mut urls = urls.into_iter();
+    let first = urls.next().context(crate::i18n::tr(
+        "SoundCloud не вернул доступный полный поток",
+        "SoundCloud returned no accessible full stream",
+    ))?;
+    let Some(second) = urls.next() else {
+        return attempt(first).await;
+    };
+    let mut result = fallback(attempt(first), attempt(second)).await;
+    for next in urls {
+        if result.is_ok() {
+            break;
+        }
+        result = attempt(next).await;
     }
-
-    if let Some(entry) = public::cached(kind, id, quality)
-        && let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_secs(4), open(entry.0.clone(), false)).await
-    {
-        public::remember(kind, id, quality, entry);
-        return Ok(stream);
-    }
-    let url = public::stream(kind, id, quality).await?;
-    let stream = open(url.clone(), false).await?;
-    public::remember(kind, id, quality, (url, None, std::time::Instant::now()));
-    Ok(stream)
+    result
 }
 
 async fn open_stream(
@@ -258,6 +282,28 @@ async fn open_stream(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn public_and_account_streams_accept_both_aac_rates_without_previews() {
+        let base = "https://playback.media-streaming.soundcloud.cloud/track";
+        let low = format!("{base}/aac_96k/playlist.m3u8");
+        let high = format!("{base}/aac_160k/playlist.m3u8");
+        let api = json!({"hls_aac_96_url":low,"hls_aac_160_url":high});
+        let formats = json!([
+            {"format_id":"hls_aac_96k","protocol":"m3u8_native","abr":96,"url":low},
+            {"format_id":"hls_aac_160k","protocol":"m3u8_native","abr":160,"url":high},
+            {"format_id":"hls_aac_preview","protocol":"m3u8_native","abr":320,"url":high},
+            {"format_id":"hls-aes_aac","protocol":"m3u8_native","url":high},
+            {"format_id":"hls_aac","protocol":"m3u8_native","has_drm":true,"url":high},
+            {"format_id":"http_mp3","protocol":"http","url":"https://other.invalid/file"}
+        ]);
+        for (quality, first) in [(Quality::Economy, low), (Quality::High, high)] {
+            let urls = public_stream_urls(&formats, quality);
+            assert_eq!(urls.len(), 2);
+            assert_eq!(urls, stream_urls(&api, quality));
+            assert_eq!(urls[0], (Url::parse(&first).unwrap(), true));
+        }
+    }
+
     #[test]
     fn resolves_only_api_redirects_and_prefers_full_progressive_streams() {
         let api = Url::parse("https://api.soundcloud.com/resolve").unwrap();

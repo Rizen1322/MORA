@@ -582,7 +582,7 @@ async fn segmented_source_preserves_frame_count_across_unaligned_boundaries() {
     }
     drop(send);
     let flag = Arc::new(AtomicBool::new(false));
-    let source = catalog::Media::segmented(first, remaining, flag.clone())
+    let source = catalog::Media::segmented(Vec::new(), first, remaining, flag.clone())
         .unwrap()
         .prime()
         .await

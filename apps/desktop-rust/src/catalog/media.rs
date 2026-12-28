@@ -50,11 +50,13 @@ impl Media {
         })
     }
     pub fn segmented(
+        init: Vec<u8>,
         first: Response,
         rest: tokio::sync::mpsc::Receiver<Result<Response>>,
         stop: Arc<AtomicBool>,
     ) -> Result<Self> {
         let mut source = Self::new(first, stop)?;
+        source.prefix = init;
         source.length = None;
         source.segments = Some(rest);
         Ok(source)
@@ -73,10 +75,12 @@ impl Media {
             !content_type.starts_with("text/") && !content_type.contains("json"),
             crate::i18n::tr("Источник не вернул аудио", "Source did not return audio")
         );
-        while self.prefix.len() < 1024 {
+        // An fMP4 initialization segment alone contains no playable audio.
+        let init_len = self.prefix.len();
+        while self.prefix.len() < init_len + 1024 {
             let Some(bytes) = self.response.chunk().await.map_err(|e| e.without_url())? else {
                 ensure!(
-                    !self.prefix.is_empty(),
+                    self.prefix.len() > init_len,
                     crate::i18n::tr("Пустой аудиопоток", "Empty audio stream")
                 );
                 break;
@@ -271,4 +275,21 @@ async fn priming_preserves_the_body_and_rejects_error_pages() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn hls_init_only_cannot_win_a_stream_race() {
+    let init = vec![1; 1400];
+    for bytes in [vec![], vec![2; 300]] {
+        let (_, rx) = tokio::sync::mpsc::channel(1);
+        let first = hyper::Response::new(bytes.clone()).into();
+        let result = async {
+            Media::segmented(init.clone(), first, rx, Arc::default())?.prime().await
+        }.await;
+        if bytes.is_empty() {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().prefix, [init.clone(), bytes].concat());
+        }
+    }
 }
