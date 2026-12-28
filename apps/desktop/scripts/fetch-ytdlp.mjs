@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '2026.08.19';
-const SHA256 = '30b4c14aafab6082becff7881e41b76df46dc43ea7633479410a91e29da492bf';
+const VERSION = '2026.12.12';
+const SHA256 = '838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7';
 const url = `https://github.com/yt-dlp/yt-dlp/releases/download/${VERSION}/yt-dlp_win.zip`;
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

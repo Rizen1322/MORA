@@ -25,6 +25,7 @@ pub(super) enum Action {
     Phrase(usize),
     Station(bool),
     Save,
+    Download,
 }
 pub(super) fn actions(
     ui: &mut Ui,
@@ -90,6 +91,7 @@ impl Mora {
                     self.player.step(1)
                 }
             }
+            Action::Download => self.download_track(t),
             Action::Save => {
                 self.remember_track(&t, true);
             }

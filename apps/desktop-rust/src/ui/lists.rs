@@ -35,6 +35,7 @@ impl View {
 #[derive(Default)]
 pub struct Lists {
     pub(crate) view: View,
+    pub(super) downloads_only: bool,
     dialog: Option<dialog::Dialog>,
     pub(super) spotify_picker: Option<(appearance::glass::Glass, bool)>,
     pub(super) versions: Option<Box<versions::Versions>>,
@@ -88,6 +89,19 @@ impl Lists {
 }
 
 impl Mora {
+    fn offline_tracks(&self) -> Vec<Track> {
+        self.tracks.iter()
+            .filter(|t| t.available && t.local_path().is_some()
+                && (t.downloaded || !self.lists.downloads_only && t.collected()))
+            .cloned()
+            .collect()
+    }
+    pub(crate) fn refresh_downloads(&mut self) {
+        if matches!(self.lists.view, View::Offline) {
+            self.shell.collection = Default::default();
+            self.results = self.offline_tracks();
+        }
+    }
     pub(super) fn select_list(&mut self, view: View) {
         if self.page == Page::Library && !self.lists.view.same_list(&view) {
             self.remember_page();
@@ -110,12 +124,7 @@ impl Mora {
                     return;
                 }
             },
-            View::Offline => self
-                .tracks
-                .iter()
-                .filter(|t| t.available && t.collected() && t.local_path().is_some())
-                .cloned()
-                .collect(),
+            View::Offline => self.offline_tracks(),
             View::Dislikes => self
                 .tracks
                 .iter()
@@ -254,6 +263,7 @@ impl Mora {
             if matches!(mode, View::Library) {
                 self.open_tab(collection::Tab::Tracks);
             } else {
+                self.lists.downloads_only = false;
                 self.select_list(mode);
             }
         }

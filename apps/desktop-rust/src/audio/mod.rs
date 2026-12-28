@@ -116,6 +116,18 @@ fn can_preload(source: Option<bool>, track: &Track, version: Option<&Track>) -> 
     source.is_none_or(|local| local == file_only(track, version.unwrap_or(track)))
 }
 
+// The mixer has two decks. For the track after those, only prime the
+// public URL cache. No third decoder or PCM file is needed.
+struct Warmup {
+    id: String,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Warmup {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub struct Session {
     engine: Engine,
     #[cfg(feature = "discord-voice")]
@@ -123,6 +135,7 @@ pub struct Session {
     quality: sound::Quality,
     uncensored: bool,
     decks: [Option<Deck>; 2],
+    warmup: Option<Warmup>,
     front: usize,
     // Both decks can point at the same queue entry during repeat-one.
     main: usize,
@@ -167,6 +180,7 @@ impl Session {
             quality: sound.quality,
             uncensored,
             decks: [Some(deck), None],
+            warmup: None,
             front: 0,
             main: 0,
             index,
@@ -249,6 +263,7 @@ impl Session {
         self.engine.output.sample_rate()
     }
     pub fn quality(&mut self, quality: sound::Quality, queue: &[Track]) {
+        self.warmup = None;
         self.quality = quality;
         if !self.transitioning
             && self.decks[1 - self.front]
@@ -336,6 +351,7 @@ impl Session {
         }
     }
     pub fn discard_preload(&mut self) {
+        self.warmup = None;
         let slot = 1 - self.front;
         self.engine.command(json!({"cmd":"unload","deck":slot}));
         self.decks[slot] = None;
@@ -351,15 +367,45 @@ impl Session {
         self.dirty = true;
         self.zero_stall = None;
     }
-    pub fn next(&mut self) -> bool {
-        if self.transitioning {
-            if self.main == self.front {
-                self.requested = true;
-                self.catch_up = false;
-                self.engine.command(json!({"cmd":"finish","fade":0.4}));
-                return true;
-            }
+    fn matches_next(&self, index: usize, track: &Track) -> bool {
+        self.main == self.front && self.decks[1 - self.front]
+            .as_ref()
+            .is_some_and(|deck| deck.index == index && deck.track_id == track.id)
+    }
+
+    // A hard skip or natural end can arrive before the first PCM update.
+    // Promote the same job instead of tearing it down and resolving it again.
+    pub fn use_preload(&mut self, index: usize, track: &Track) -> bool {
+        if self.transitioning || !self.matches_next(index, track) {
             return false;
+        }
+        self.engine.command(json!({"cmd":"disarm"}));
+        self.release_front();
+        self.main = self.front;
+        self.index = index;
+        self.buffering = false;
+        self.preferred_style = None;
+        self.reset_plan();
+        let deck = self.decks[self.main].as_ref().unwrap();
+        if deck.pcm.is_some() {
+            self.engine.command(json!({"cmd":"start","deck":self.main,"token":deck.token,"paused":false,"frame":0}));
+        }
+        true
+    }
+
+    pub fn pending_skip(&self, index: usize, track: &Track) -> bool {
+        self.requested && !self.catch_up && self.matches_next(index, track)
+    }
+
+    pub fn next(&mut self, index: usize, track: &Track) -> bool {
+        if !self.matches_next(index, track) {
+            return false;
+        }
+        if self.transitioning {
+            self.requested = true;
+            self.catch_up = false;
+            self.engine.command(json!({"cmd":"finish","fade":0.4}));
+            return true;
         }
         if self
             .decks
@@ -732,12 +778,12 @@ impl Session {
             }
         }
         let automix = self.settings["enabled"] == true;
-        let preload_ready = automix
-            || self.decks[self.front]
-                .as_ref()
-                .and_then(|d| d.pcm.as_ref())
-                .is_some_and(|pcm| !pcm.growing() && (pcm.seconds() - f64::from(position) <= 20.));
+        let preload_ready = self.decks[self.front]
+            .as_ref()
+            .and_then(|d| d.pcm.as_ref())
+            .is_some_and(|pcm| !pcm.growing() || pcm.buffered_seconds() - f64::from(position) >= 2.);
         if allow_preload
+            && !paused
             && preload_ready
             && !self.loading()
             && self.decks[1 - self.front].is_none()
@@ -764,6 +810,22 @@ impl Session {
                 self.uncensored,
                 automix,
             ));
+        }
+        let ahead = next
+            .filter(|_| allow_preload && !paused && !self.loading() && !self.transitioning)
+            .filter(|_| self.decks.iter().all(|d| {
+                d.as_ref().and_then(|d| d.pcm.as_ref()).is_some_and(|pcm| !pcm.growing())
+            }))
+            .and_then(|i| crate::player::next_index(queue, i, repeat, false))
+            .filter(|&i| i != self.index && Some(i) != next)
+            .map(|i| &queue[i]);
+        if self.warmup.as_ref().map(|w| &w.id) != ahead.map(|t| &t.id) {
+            self.warmup = None;
+            if let Some(track) = ahead
+                && let Some(task) = crate::catalog::warm_stream(track, &store.accounts, self.quality)
+            {
+                self.warmup = Some(Warmup { id: track.id.clone(), task });
+            }
         }
         if let Err(e) = self.schedule(queue, position, store) {
             self.reset_plan();
@@ -807,6 +869,48 @@ impl Session {
         }
         Ok(out)
     }
+}
+
+#[tokio::test]
+async fn early_preload_survives_a_hard_skip_and_rejects_replaced_entries() {
+    let store = Store::open(None).unwrap();
+    let mut queue = ["a", "b", "c"].map(|id| {
+        Track::new(id.into(), Source::File("fixture.wav".into()), id.into())
+    });
+    let mut player = crate::player::Playback::new(&json!({"automix":{"enabled":false}}));
+    player.start(queue.to_vec(), 0);
+    let mut session = Session::new(0, &queue, &store, 0., &player.mix, &player.sound, false);
+    session.decks[0].as_mut().unwrap().pcm = Some(Pcm::empty(RATE as usize * 180));
+    // No yield on this single-thread runtime: the real decoder hasn't run yet.
+    session.tick(&mut queue, &store, false, 1., Default::default(), true).unwrap();
+    let token = session.decks[1].as_ref().unwrap().token.clone();
+    assert!(!session.use_preload(1, &queue[2]));
+    player.local = Some(session);
+    player.step_with_transition(1, false);
+    assert_eq!(player.index, 1);
+    let session = player.local.as_ref().unwrap();
+    assert_eq!(session.decks[session.main].as_ref().unwrap().token, token);
+    assert!(session.loading());
+}
+
+#[tokio::test]
+async fn two_next_presses_before_the_mixer_swap_advance_twice() {
+    let store = Store::open(None).unwrap();
+    let queue = ["a", "b", "c"].map(|id| {
+        Track::new(id.into(), Source::File("fixture.wav".into()), id.into())
+    });
+    let mut player = crate::player::Playback::new(&Value::Null);
+    player.start(queue.to_vec(), 0);
+    let mut session = Session::new(0, &queue, &store, 0., &player.mix, &player.sound, false);
+    session.decks[1] = Some(Deck::new(1, &queue[1], None, &store, player.sound.quality, false, false));
+    for d in session.decks.iter_mut().flatten() {
+        d.pcm = Some(Pcm::empty(RATE as usize * 60));
+    }
+    player.local = Some(session);
+    player.step(1);
+    assert!(player.local.as_ref().unwrap().requested);
+    player.step(1);
+    assert_eq!(player.index, 2);
 }
 
 #[tokio::test]

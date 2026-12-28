@@ -702,3 +702,23 @@ fn migration_dialog_keeps_an_explicit_choice_after_postponing_at_every_desktop_s
         assert!(app.store.accounts.yandex.is_none() && !app.ya_login.saved);
     }
 }
+
+#[test]
+fn downloads_separate_manual_saves_from_imports_and_legacy_cache() {
+    let (ctx, mut app) = app();
+    let local = Track::new("file".into(), library::Source::File("local.wav".into()), "Local".into());
+    let mut cached = Catalog::SoundCloud.track("123", "Cached").unwrap();
+    cached.cached = Some("old-cache.mp3".into());
+    let mut saved = Catalog::YouTube.track("abcdefghijk", "Saved").unwrap();
+    saved.cached = Some("saved.audio".into());
+    saved.downloaded = true;
+    app.tracks = vec![local, cached, saved];
+    app.open_settings(Downloads);
+    assert_eq!(app.results.len(), 1);
+    assert_eq!(app.results[0].title, "Saved");
+    click(&ctx, &mut app, crate::i18n::tr("Все на устройстве", "All on device"));
+    assert_eq!(app.results.len(), 3);
+    click(&ctx, &mut app, crate::i18n::tr("Скачанные", "Downloaded"));
+    assert_eq!(app.results.len(), 1);
+    frame(&ctx, &mut app, 480., vec![]);
+}

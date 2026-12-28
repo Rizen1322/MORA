@@ -14,6 +14,8 @@ pub struct Shell {
     pub(super) prefs: preferences::Preferences,
     pub(super) playlist_import: pages::PlaylistImport,
     pub(crate) reduced_motion: bool,
+    pub(crate) offline_fallback: bool,
+    offline_notice_until: Option<std::time::Instant>,
     pub(super) editor: Option<appearance::Editor>,
     pub(super) plugins: Vec<appearance::Plugin>,
     pub(crate) mode: Mode,
@@ -40,6 +42,38 @@ pub struct Shell {
 }
 
 impl Shell {
+    pub(crate) fn switched_to_local(&mut self) {
+        self.offline_notice_until = self.offline_fallback.then(|| {
+            std::time::Instant::now() + Duration::from_secs(4)
+        });
+    }
+
+    fn offline_notice(&mut self, ctx: &Context) {
+        let Some(until) = self.offline_notice_until else { return };
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if !self.offline_fallback || left.is_zero() {
+            self.offline_notice_until = None;
+            return;
+        }
+        ctx.request_repaint_after(left);
+        let update = LayerId::new(Order::Foreground, Id::new("mora-update-toast"));
+        if ctx.memory(|m| m.areas().visible_last_frame(&update)) {
+            return;
+        }
+        // Paint above the transport without creating a hit target or moving the page.
+        let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("offline-notice")));
+        let colors = palette(ctx);
+        let screen = ctx.screen_rect();
+        let text = crate::i18n::tr("Слабая сеть · играют локальные треки", "Weak connection · playing local tracks");
+        let line = painter.layout(text.into(), font("medium", 13.), colors.primary, (screen.width() - 92.).max(1.));
+        let size = line.size() + vec2(54., 24.);
+        let corner = screen.right_bottom() - vec2(18., 102.);
+        let r = Rect::from_min_size(corner - size, size);
+        painter.rect_filled(r, 12, colors.card);
+        painter.text(r.left_center() + vec2(21., 0.), Align2::CENTER_CENTER, icon::WIFI_SLASH, FontId::proportional(17.), colors.accent);
+        painter.galley(r.min + vec2(40., 12.), line, colors.primary);
+    }
+
     pub(crate) fn compact_on_top(&self) -> bool {
         self.mini.on_top
     }
@@ -75,6 +109,8 @@ impl Shell {
             prefs: preferences::Preferences::from_settings(settings),
             playlist_import: Default::default(),
             reduced_motion: settings["ui"]["motion"] == "reduced",
+            offline_fallback: settings["offlineFallback"] == true,
+            offline_notice_until: None,
             editor: None,
             plugins: appearance::Plugin::load(&settings["nativePlugins"]),
             mode,
@@ -279,6 +315,7 @@ impl Mora {
                 return;
             }
         }
+        self.shell.offline_notice(ctx);
         let shortcuts = !self.shell.editing()
             && !self.commands_open()
             && !ctx.memory(|m| m.top_modal_layer().is_some() || m.any_popup_open());
@@ -913,6 +950,42 @@ fn resize(ctx: &Context) {
     if ctx.input(|i| i.pointer.primary_pressed()) {
         ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
     }
+}
+
+#[test]
+fn offline_notice_is_opt_in_temporary_and_click_through() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    app.shell.switched_to_local();
+    assert!(app.shell.offline_notice_until.is_none());
+    app.shell.offline_fallback = true;
+    app.save_settings();
+    let mut shell = Shell::new(&app.store, &app.store.settings().unwrap());
+    shell.switched_to_local();
+    assert!(shell.offline_notice_until.is_some());
+    let pos = pos2(710., 480.);
+    let mut clicked = false;
+    let mut draw = |shell: &mut Shell, events| {
+        let input = RawInput { screen_rect: Some(rect(Pos2::ZERO, 800., 600.)), events, ..Default::default() };
+        let output = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                clicked |= ui.interact(Rect::from_center_size(pos, vec2(60., 32.)), Id::new("behind"), Sense::click()).clicked();
+            });
+            shell.offline_notice(ctx);
+        });
+        output.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == icon::WIFI_SLASH))
+    };
+    assert!(draw(&mut shell, vec![]));
+    for pressed in [true, false] {
+        assert!(draw(&mut shell, vec![Event::PointerMoved(pos), Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        }]));
+    }
+    shell.offline_notice_until = Some(std::time::Instant::now());
+    assert!(!draw(&mut shell, vec![]));
+    assert!(clicked);
+    assert!(app.player.error.is_empty());
 }
 
 #[test]

@@ -45,8 +45,7 @@ fn control(ui: &mut Ui, r: Rect, key: impl std::hash::Hash, bg: Color32) -> Resp
     response
 }
 pub(crate) fn glyph(ui: &Ui, p: Pos2, s: &str, size: f32, c: Color32) {
-    ui.painter()
-        .text(p, Align2::CENTER_CENTER, s, FontId::proportional(size), c);
+    theme::symbol(ui, p, s, size, c, false);
 }
 pub(crate) fn rect(p: Pos2, w: f32, h: f32) -> Rect {
     Rect::from_min_size(p, vec2(w, h))

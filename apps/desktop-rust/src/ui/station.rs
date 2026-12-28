@@ -602,7 +602,7 @@ impl Mora {
                 if self.choice.channel == Channel::Spotify {
                     m.note(crate::i18n::tr("Волна Spotify использует только треки Spotify. Для продолжения нужен доступ к сервису.", "Spotify Wave only plays Spotify tracks. You need access to Spotify to continue."));
                 } else {
-                    m.note(crate::i18n::tr("Поиск по названию и исполнителю прослушанных треков. Без сети продолжит локальная волна.", "Searches for music using titles and artists you've played. Your local Wave takes over offline."));
+                    m.note(crate::i18n::tr("Поиск по названию и исполнителю прослушанных треков.", "Searches for music using titles and artists you've played."));
                 }
                 None
             });

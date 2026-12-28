@@ -3,6 +3,7 @@ mod audio;
 mod catalog;
 mod credentials;
 mod discord;
+mod downloads;
 pub mod i18n;
 mod instance;
 use catalog::{Catalog, soundcloud};
@@ -503,6 +504,7 @@ impl Mora {
                 t.features.clone_from(&l.features);
                 if l.cached.is_some() && l.source.same_recording(&t.source) {
                     t.cached.clone_from(&l.cached);
+                    t.downloaded = l.downloaded;
                     t.hash.clone_from(&l.hash);
                 }
             }
@@ -565,7 +567,7 @@ impl Mora {
                 self.status = error;
                 if self.page == Page::Online(Catalog::Wave)
                     && self.choice.channel != radio::Channel::Own
-                    && self.choice.channel.allows_offline_fallback()
+                    && self.choice.channel.allows_offline_fallback(self.shell.offline_fallback)
                 {
                     self.results = self.local_wave(&[], true);
                     if !self.results.is_empty() {
@@ -638,6 +640,7 @@ impl eframe::App for Mora {
             self.poll_yandex_sources(ctx);
         }
         self.poll();
+        self.poll_downloads(ctx);
         self.refill_wave();
         self.maybe_save_queue(false);
         if let Some(index) = self.player.tick(&self.store, &mut self.tracks) {

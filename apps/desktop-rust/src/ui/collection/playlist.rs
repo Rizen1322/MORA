@@ -244,7 +244,7 @@ impl Mora {
                     17,
                     hover,
                 );
-                symbol(ui, p + vec2(1., 0.), glyph, 28. * scale, c.on_accent, true);
+                symbol(ui, p, glyph, 28. * scale, c.on_accent, true);
             } else {
                 symbol(ui, p, glyph, 26. * scale, c.text, false);
             }

@@ -15,10 +15,20 @@ impl Mora {
                     "Continue radio after queue ends",
                 ),
                 crate::i18n::tr(
-                    "Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Без сети — «Моя волна» из медиатеки. Не включается при повторе.",
-                    "When an album or playlist finishes, similar music based on your recently completed tracks plays seamlessly. Offline uses My Wave from your library. Disabled when repeat is on.",
+                    "Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Не включается при повторе.",
+                    "When an album or playlist finishes, similar music based on your recently completed tracks plays seamlessly. Disabled when repeat is on.",
                 ),
                 &mut self.wave_settings.continue_radio,
+                true,
+            );
+            changed |= toggle(
+                ui,
+                crate::i18n::tr("Локальные треки при слабой сети", "Local tracks on a weak connection"),
+                crate::i18n::tr(
+                    "Если интернет медленный или пропал, радио временно переключится на музыку с устройства.",
+                    "If the connection slows down or drops, radio temporarily switches to music on this device.",
+                ),
+                &mut self.shell.offline_fallback,
                 true,
             );
             let target = &mut self.player.mix["loudnessTarget"];
@@ -171,6 +181,7 @@ impl Mora {
                 crate::i18n::tr("Открыть", "Open"),
                 true,
             ) {
+                self.lists.downloads_only = false;
                 self.select_list(lists::View::Offline);
             }
             if action(

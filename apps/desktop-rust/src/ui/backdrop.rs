@@ -100,8 +100,8 @@ impl Motion {
             follow(x, y);
         }
     }
-    fn pulse(&self, gain: f32) -> f32 {
-        ((self.kick * 0.78 + self.bass * 0.42 + self.level * 0.16) * gain).min(1.)
+    fn pulse(&self, gain: f32, volume: f32) -> f32 {
+        ((self.kick * 0.78 + self.bass * 0.42 + self.level * 0.16) * gain).min(1.) * volume
     }
 }
 
@@ -190,6 +190,7 @@ pub(super) fn paint(
             | Background::PatternWaves
             | Background::MicroSlats
     );
+    let volume = player.volume.clamp(0., 1.);
     let active = !player.paused && !player.dormant && !player.loading();
     let now = ui.input(|i| i.time);
     let id = Id::new("full-player-backdrop");
@@ -211,6 +212,7 @@ pub(super) fn paint(
         other.as_ref().map(|(art, _)| art.id),
         reduced_motion,
         layout.backdrop_reaction,
+        (volume * 100.).round() as u8,
         active,
         r.width() as u32,
         r.height() as u32,
@@ -232,7 +234,7 @@ pub(super) fn paint(
     let live = pattern
         || matches!(style, Background::Shader | Background::Aurora)
         || other.is_some()
-        || layout.backdrop_reaction > 0 && (!player.streaming() || player.remote().is_none());
+        || layout.backdrop_reaction > 0 && volume > 0. && (!player.streaming() || player.remote().is_none());
     let animate = !reduced_motion && (active && live || now < scene.settle);
     let advance = changed || elapsed >= interval - 0.002 && animate;
     if advance {
@@ -252,6 +254,7 @@ pub(super) fn paint(
         if reduced_motion
             || pattern
             || layout.backdrop_reaction == 0
+            || volume == 0.
             || elapsed > 1.
             || !active && now > scene.settle - 0.85
         {
@@ -272,7 +275,9 @@ pub(super) fn paint(
     }
     let gain = layout.backdrop_reaction.min(100) as f32 / 65.;
     let motion = &scene.motion;
-    let pulse = motion.pulse(gain);
+    // The meter is upstream of the volume fader. Apply volume after
+    // saturation so even loud transients fade with the slider.
+    let pulse = motion.pulse(gain, volume);
     let from = scene.art.from.as_ref().unwrap();
     let field = Field {
         from,
@@ -281,9 +286,9 @@ pub(super) fn paint(
         phase: scene.phase,
         aspect: r.aspect_ratio(),
         pulse,
-        bass: (motion.bass * 1.6 * gain).min(1.),
-        mid: (motion.mid * gain).min(1.),
-        kick: (motion.kick * gain).min(1.),
+        bass: (motion.bass * 1.6 * gain).min(1.) * volume,
+        mid: (motion.mid * gain).min(1.) * volume,
+        kick: (motion.kick * gain).min(1.) * volume,
         reduced: reduced_motion,
         style,
     };
@@ -321,7 +326,7 @@ pub(super) fn paint(
     if pattern {
         layers::pattern(&painter, r, style, scene.phase, pair);
     } else if style == Background::Spectrum {
-        layers::spectrum(&painter, r, pair, &motion.bands, gain * 65. / 48.);
+        layers::spectrum(&painter, r, pair, &motion.bands, volume * gain * 65. / 48.);
     }
     layers::shade(&painter, r, !pattern && style != Background::Shader);
     if animate {

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 pub struct Playback {
     pub queue: Vec<Track>,
+    pub(crate) downloads: Vec<crate::downloads::Job>,
     pub index: usize,
     pub paused: bool,
     pub dormant: bool,
@@ -46,6 +47,7 @@ impl Playback {
     pub fn new(settings: &Value) -> Self {
         Self {
             queue: vec![],
+            downloads: vec![],
             index: 0,
             paused: true,
             dormant: false,
@@ -93,6 +95,9 @@ impl Playback {
                 local.rebase(cut)
             }
         }
+    }
+    pub(crate) fn downloading(&self, t: &Track) -> bool {
+        self.downloads.iter().any(|job| job.track.source.same_recording(&t.source))
     }
     pub fn current(&self) -> Option<&Track> {
         self.queue.get(self.index)
@@ -286,16 +291,22 @@ impl Playback {
         if self.streaming() && self.native().is_some_and(|sp| sp.step_remote(delta > 0)) {
             return;
         }
-        if delta == 1
-            && transition
-            && !self.paused
-            && self.repeat != crate::spotify::Repeat::One
-            && self.local.as_mut().is_some_and(audio::Session::next)
-        {
-            return;
-        }
         if delta == 1 {
-            if let Some(i) = next_index(&self.queue, self.index, self.repeat, true) {
+            let mut next = next_index(&self.queue, self.index, self.repeat, true);
+            // A second press may arrive before the first crossfade swaps decks.
+            if let Some(i) = next
+                && self.local.as_ref().is_some_and(|s| s.pending_skip(i, &self.queue[i]))
+            {
+                next = next_index(&self.queue, i, self.repeat, true);
+            }
+            if let Some(i) = next {
+                if transition
+                    && !self.paused
+                    && self.repeat != crate::spotify::Repeat::One
+                    && self.local.as_mut().is_some_and(|session| session.next(i, &self.queue[i]))
+                {
+                    return;
+                }
                 self.jump(i)
             } else {
                 self.halt("skip");
@@ -385,10 +396,7 @@ impl Playback {
             session.discard_preload();
         }
         if !fallback.is_empty() {
-            self.error.push_str(crate::i18n::tr(
-                " · продолжаем локально",
-                " · continuing locally",
-            ));
+            self.error.clear();
         }
         if index < self.index {
             // Repeat-all wrapped around. Removing the failed preload moves the
@@ -523,8 +531,7 @@ impl Playback {
 
     pub(crate) fn finish_track(&mut self) {
         if let Some(i) = next_index(&self.queue, self.index, self.repeat, false) {
-            self.leave_current(&self.queue[i].source.clone(), "finished");
-            self.select(i)
+            self.switch_to(i, "finished")
         } else if self.radio.as_ref().is_some_and(|r| r.pending()) {
             self.end_deferred = true;
             self.pos = self.queue[self.index].duration;

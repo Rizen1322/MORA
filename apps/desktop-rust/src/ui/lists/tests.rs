@@ -308,3 +308,39 @@ fn queue_popup_keeps_the_mix_submenu_interactive_in_a_small_window() {
     assert_eq!(app.player.mix["djProfile"], "club");
     assert_eq!(app.player.repeat, crate::spotify::Repeat::One);
 }
+
+#[test]
+fn more_actions_offers_a_device_download_for_a_remote_track() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let player = Playback::new(&serde_json::Value::Null);
+    let track = Catalog::SoundCloud.track("123", "Fixture").unwrap();
+    let mut chosen = None;
+    let mut draw = |events| ctx.run(RawInput {
+        screen_rect: Some(rect(Pos2::ZERO, 640., 720.)),
+        events,
+        ..Default::default()
+    }, |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            if let Some(action) = menu::track(ui, &track, &player, None, |_| None) {
+                chosen = Some(action);
+            }
+        });
+    });
+    for label in [
+        crate::i18n::tr("Ещё действия", "More actions"),
+        crate::i18n::tr("Скачать на устройство", "Download to device"),
+    ] {
+        let output = draw(vec![]);
+        let pos = output.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).unwrap_or_else(|| panic!("Missing {label}"));
+        for pressed in [true, false] {
+            draw(vec![Event::PointerMoved(pos), Event::PointerButton {
+                pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+    assert!(matches!(chosen, Some(Action::Download)));
+}

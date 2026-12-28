@@ -16,14 +16,16 @@ fn pulse_responds_to_an_onset_then_releases_on_pause() {
         bands: [0.8; 16],
     };
     m.update(Some(burst), 1. / 30.);
-    let first = m.pulse(1.);
+    let first = m.pulse(1., 1.);
+    assert_eq!(m.pulse(1., 0.), 0.);
+    assert_eq!(m.pulse(1., 0.25), first * 0.25);
     assert!(first > 0.75 && first < 1.);
-    assert_eq!(m.pulse(0.), 0.);
+    assert_eq!(m.pulse(0., 1.), 0.);
     assert!((m.bands[3] - 0.491).abs() < 0.003);
     for _ in 0..45 {
         m.update(None, 1. / 30.);
     }
-    assert!(m.pulse(1.) < 0.001);
+    assert!(m.pulse(1., 1.) < 0.001);
     assert!(m.bands.iter().all(|&b| b < 0.001));
 }
 

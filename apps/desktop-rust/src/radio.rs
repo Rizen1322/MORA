@@ -26,8 +26,8 @@ pub enum Channel {
 }
 impl Channel {
     // Offline recommendations may include downloaded tracks from other services.
-    pub(crate) fn allows_offline_fallback(self) -> bool {
-        self != Self::Spotify
+    pub(crate) fn allows_offline_fallback(self, enabled: bool) -> bool {
+        enabled && self != Self::Spotify
     }
 
     pub fn name(self) -> &'static str {
@@ -135,6 +135,7 @@ impl Mora {
             "compactOnTop":self.shell.compact_on_top(),
             "closeToTray":self.close_to_tray,
             "autoUpdate":self.auto_update,
+            "offlineFallback":self.shell.offline_fallback,
             "sidebarPlaylistIds":self.shell.pinned_playlists,
             "recentSearches":self.shell.search.recent,
             "keybindings":self.shell.shortcut_settings(),
@@ -188,8 +189,10 @@ impl Mora {
         };
         wave::recommend(&self.tracks, ctx, if offline { 2 } else { 6 }, rand::random)
             .into_iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(i, p)| {
                 let mut t = self.tracks[p.index].clone();
+                t.notify_offline = offline && i == 0;
                 t.reason = format!("{} · {:.3}", p.reasons.join(", "), p.score);
                 t
             })
@@ -454,7 +457,7 @@ impl Mora {
         if network
             && !has_more
             && let Some(session) = self.player.radio.as_mut()
-            && session.choice.channel.allows_offline_fallback()
+            && session.choice.channel.allows_offline_fallback(self.shell.offline_fallback)
         {
             session.retry = Instant::now() + RETRY;
             session.pending = None;
@@ -466,6 +469,10 @@ impl Mora {
     pub fn refill_wave(&mut self) {
         if self.player.current().is_none() || self.player.audition.is_some() {
             return;
+        }
+        // A failed preload may add a fallback long before the playing track ends.
+        if !self.player.paused && std::mem::take(&mut self.player.queue[self.player.index].notify_offline) {
+            self.shell.switched_to_local();
         }
         // A restored label cannot turn another provider's queue into Spotify.
         if self
@@ -569,7 +576,7 @@ impl Mora {
             return;
         }
         let now = Instant::now();
-        let allow_offline = radio.choice.channel.allows_offline_fallback();
+        let allow_offline = radio.choice.channel.allows_offline_fallback(self.shell.offline_fallback);
         if allow_offline
             && self.player.loading()
             && matches!(
@@ -583,7 +590,6 @@ impl Mora {
                     self.player.start(fallback, 0);
                     radio.retry = now + RETRY;
                     radio.pending = None;
-                    self.player.error = crate::i18n::tr("Слабая сеть · играют локальные треки", "Weak connection · playing local tracks").into();
                 }
             }
         } else {
@@ -630,7 +636,7 @@ impl Mora {
                         }
                         radio.retry = now;
                     }
-                    other if !allow_offline => {
+                    other if radio.choice.channel == Channel::Spotify => {
                         radio.restart = false;
                         radio.replace_current = false;
                         self.player.error = other
@@ -640,8 +646,12 @@ impl Mora {
                         radio.retry = now + RETRY;
                     }
                     other => {
-                        let fallback = self.local_wave(&self.player.queue, true);
-                        if let Err(message) = other {
+                        let fallback = if allow_offline {
+                            self.local_wave(&self.player.queue, true)
+                        } else {
+                            vec![]
+                        };
+                        if fallback.is_empty() && let Err(message) = other {
                             self.player.error = message
                         }
                         self.player.queue.extend(fallback);
@@ -662,8 +672,12 @@ impl Mora {
                     radio.restart,
                     vec![],
                 ))
-            } else if allow_offline && now < radio.retry && left == 1 && self.player.pos > 0. {
-                let fallback = self.local_wave(&self.player.queue, true);
+            } else if now < radio.retry && left == 1 && self.player.pos > 0. {
+                let fallback = if allow_offline {
+                    self.local_wave(&self.player.queue, true)
+                } else {
+                    vec![]
+                };
                 if fallback.is_empty() {
                     // A tiny library must not retry on every paint.
                     self.player.auto_radio_checked = true;
@@ -998,8 +1012,27 @@ mod tests {
     }
 
     #[test]
+    fn offline_fallback_is_disabled_for_stalls_errors_and_empty_refills_by_default() {
+        let mut m = app();
+        let online = Catalog::YouTube.track("abcdefghijk", "Remote").unwrap();
+        m.player.start(vec![online], 0);
+        let mut radio = Session::new(Choice { channel: Channel::Online, ..Default::default() });
+        radio.loading = Some(Instant::now() - WEAK);
+        let (tx, rx) = mpsc::channel();
+        radio.pending = Some(rx);
+        tx.send(Reply::Results(Err("offline".into()))).unwrap();
+        m.player.radio = Some(radio);
+        m.refill_wave();
+        assert_eq!(m.player.queue.len(), 1);
+        assert!(matches!(m.player.queue[0].source, Source::Remote(..)));
+        m.recover_unavailable(0);
+        assert!(m.player.current().is_none());
+    }
+
+    #[test]
     fn failed_preload_preserves_playing_track_and_temporarily_switches_offline() {
         let mut m = app();
+        m.shell.offline_fallback = true;
         let online = Track::new(
             "remote".into(),
             Source::Remote(Catalog::YouTube, "abcdefghijk".into()),

@@ -632,3 +632,35 @@ async fn already_buffered_pcm_wins_over_the_startup_deadline() {
     assert!(job.poll().is_none());
     assert!(!job.cancelled.load(Ordering::Relaxed));
 }
+
+#[tokio::test]
+async fn manual_download_survives_restart_without_a_provider_and_ignores_duplicates() {
+    use crate::{Mora, store::Store};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let ctx = eframe::egui::Context::default();
+    let mut app = Mora::from_store(Store::open(Some(dir.into())).unwrap(), String::new(), []);
+    let mut t = catalog::Catalog::Music.track("abcdefghijk", "Offline").unwrap();
+    let cache = dir.join("old-cache.wav");
+    std::fs::write(&cache, silence(1)).unwrap();
+    t.cached = Some(cache.clone());
+    app.player.start(vec![t.clone()], 0);
+    app.download_track(t.clone());
+    app.download_track(t);
+    assert_eq!(app.player.downloads.len(), 1);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !app.player.downloads.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            app.poll_downloads(&ctx);
+        }
+    }).await.unwrap();
+    assert!(app.player.error.is_empty(), "{}", app.player.error);
+    assert!(app.player.current().unwrap().downloaded);
+    drop(app);
+    let restored = Store::open(Some(dir.into())).unwrap().tracks().unwrap();
+    assert_eq!(restored.len(), 1);
+    assert!(restored[0].downloaded);
+    let saved = restored[0].local_path().unwrap();
+    assert_ne!(saved, cache);
+    assert_eq!(std::fs::read(saved).unwrap(), silence(1));
+}

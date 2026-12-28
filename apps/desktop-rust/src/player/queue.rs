@@ -25,10 +25,16 @@ pub fn next_index(queue: &[Track], index: usize, repeat: Repeat, manual: bool) -
 
 impl Playback {
     pub fn jump(&mut self, i: usize) {
-        if let Some(t) = self.queue.get(i) {
-            self.leave_current(&t.source.clone(), "skip");
-            self.select(i);
+        self.switch_to(i, "skip");
+    }
+    pub(super) fn switch_to(&mut self, i: usize, reason: &'static str) {
+        let Some(t) = self.queue.get(i) else { return };
+        if self.local.as_mut().is_some_and(|session| session.use_preload(i, t)) {
+            self.record(reason);
+        } else {
+            self.leave_current(&t.source.clone(), reason);
         }
+        self.select(i);
     }
     pub fn external_queue(&self) -> Option<&str> {
         if !self.streaming() || self.dormant {

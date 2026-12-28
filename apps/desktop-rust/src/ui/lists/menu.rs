@@ -440,6 +440,15 @@ pub(in crate::ui) fn track(
                 );
             }
             Section::Manage => {
+                if t.available && matches!(t.source, Source::Remote(..)) {
+                    if t.downloaded {
+                        m.note(crate::i18n::tr("Скачано на устройство", "Downloaded to device"));
+                    } else if p.downloading(t) {
+                        m.note(crate::i18n::tr("Скачивание…", "Downloading…"));
+                    } else if m.item(icon::DOWNLOAD_SIMPLE, crate::i18n::tr("Скачать на устройство", "Download to device")) {
+                        action = Some(Action::Download);
+                    }
+                }
                 if m.item(icon::STACK, crate::i18n::tr("В медиатеку", "Add to library")) {
                     action = Some(Action::Save);
                 }

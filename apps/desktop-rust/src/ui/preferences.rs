@@ -169,7 +169,10 @@ impl Mora {
         self.shell.full = false;
         match section {
             History => self.select_list(lists::View::History),
-            Downloads => self.select_list(lists::View::Offline),
+            Downloads => {
+                self.lists.downloads_only = true;
+                self.select_list(lists::View::Offline);
+            }
             _ => {
                 if self.page == Page::Settings && self.shell.prefs.section.tab() != section.tab() {
                     self.remember_page();
@@ -186,43 +189,41 @@ impl Mora {
         }
         let c = palette(ui.ctx());
         let w = ui.available_width();
-        let hint = wrapped(
-            ui,
-            crate::i18n::tr(
-                "Скачанные треки и локальные файлы играют без интернета. Подготовка к AutoMix идёт отдельно и не мешает слушать.",
-                "Downloaded tracks and local files play offline. AutoMix preparation runs separately and never interrupts playback.",
-            ),
-            FontId::proportional(14.),
-            c.text,
-            w.min(590.),
-            23.,
-        );
         ui.add_space(16.);
+        let tabs = row(ui, w.min(364.), 38.);
+        if segments(ui, tabs, "offline-content", &mut self.lists.downloads_only, &[
+            (true, crate::i18n::tr("Скачанные", "Downloaded")),
+            (false, crate::i18n::tr("Все на устройстве", "All on device")),
+        ]) {
+            self.refresh_downloads();
+        }
+        let message = if self.lists.downloads_only {
+            crate::i18n::tr(
+                "Здесь только сохранённые загрузки. В меню трека выберите «Ещё действия → Скачать на устройство».",
+                "Only saved downloads appear here. In the track menu, choose More actions → Download to device.",
+            )
+        } else {
+            crate::i18n::tr(
+                "Здесь также видны импортированные файлы и треки из кэша прежних версий MORA.",
+                "This view also includes imported files and tracks cached by earlier versions of MORA.",
+            )
+        };
+        let hint = wrapped(ui, message, FontId::proportional(14.), c.text, w.min(590.), 23.);
+        ui.add_space(12.);
         let p = row(ui, w, hint.size().y).min;
         ui.painter().galley(p, hint, c.text);
-        ui.add_space(24.);
-        let r = row(ui, w, 38.);
-        bold(
-            ui,
-            r.left_center(),
-            &format!(
-                "{} · {}",
-                crate::i18n::tr("На устройстве", "On device"),
-                self.results.len()
-            ),
-            20.,
-            c.primary,
-            w,
-        );
         ui.add_space(12.);
+        let n = self.player.downloads.len();
+        if n > 0 {
+            ui.label(crate::i18n::format_tr!("Скачивается · {n}", "Downloading · {n}"));
+        }
         if self.results.is_empty() {
-            if action(
+            if self.lists.downloads_only {
+                ui.label(crate::i18n::tr("Пока нет скачанных треков", "No downloads yet"));
+            } else if action(
                 ui,
                 crate::i18n::tr("Нет музыки на устройстве", "No music on device"),
-                crate::i18n::tr(
-                    "Добавьте файлы или выберите папку с музыкой.",
-                    "Add files or choose a music folder.",
-                ),
+                crate::i18n::tr("Добавьте файлы или выберите папку с музыкой.", "Add files or choose a music folder."),
                 crate::i18n::tr("Импорт", "Import"),
                 true,
             ) {

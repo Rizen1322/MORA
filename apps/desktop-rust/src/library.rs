@@ -69,6 +69,10 @@ pub struct Track {
     pub hash: String,
     #[serde(skip)]
     pub cached: Option<PathBuf>,
+    #[serde(skip)]
+    pub downloaded: bool,
+    #[serde(skip)]
+    pub notify_offline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_stamp: Option<String>,
     #[serde(skip)]
@@ -120,6 +124,7 @@ impl Track {
         self.original_index = None;
         self.heard = false;
         self.queued_by_user = false;
+        self.notify_offline = false;
         self.reason.clear();
     }
 
@@ -144,6 +149,8 @@ impl Track {
             features: None,
             hash: String::new(),
             cached: None,
+            downloaded: false,
+            notify_offline: false,
             file_stamp: None,
             reaction: 0,
             artist: String::new(),
@@ -320,10 +327,11 @@ fn legacy_rows(
     } else {
         "NULL"
     };
+    let pinned = if db.prepare("SELECT pinned FROM tracks").is_ok() { "t.pinned" } else { "0" };
     let mut stmt=db.prepare(&format!(
         "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.genre,t.track_no,t.disc_no,
                 t.cover_id,t.play_count,m.duration,m.content_hash,m.status,
-                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved,{year},t.added_at
+                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved,{year},t.added_at,{pinned}
          FROM tracks t
          LEFT JOIN track_bindings b ON ?3 AND b.track_id=t.id
          JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
@@ -397,6 +405,7 @@ fn legacy_rows(
             t.duration = r.get(10)?;
             t.hash = r.get(11)?;
             t.cached = legacy_audio(dir, &t, &meta);
+            t.downloaded = t.cached.is_some() && r.get::<_, bool>(24)?;
             t.available = r.get::<_, String>(12)? == "ok"
                 && !matches!(&t.source,Source::File(p) if p.as_os_str().is_empty());
             t.reaction = r.get::<_, i64>(17)?.signum() as i8;

@@ -227,6 +227,9 @@ impl Store {
                 }
             }
         }
+        if let Some(dir) = &self.dir {
+            crate::downloads::restore(dir, &mut tracks);
+        }
         Ok(tracks)
     }
 

@@ -137,11 +137,14 @@ pub(super) fn medium(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, wi
     line(ui, p, text, font("medium", size), color, width);
 }
 pub(super) fn symbol(ui: &Ui, p: Pos2, icon: &str, size: f32, color: Color32, fill: bool) {
-    if fill {
-        ui.painter()
-            .text(p, Align2::CENTER_CENTER, icon, font("fill", size), color);
+    let face = if fill { font("fill", size) } else { FontId::proportional(size) };
+    if matches!(icon, icon::PLAY | icon::PAUSE) {
+        // Center the visible glyph, independent of side bearings and UI scale.
+        let galley = ui.painter().layout_no_wrap(icon.into(), face, color);
+        let center = galley.mesh_bounds.center().to_vec2();
+        ui.painter().galley(p - center, galley, color);
     } else {
-        glyph(ui, p, icon, size, color);
+        ui.painter().text(p, Align2::CENTER_CENTER, icon, face, color);
     }
 }
 pub(super) fn hit(ui: &Ui, r: Rect, key: impl std::hash::Hash, tip: &str) -> Response {
@@ -244,7 +247,7 @@ pub(super) fn play_circle(ui: &Ui, p: Pos2, radius: f32, playing: bool, hovered:
     );
     symbol(
         ui,
-        p + vec2(if playing { 0. } else { 1. }, 0.),
+        p,
         if playing { icon::PAUSE } else { icon::PLAY },
         radius * 0.95,
         colors.bg,
@@ -741,6 +744,29 @@ pub(super) fn segments<T: Copy + PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_circle_centers_visible_glyphs_at_different_scales() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let center = pos2(100., 100.);
+        for scale in [1., 1.25, 2.] {
+            ctx.set_pixels_per_point(scale);
+            for (radius, playing) in [(16., false), (19., false), (19., true)] {
+                let frame = ctx.run(RawInput::default(), |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        play_circle(ui, center, radius, playing, false);
+                    });
+                });
+                let text = frame.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Text(t) => Some(t),
+                    _ => None,
+                }).unwrap();
+                let actual = text.pos + text.galley.mesh_bounds.center().to_vec2();
+                assert!(actual.distance(center) < 0.01, "{actual:?}");
+            }
+        }
+    }
 
     #[test]
     fn dock_glow_fades_to_the_theme_and_bounds_saturated_art() {

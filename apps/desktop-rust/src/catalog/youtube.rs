@@ -200,17 +200,19 @@ pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
     } else {
         "EgWKAQIQAWoMEA4QChADEAQQCRAF"
     };
-    if let Ok(v) = request(c, "search", json!({"query":q,"params":params})).await
-        && v["contents"].is_object()
-    {
-        let tracks = parse(&v, kind, "");
-        if !tracks.is_empty() {
-            return Ok(tracks);
-        }
+    let remix = async {
+        let v = request(c, "search", json!({"query":q,"params":params})).await?;
+        Ok(parse(&v, kind, ""))
+    };
+    async fn nonempty(query: impl Future<Output = Result<Vec<Track>>>) -> Result<Vec<Track>, ()> {
+        tokio::time::timeout(Duration::from_secs(5), query)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|tracks| !tracks.is_empty())
+            .ok_or(())
     }
-    if let Ok(tracks) = web_search(c, kind, q).await
-        && !tracks.is_empty()
-    {
+    if let Ok(tracks) = fallback(nonempty(remix), nonempty(web_search(c, kind, q))).await {
         return Ok(tracks);
     }
     public::search(kind, q).await
@@ -288,7 +290,7 @@ pub async fn audio(
         return Ok(stream);
     }
 
-    let clients = [
+    let [android, ios] = [
         (
             json!({
                 "clientName": "ANDROID_VR",
@@ -319,7 +321,7 @@ pub async fn audio(
     ];
     // Bound the entire attempt (metadata, redirects and first bytes) so a
     // stalled CDN cannot exhaust the time available to the other clients.
-    for client in clients.into_iter().map(Some).chain([None]) {
+    let try_client = async |client: Option<(Value, &'static str)>| {
         let attempt = async {
             let (v, ua) = match client {
                 Some((info, ua)) => (player_direct(&c, id, info, ua).await.ok()?, Some(ua)),
@@ -333,9 +335,15 @@ pub async fn audio(
             public::remember(kind, id, quality, (url, ua, Instant::now()));
             Some(stream)
         };
-        if let Ok(Some(stream)) = tokio::time::timeout(Duration::from_secs(6), attempt).await {
-            return Ok(stream);
-        }
+        tokio::time::timeout(Duration::from_secs(6), attempt)
+            .await
+            .ok()
+            .flatten()
+            .ok_or(())
+    };
+    let other = fallback(try_client(Some(ios)), try_client(None));
+    if let Ok(stream) = fallback(try_client(Some(android)), other).await {
+        return Ok(stream);
     }
 
     let url = public::stream(kind, id, quality).await?;

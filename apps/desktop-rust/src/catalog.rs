@@ -244,19 +244,89 @@ fn rows(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+// Give the preferred source a head start. Dropping the losing future also
+// cancels its request, including when the user leaves the search page.
+async fn fallback<T, E>(
+    primary: impl Future<Output = Result<T, E>>,
+    backup: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    tokio::pin!(primary);
+    match tokio::time::timeout(Duration::from_millis(850), &mut primary).await {
+        Ok(Ok(value)) => return Ok(value),
+        Ok(Err(_)) => return backup.await,
+        Err(_) => {}
+    }
+    tokio::pin!(backup);
+    tokio::select! {
+        biased;
+        result = &mut primary => match result { Ok(value) => Ok(value), Err(_) => backup.await },
+        result = &mut backup => match result { Ok(value) => Ok(value), Err(_) => primary.await },
+    }
+}
+
+async fn public_search(
+    kind: Catalog,
+    query: &str,
+    fetch: impl Future<Output = Result<Vec<Track>>>,
+) -> Result<Vec<Track>> {
+    use std::{collections::VecDeque, sync::Mutex, time::Instant};
+    type Entry = (Catalog, crate::i18n::Locale, String, Instant, Vec<Track>);
+    static RECENT: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
+    let locale = crate::i18n::locale();
+    if let Some(tracks) =
+        RECENT
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(source, lang, q, at, tracks)| {
+                (*source == kind
+                    && *lang == locale
+                    && q == query
+                    && at.elapsed() < Duration::from_secs(90))
+                .then(|| tracks.clone())
+            })
+    {
+        return Ok(tracks);
+    }
+    let tracks = fetch.await?;
+    if !tracks.is_empty() {
+        let mut recent = RECENT.lock().unwrap();
+        if recent.len() >= 24 {
+            recent.pop_front();
+        }
+        recent.push_back((kind, locale, query.into(), Instant::now(), tracks.clone()));
+    }
+    Ok(tracks)
+}
+
 pub async fn search(kind: Catalog, query: &str, accounts: &Accounts) -> Result<Vec<Track>> {
     let q: String = query.trim().chars().take(200).collect();
     ensure!(
         !q.is_empty() || matches!(kind, Catalog::Subsonic),
-        "{}", crate::i18n::tr("Введите запрос", "Enter a search term")
+        "{}",
+        crate::i18n::tr("Введите запрос", "Enter a search term")
     );
     let client = client()?;
-    match kind {
-        Catalog::Yandex => yandex::search(&client, accounts, &q).await,
-        Catalog::Subsonic => subsonic::search(accounts, &q).await,
-        Catalog::SoundCloud => soundcloud::search(&client, accounts, &q).await,
-        Catalog::Music | Catalog::YouTube => youtube::search(&client, kind, &q).await,
-        Catalog::Wave => bail!("{}", crate::i18n::tr("Для волны нужен источник", "Choose a source for My Wave")),
+    let fetch = async {
+        match kind {
+            Catalog::Yandex => yandex::search(&client, accounts, &q).await,
+            Catalog::Subsonic => subsonic::search(accounts, &q).await,
+            Catalog::SoundCloud => soundcloud::search(&client, accounts, &q).await,
+            Catalog::Music | Catalog::YouTube => youtube::search(&client, kind, &q).await,
+            Catalog::Wave => bail!(
+                "{}",
+                crate::i18n::tr("Для волны нужен источник", "Choose a source for My Wave")
+            ),
+        }
+    };
+    if (matches!(kind, Catalog::Music | Catalog::YouTube)
+        || (kind == Catalog::SoundCloud && accounts.soundcloud.is_none()))
+        && Url::parse(&q).is_err()
+    {
+        public_search(kind, &q, fetch).await
+    } else {
+        fetch.await
     }
 }
 
@@ -304,6 +374,32 @@ async fn media(client: &Client, kind: Catalog, url: Url) -> Result<Response> {
     media_with_ua(client, kind, url, None).await
 }
 
+pub(crate) fn warm_stream(
+    track: &Track,
+    accounts: &Accounts,
+    quality: Quality,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let Source::Remote(kind, id) = &track.source else { return None };
+    if track.cached.is_some() || !matches!(kind, Catalog::Music | Catalog::YouTube)
+        && !(*kind == Catalog::SoundCloud && accounts.soundcloud.is_none())
+    {
+        return None;
+    }
+    let (kind, id) = (*kind, id.clone());
+    Some(tokio::spawn(async move {
+        if let Some(entry) = public::cached(kind, &id, quality) {
+            public::remember(kind, &id, quality, entry);
+            return;
+        }
+        // These public resolvers remember the URL only after receiving bytes.
+        let stop = Arc::new(AtomicBool::new(false));
+        let accounts = Accounts::default();
+        let request = audio(kind, &id, &accounts, quality, false, None, stop.clone());
+        let _ = tokio::time::timeout(Duration::from_secs(30), request).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }))
+}
+
 pub async fn audio(
     kind: Catalog,
     id: &str,
@@ -335,6 +431,54 @@ pub async fn audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn fallback_preserves_fast_path_and_handles_stalls() {
+        let fast = async { Ok::<_, ()>(1) };
+        assert_eq!(
+            fallback(fast, async { panic!("unexpected backup") }).await,
+            Ok(1)
+        );
+        assert_eq!(fallback(async { Err(()) }, async { Ok(2) }).await, Ok(2));
+        let stalled = fallback(std::future::pending(), async { Ok::<_, ()>(3) });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), stalled)
+                .await
+                .unwrap(),
+            Ok(3)
+        );
+        let delayed = async {
+            tokio::time::sleep(Duration::from_millis(950)).await;
+            Ok(4)
+        };
+        assert_eq!(fallback(delayed, async { Err(()) }).await, Ok(4));
+    }
+
+    #[tokio::test]
+    async fn public_search_reuses_only_nonempty_matches_from_the_same_catalog() {
+        let q = "fixture-cache";
+        let sc = Catalog::SoundCloud;
+        assert!(
+            public_search(sc, q, async { Ok(vec![]) })
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let item = sc.track("123", "test").unwrap();
+        public_search(sc, q, async { Ok(vec![item]) })
+            .await
+            .unwrap();
+        let hits = public_search(sc, q, async { panic!("duplicate request") })
+            .await
+            .unwrap();
+        assert_eq!(hits[0].id, "soundcloud:123");
+        assert!(
+            public_search(Catalog::Music, q, async { Ok(vec![]) })
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn rejects_foreign_hosts_and_unsafe_ids() {
         for url in [

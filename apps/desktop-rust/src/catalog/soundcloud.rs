@@ -167,17 +167,23 @@ pub async fn audio(
             "SoundCloud не ответил вовремя",
             "SoundCloud timed out",
         ))??;
+        let attempt = async |(url, playlist)| {
+            tokio::time::timeout(Duration::from_secs(8), open(url, playlist))
+                .await
+                .context(crate::i18n::tr(
+                    "SoundCloud не ответил вовремя",
+                    "SoundCloud timed out",
+                ))?
+        };
         let mut last_error = None;
-        for (url, playlist) in stream_urls(&streams, quality) {
-            match tokio::time::timeout(Duration::from_secs(8), open(url, playlist)).await {
-                Ok(Ok(stream)) => return Ok(stream),
-                Ok(Err(error)) => last_error = Some(error),
-                Err(_) => {
-                    last_error = Some(anyhow::anyhow!(crate::i18n::tr(
-                        "SoundCloud не ответил вовремя",
-                        "SoundCloud timed out"
-                    )))
-                }
+        let mut urls = stream_urls(&streams, quality).into_iter();
+        while let Some(first) = urls.next() {
+            let Some(second) = urls.next() else {
+                return attempt(first).await;
+            };
+            match fallback(attempt(first), attempt(second)).await {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last_error = Some(error),
             }
         }
         return Err(last_error.unwrap_or_else(|| {

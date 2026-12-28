@@ -148,14 +148,38 @@ async fn run(
         ))?;
     let mut pipe = child.stdout.take().unwrap();
     let mut stdout = Vec::new();
+    let read = async {
+        if sc_search {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut reader = BufReader::new(pipe);
+            let mut rows = 0;
+            loop {
+                // Once we have a batch, don't wait the full search timeout
+                // for a single slow artwork lookup.
+                let idle = if rows >= 5 {
+                    Duration::from_millis(850)
+                } else {
+                    limit
+                };
+                if timeout(idle, reader.read_until(b'\n', &mut stdout)).await?? == 0 {
+                    break;
+                }
+                rows += 1;
+            }
+        } else {
+            pipe.read_to_end(&mut stdout).await?;
+        }
+        Ok(())
+    };
     let outcome = timeout(limit, async {
-        tokio::try_join!(child.wait_with_output(), pipe.read_to_end(&mut stdout))
+        tokio::try_join!(child.wait_with_output(), read)
     })
-    .await;
+    .await
+    .unwrap_or_else(|e| Err(e.into()));
     // Flat SoundCloud search may stall on a later item's artwork. Keep complete
     // JSON lines already printed, dropping a potentially partial UTF-8 suffix.
     if sc_search
-        && outcome.is_err()
+        && matches!(&outcome, Err(e) if e.kind() == std::io::ErrorKind::TimedOut)
         && let Some(end) = stdout.iter().rposition(|b| *b == b'\n')
     {
         stdout.truncate(end);
@@ -164,7 +188,7 @@ async fn run(
     let (output, _) = outcome.context(crate::i18n::tr(
         "Источник не ответил вовремя",
         "Source timed out",
-    ))??;
+    ))?;
     ensure!(
         output.status.success(),
         "{}",
@@ -300,6 +324,24 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn soundcloud_returns_a_batch_without_waiting_for_a_stalled_tail() {
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                r#"for n in 1 2 3 4 5; do echo "{}"; done; printf '{"'; exec sleep 5"#,
+            ])
+            .kill_on_drop(true);
+        let search = run(command, Catalog::SoundCloud, true, Duration::from_secs(8));
+        let result = timeout(Duration::from_secs(3), search)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, "{}\n{}\n{}\n{}\n{}");
+    }
 
     #[cfg(unix)]
     #[tokio::test]
