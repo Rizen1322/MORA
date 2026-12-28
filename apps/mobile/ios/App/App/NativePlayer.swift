@@ -472,12 +472,18 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
     }
 
     @objc private func hold() {
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("reopenDown")
+        #endif
         if let animator, animator.isRunning { animator.pauseAnimation() }
     }
     @objc private func resume() {
         if let animator, !animator.isRunning { animator.startAnimation() }
     }
     @objc private func expand() {
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("reopenAction")
+        #endif
         (player?.presentingViewController as? MoraRootViewController)?.shell.openPlayerFromMini()
         resume()
     }

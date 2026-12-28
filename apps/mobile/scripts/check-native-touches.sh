@@ -45,7 +45,7 @@ marks = [r[0] for r in phase]
 print("Held transition control, never counted as natural-speed input", marks)
 i = -1
 for mark in ("miniOpen","opening","phaseOpeningHeld","touch","panBegan","panEnded","closeStart",
-             "phaseClosingHeld","touch","release","miniOpen","reverse","presented","dismissed","sheetCleared"):
+             "phaseClosingHeld","touch","reopenDown","release","reopenAction","miniOpen","reverse","presented","dismissed","sheetCleared"):
     i = marks.index(mark,i+1)
 assert marks.count("opening")==marks.count("dismissed")==marks.count("sheetCleared")==1
 assert marks.index("reverse") < marks.index("presented") < marks.index("dismissed")
@@ -104,5 +104,12 @@ if "reverse" not in events: print("Reopen after dismissal only; no early reopen 
 samples = [r[0].split("-", 6)[1:] for r in rows if r[0].startswith("fill-")]
 print("Lyric pipeline", [e for e in events if e.startswith(("lyric","fill-","cueMs"))][:40])
 assert any(any(0<int(f)<1000 for f in s[2:5]) for s in samples), "No partial word fill reached the compositor"
-print("Word presentation samples",len(samples))
+assert any("-mask" in e and int(e.rsplit("-mask",1)[1])>0 for e in events if e.startswith("lyric-")), "Empty text stencil"
+sweeps = {}
+for line,ms,a,b,c,y in samples:
+    for word,amount in enumerate((a,b,c)):
+        if 0<int(amount)<1000:
+            sweeps.setdefault((line,word),set()).add(int(amount))
+assert any(len(amounts)>=3 for amounts in sweeps.values()), "Word fill stayed static"
+print("Word presentation samples",len(samples),"distinct partial positions in one word",max(map(len,sweeps.values())))
 PYTHON

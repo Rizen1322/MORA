@@ -1,6 +1,28 @@
 import XCTest
 
 final class PlayerTouches: XCTestCase {
+    // A previous fixture launch can save a backup on willResignActive.
+    // An alert over a perfectly visible AX label still owns all touches.
+    // Dismiss only this known fixture prompt, before measuring any gesture.
+    @MainActor private func prepareMini(_ mini: XCUIElement, in app: XCUIApplication,
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        let prompt = app.alerts.firstMatch
+        var deferred = false
+        repeat {
+            if !prompt.exists {
+                if mini.exists && mini.isHittable { return }
+            } else if !deferred && (prompt.label == "Восстановить медиатеку?" || prompt.staticTexts["Восстановить медиатеку?"].exists) {
+                print("Touch fixture: deferring restore of previous synthetic library")
+                prompt.buttons["Позже"].tap()
+                deferred = true
+            }
+            Thread.sleep(forTimeInterval: 0.12)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        print("Touch fixture: blocked mini", String(app.debugDescription.prefix(4000)))
+        XCTFail("Mini title cannot receive the initial tap", file: file, line: line)
+    }
+
     @MainActor func testPlayerTouches() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -68,6 +90,7 @@ final class PlayerTouches: XCTestCase {
         requireState("Playing local fixture", timeout: 120) {
             toggle.exists && toggle.label == "Пауза" && mini.label.contains("tap-alpha")
         }
+        prepareMini(mini, in: app)
         // The former 10 pt gutter is now split between the controls.
         // A tap 24 pt left of the play icon was outside its 44 pt frame.
         let pauseCenter = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -202,10 +225,13 @@ final class PlayerTouches: XCTestCase {
         }
         XCTAssertTrue(mini.label.contains("tap-alpha"))
         XCTAssertEqual(toggle.label, "Пауза")
+        prepareMini(mini, in: app)
         let rect = mini.frame
         let title = point(0, 0).withOffset(CGVector(dx: rect.midX, dy: rect.midY))
         let pull = point(0.50, 0.29), down = point(0.50, 0.86)
-        title.tap()
+        // Only the initial tap uses the accessible element so that XCTest
+        // checks actual hit testing. The reopen must use the captured point.
+        mini.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         pull.press(forDuration: 0.06, thenDragTo: down, withVelocity: .fast, thenHoldForDuration: 0)
         title.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 20))

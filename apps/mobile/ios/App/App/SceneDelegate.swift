@@ -136,7 +136,16 @@ final class MoraTouchWindow: UIWindow {
     override func sendEvent(_ event: UIEvent) {
         if event.type == .touches, let touch = event.allTouches?.first {
             switch touch.phase {
-            case .began: Self.mark("touch", input: touch.timestamp)
+            case .began:
+                Self.mark("touch", input: touch.timestamp)
+                if let root = rootViewController as? MoraRootViewController {
+                    let mini = root.miniPlayerSourceView
+                    let inBar = mini.map { touch.view?.isDescendant(of: $0) == true } ?? false
+                    let inTitle = mini.map { root.shell.miniOpenFrame.contains(touch.location(in: $0)) } ?? false
+                    let modal = root.presentedViewController
+                    let surface = modal == nil ? "root" : (modal is NativePlayerHostingController ? "player" : "modal")
+                    Self.mark("hit-\(surface)-bar\(inBar ? 1 : 0)-title\(inTitle ? 1 : 0)-sheet\(root.shell.sheetOpen ? 1 : 0)")
+                }
             case .ended: Self.mark("release", input: touch.timestamp)
             case .cancelled: Self.mark("cancel", input: touch.timestamp)
             default: break

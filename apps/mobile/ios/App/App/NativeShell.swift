@@ -445,6 +445,7 @@ extension MoraRootViewController {
         let queue = NativeQueueController.shared
         let host = NativeMixHost.shared
         var status = "boot"
+        var boundary = [String]()
         var detail = ""
         let observe = shell.$banner.compactMap { $0 }.sink { detail = $0 }
         defer { observe.cancel() }
@@ -606,9 +607,25 @@ extension MoraRootViewController {
                 queue.entries.dropFirst().first?.trackId == "rotor-1" && rotorCalls >= 2
             }
             guard host.snapshot["entryId"] as? String == local.entryId else { throw NativeShellError.page }
+            let boundaryStart = ProcessInfo.processInfo.systemUptime
+            var lastBoundaryState = ""
             try await wait("natural transition", 45) {
-                queue.currentEntry?.trackId == "rotor-1" && host.snapshot["playing"] as? Bool == true &&
-                host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
+                let snapshot = host.snapshot
+                let prep = snapshot["preparation"] as? [String: Any]
+                let index = snapshot["index"] as? Int ?? -1
+                let ready = max(0, (snapshot["count"] as? Int ?? 0) - index - 1)
+                let current = queue.currentEntry
+                let matched = snapshot["entryId"] as? String == current?.entryId
+                let playing = snapshot["playing"] as? Bool == true
+                let online = current?.trackId == "rotor-1"
+                let state = "q\(queue.index)-h\(index)-r\(ready)-match\(matched)-target\(online)-play\(playing)-waiting\(snapshot["waitingForPreparation"] as? Bool == true)-prepare\(prep?["running"] as? Bool == true)-failed\(prep?["failedCount"] as? Int ?? 0)"
+                if state != lastBoundaryState {
+                    lastBoundaryState = state
+                    let ms = Int((ProcessInfo.processInfo.systemUptime - boundaryStart) * 1000)
+                    boundary.append("\(ms)ms-\(state)")
+                    if boundary.count > 24 { boundary.removeFirst() }
+                }
+                return online && playing && matched
             }
             let oldNext = queue.entries.first { $0.trackId == "rotor-2" }?.entryId
             queue.retuneWave(source: "yandex", basis: queue.waveBasis)
@@ -661,7 +678,7 @@ extension MoraRootViewController {
                 }
                 try await checkDoubleNext("liked offline double next")
                 let samples = (view.window as? MoraTouchWindow)?.lyricDiagnostics ?? ""
-                try Data("passed likedProgressMs=\(progressMs) waveDoubleNext=passed likedDoubleNext=passed\n\(samples)".utf8)
+                try Data("passed likedProgressMs=\(progressMs) waveDoubleNext=passed likedDoubleNext=passed\nboundary=\(boundary)\n\(samples)".utf8)
                     .write(to: folder.appendingPathComponent("liked-playback-check.txt"), options: .atomic)
             }
             status = "passed"
@@ -670,7 +687,7 @@ extension MoraRootViewController {
             let progress = ["playing", "preparing", "failed", "count", "position", "ended"].map {
                 "\($0)=\(snapshot[$0] ?? "-")"
             }.joined(separator: " ")
-            status = "failed at \(status): \(error.localizedDescription) \(detail) queue=\(queue.entries.count) index=\(queue.index) matched=\(snapshot["entryId"] as? String == queue.currentEntry?.entryId) \(progress)"
+            status = "failed at \(status): \(error.localizedDescription) \(detail) queue=\(queue.entries.count) index=\(queue.index) matched=\(snapshot["entryId"] as? String == queue.currentEntry?.entryId) \(progress) boundary=\(boundary)"
         }
         try? Data(status.utf8).write(to: result, options: .atomic)
     }
