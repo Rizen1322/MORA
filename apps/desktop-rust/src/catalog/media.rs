@@ -9,12 +9,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-const LIMIT: u64 = 128 * 1024 * 1024;
+pub(super) const LIMIT: u64 = 128 * 1024 * 1024;
 
 pub struct Media {
-    response: Response,
+    response: Option<Response>,
     prefix: Vec<u8>,
     segments: Option<tokio::sync::mpsc::Receiver<Result<Response>>>,
+    ranges: Option<Box<youtube::Ranges>>,
     spool: File,
     length: Option<u64>,
     received: u64,
@@ -36,9 +37,10 @@ impl Media {
             )
         );
         Ok(Self {
-            response,
+            response: Some(response),
             prefix: Vec::new(),
             segments: None,
+            ranges: None,
             spool: tempfile::tempfile()?,
             length,
             received: 0,
@@ -61,11 +63,33 @@ impl Media {
         source.segments = Some(rest);
         Ok(source)
     }
-    // A CDN can send 200 and then stall. Verify body progress before committing
-    // to this URL so the resolver can still try a different stream.
-    pub(crate) async fn prime(mut self) -> Result<Self> {
-        let content_type = self
-            .response
+    pub(super) async fn ranged(
+        response: Response,
+        ranges: youtube::Ranges,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        // An early TLS record or a container header need not contain any
+        // playable frames. Require sustained progress before choosing a CDN.
+        let target = ranges.end.min(32 * 1024) as usize;
+        let mut source = Self::new(response, stop)?.prime_bytes(target).await?;
+        ensure!(
+            ranges.total.is_none() || source.prefix.len() >= target,
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                crate::i18n::tr("Неполный трек", "Incomplete track"),
+            )
+        );
+        ensure!(
+            source.prefix.len() as u64 <= ranges.end,
+            crate::i18n::tr("Неверный размер аудиоданных", "Invalid audio data length")
+        );
+        source.length = ranges.total;
+        source.ranges = Some(Box::new(ranges));
+        Ok(source)
+    }
+
+    pub(super) fn check_audio(response: &Response) -> Result<()> {
+        let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
@@ -75,13 +99,29 @@ impl Media {
             !content_type.starts_with("text/") && !content_type.contains("json"),
             crate::i18n::tr("Источник не вернул аудио", "Source did not return audio")
         );
+        Ok(())
+    }
+
+    // A CDN can send 200 and then stall. Verify body progress before committing
+    // to this URL so the resolver can still try a different stream.
+    pub(crate) async fn prime(self) -> Result<Self> {
+        Self::check_audio(self.response.as_ref().unwrap())?;
+        self.prime_bytes(1024).await
+    }
+
+    async fn prime_bytes(mut self, target: usize) -> Result<Self> {
         // An fMP4 initialization segment alone contains no playable audio.
         let init_len = self.prefix.len();
-        while self.prefix.len() < init_len + 1024 {
-            let Some(bytes) = self.response.chunk().await.map_err(|e| e.without_url())? else {
+        let response = self.response.as_mut().unwrap();
+        while self.prefix.len() < init_len + target {
+            ensure!(!self.stop.load(Ordering::Relaxed), "cancelled");
+            let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? else {
                 ensure!(
                     self.prefix.len() > init_len,
-                    crate::i18n::tr("Пустой аудиопоток", "Empty audio stream")
+                    io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        crate::i18n::tr("Пустой аудиопоток", "Empty audio stream"),
+                    )
                 );
                 break;
             };
@@ -96,19 +136,35 @@ impl Media {
             return self.append(&bytes);
         }
         let bytes = tokio::runtime::Handle::current().block_on(async {
+            let chunk = async {
+                if let Some(ranges) = &mut self.ranges {
+                    return ranges.next(&mut self.response, self.received).await;
+                }
+                self.response
+                    .as_mut()
+                    .unwrap()
+                    .chunk()
+                    .await
+                    .map_err(|e| e.without_url().into())
+            };
+            tokio::pin!(chunk);
+            let mut ticker = tokio::time::interval(Duration::from_millis(250));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 if self.stop.load(Ordering::Relaxed) {
                     return Err(io::Error::other("cancelled"));
                 }
-                if let Ok(result) =
-                    tokio::time::timeout(Duration::from_millis(250), self.response.chunk()).await
-                {
-                    return result.map_err(|_| {
-                        io::Error::other(crate::i18n::tr(
-                            "Источник прервал передачу",
-                            "Source interrupted the transfer",
-                        ))
-                    });
+                tokio::select! {
+                    biased;
+                    result = &mut chunk => {
+                        return result.map_err(|_| {
+                            io::Error::other(crate::i18n::tr(
+                                "Источник прервал передачу",
+                                "Source interrupted the transfer",
+                            ))
+                        });
+                    }
+                    _ = ticker.tick() => {}
                 }
             }
         })?;
@@ -127,12 +183,12 @@ impl Media {
                     }
                 })?;
                 if let Some(response) = part {
-                    self.response = response.map_err(|_| {
+                    self.response = Some(response.map_err(|_| {
                         io::Error::other(crate::i18n::tr(
                             "Не удалось загрузить сегмент",
                             "Could not load segment",
                         ))
-                    })?;
+                    })?);
                     return Ok(());
                 }
                 self.segments = None;
@@ -229,7 +285,7 @@ async fn a_success_status_without_body_bytes_is_not_a_ready_stream() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        socket.read(&mut [0u8; 1024]).await.unwrap();
+        assert!(socket.read(&mut [0u8; 1024]).await.unwrap() > 0);
         socket
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8192\r\n\r\n")
             .await

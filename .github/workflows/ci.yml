@@ -69,10 +69,12 @@ jobs:
       - name: Test native desktop and Discord voice
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+          RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg reqwest_unstable
         run: cargo test --release --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
       - name: Build native desktop
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+          RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg reqwest_unstable
         run: cargo build --release --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:

@@ -831,6 +831,10 @@ impl eframe::App for Mora {
     }
 }
 fn main() -> eframe::Result {
+    // The alternate YouTube client selects AWS-LC explicitly. With two rustls
+    // providers enabled, libraries using the default need an explicit choice.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     let mut instance = None;

@@ -65,6 +65,7 @@ fn signed_in() -> Mora {
 fn spotify_authorization_management_and_logout_stay_in_sources() {
     // Entering a current-thread runtime without driving it ensures no I/O task runs.
     let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
         .build()
         .unwrap();
     let _guard = rt.enter();
@@ -109,6 +110,7 @@ fn spotify_authorization_management_and_logout_stay_in_sources() {
 #[test]
 fn likes_playlists_import_pause_and_cancel_stay_in_the_source_card() {
     let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
         .build()
         .unwrap();
     let _guard = rt.enter();
@@ -316,6 +318,7 @@ fn import_destination_is_chosen_before_any_music_is_saved() {
 #[test]
 fn uncensored_toggle_renders_in_yandex_sources_and_persists() {
     let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
         .build()
         .unwrap();
     let _guard = rt.enter();
