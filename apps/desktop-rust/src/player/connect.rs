@@ -1,5 +1,5 @@
 use super::*;
-use crate::spotify::{self, Native, Remote, Repeat};
+use crate::spotify::{self, Native, Remote, RemoteFailure, Repeat};
 use librespot_core::SpotifyUri;
 use librespot_playback::player::PlayerEvent;
 
@@ -22,25 +22,37 @@ impl Playback {
         }
     }
     pub(super) fn remote_tick(&mut self) {
-        if self.remote().is_some() && self.streaming() && !self.paused {
+        if self.remote().is_some() && self.streaming() && !self.paused && self.started != 0 {
             self.pos = (self.pos + self.clock.elapsed().as_secs_f32())
                 .min(self.queue[self.index].duration);
         }
-        while let Some(state) = self.remote().and_then(|r| r.events.try_recv().ok()) {
+        while let Some(state) = self.remote().and_then(Remote::next_event) {
+            // A device can keep reporting playback after we switch sources.
+            let other_source = self.current().is_some() && !self.streaming();
             let state = match state {
-                Ok(data) => data,
-                Err(message) => {
-                    self.error = message;
+                Err(RemoteFailure::Disconnected(message)) => {
                     self.spotify.as_mut().unwrap().remote = None;
+                    if other_source {
+                        break;
+                    }
+                    self.error = message;
                     if !self.native().is_some_and(|s| s.active) {
                         self.suspend_spotify();
                     }
                     break;
                 }
+                _ if other_source => continue,
+                Err(RemoteFailure::Command(message)) => {
+                    self.error = message;
+                    continue;
+                }
+                Err(RemoteFailure::Start(message)) => {
+                    self.error = message;
+                    self.suspend_spotify();
+                    continue;
+                }
+                Ok(state) => state,
             };
-            if !state.playing && self.local.is_some() {
-                continue;
-            }
             let restarted = state.playing
                 && state.pos < 5.
                 && self.pos > 5.
@@ -133,9 +145,10 @@ impl Playback {
         let mut ended = false;
         while let Some(event) = self.native_mut().and_then(|sp| sp.events.try_recv().ok()) {
             match event {
-                PlayerEvent::SessionConnected { .. } => {
+                // Selecting this computer explicitly clears the remote in the
+                // device menu. A late local handshake cannot undo a new target.
+                PlayerEvent::SessionConnected { .. } if self.remote().is_none() => {
                     self.native_mut().unwrap().active = true;
-                    self.spotify.as_mut().unwrap().remote = None;
                 }
                 PlayerEvent::ShuffleChanged { shuffle } => {
                     self.spotify.as_mut().unwrap().shuffle = shuffle

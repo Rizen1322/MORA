@@ -167,7 +167,7 @@ async fn connect_poll_recovers_from_a_transient_outage_without_replaying_command
     let status = json!({"device":{"id":"desk","volume_percent":70},"item":item(FIRST),
         "progress_ms":3200,"is_playing":true,"shuffle_state":false,"repeat_state":"track"});
     let (api, server) = fixture(vec![(503, Value::Null), (200, status)]).await;
-    let mut remote = Remote::select(
+    let remote = Remote::select(
         api,
         Device {
             id: "desk".into(),
@@ -176,12 +176,16 @@ async fn connect_poll_recovers_from_a_transient_outage_without_replaying_command
         },
         false,
     );
-    let events = std::mem::replace(&mut remote.events, std::sync::mpsc::channel().1);
-    let state = tokio::task::spawn_blocking(move || events.recv_timeout(Duration::from_secs(8)))
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let state = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(result) = remote.next_event() {
+                break result.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(state.playing && !state.shuffle);
     assert_eq!(state.pos, 3.2);
     assert_eq!(state.repeat, Repeat::One);
@@ -861,4 +865,226 @@ async fn spotify_artist_opens_releases_directly_and_bulk_denial_never_fans_out()
     assert_eq!(calls.len(), 2);
     assert!(calls[0].starts_with("GET /v1/artists/0123456789012345678901/albums?"));
     assert!(calls[1].starts_with("GET /v1/tracks?ids="));
+}
+
+fn test_remote(api: Api) -> Remote {
+    Remote::select(
+        api,
+        Device {
+            id: "desk".into(),
+            name: "Test".into(),
+            active: true,
+        },
+        false,
+    )
+}
+
+fn remote_state(uri: &str) -> Value {
+    json!({"device":{"id":"desk","volume_percent":70},"item":item(uri),
+        "progress_ms":3200,"is_playing":true,"shuffle_state":false,"repeat_state":"off"})
+}
+
+async fn remote_app(
+    pages: Vec<(u16, Value)>,
+) -> (crate::Mora, tokio::task::JoinHandle<Vec<String>>) {
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    let (api, server) = fixture(pages).await;
+    let mut sp = account(api.clone());
+    sp.remote = Some(test_remote(api));
+    m.player.spotify = Some(sp);
+    (m, server)
+}
+
+async fn tick_until(m: &mut crate::Mora, ready: impl Fn(&crate::Mora) -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            m.player.tick(&m.store, &mut m.tracks);
+            if ready(m) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn connect_rapid_load_starts_at_selected_uri_and_rejects_stale_device_state() {
+    let (mut m, server) = remote_app(vec![
+        (204, Value::Null),
+        (200, remote_state(FIRST)),
+        (200, remote_state(SECOND)),
+    ])
+    .await;
+    let other = crate::catalog::Catalog::Yandex
+        .track("4:2", "Other")
+        .unwrap();
+    m.player.start(
+        vec![test_item(FIRST), test_item(SECOND), test_item(FIRST), other],
+        0,
+    );
+    m.player.jump(1);
+    tick_until(&mut m, |m| {
+        assert_eq!(m.player.index, 1);
+        assert!(m.player.error.is_empty());
+        m.player.pos >= 3. && m.player.volume == 0.7
+    })
+    .await;
+    let log = server.await.unwrap();
+    assert_eq!(log.len(), 3);
+    assert!(log[0].starts_with("PUT /v1/me/player/play?device_id=desk "));
+    let (_, body) = log[0].split_once("HTTP/1.1").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({"uris":[SECOND,FIRST],"position_ms":0})
+    );
+    assert!(log[1..].iter().all(|l| l.starts_with("GET /v1/me/player?")));
+}
+
+#[tokio::test]
+async fn connect_403_start_preserves_cursor_and_manual_retry_uses_the_same_device() {
+    let (mut m, server) = remote_app(vec![
+        (403, json!({"error":{"reason":"PREMIUM_REQUIRED"}})),
+        (204, Value::Null),
+        (200, remote_state(SECOND)),
+    ])
+    .await;
+    let other = crate::catalog::Catalog::Yandex
+        .track("4:2", "Other")
+        .unwrap();
+    m.player
+        .start_at(vec![test_item(FIRST), test_item(SECOND), other], 1, 7.);
+    tick_until(&mut m, |m| m.player.dormant).await;
+    assert_eq!(m.player.index, 1);
+    assert!(m.player.paused && m.player.remote().is_some());
+    assert!(m.player.error.contains("403") && m.player.error.contains("Premium"));
+    assert!(m.player.take_history().is_empty());
+    m.player.toggle();
+    tick_until(&mut m, |m| m.player.volume == 0.7).await;
+    assert!(!m.player.paused && m.player.error.is_empty());
+    let log = server.await.unwrap();
+    for line in &log[..2] {
+        assert!(line.starts_with("PUT /v1/me/player/play?device_id=desk "));
+        assert!(line.contains(SECOND) && !line.contains(FIRST));
+    }
+    assert!(log[0].contains("\"position_ms\":7000"));
+}
+
+#[tokio::test]
+async fn connect_volume_denial_keeps_monitor_and_playback_alive() {
+    let (mut m, server) = remote_app(vec![
+        (204, Value::Null),
+        (403, json!({"error":{"reason":"RESTRICTION_VIOLATED"}})),
+        (200, remote_state(FIRST)),
+    ])
+    .await;
+    m.player.start(vec![test_item(FIRST)], 0);
+    m.player
+        .spotify
+        .as_ref()
+        .unwrap()
+        .control(Control::Volume(25));
+    tick_until(&mut m, |m| m.player.error.contains("403")).await;
+    assert!(!m.player.paused && m.player.remote().is_some());
+    tick_until(&mut m, |m| m.player.volume == 0.7).await;
+    let log = server.await.unwrap();
+    assert!(log[1].contains("/volume?device_id=desk&volume_percent=25"));
+    assert!(log[2].starts_with("GET /v1/me/player?"));
+}
+
+#[tokio::test]
+async fn connect_late_device_state_never_replaces_selected_yandex() {
+    let (mut m, server) = remote_app(vec![(200, remote_state(FIRST))]).await;
+    let log = server.await.unwrap();
+    assert!(log[0].starts_with("GET /v1/me/player?"));
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let other = crate::catalog::Catalog::Yandex
+        .track("4:2", "Other")
+        .unwrap();
+    m.player.start(vec![other.clone()], 0);
+    // Keep the synthetic Yandex selection dormant, without requesting any audio.
+    m.player.dormant = true;
+    m.player.tick(&m.store, &mut m.tracks);
+    assert_eq!(m.player.current().unwrap().id, other.id);
+    assert!(m.player.dormant && !m.player.streaming());
+}
+
+#[tokio::test]
+async fn connect_quota_pauses_polling_without_replaying_load() {
+    let (mut m, server) = remote_app(vec![
+        (204, Value::Null),
+        (429, json!({"error":{"reason":"QUOTA_EXCEEDED"}})),
+    ])
+    .await;
+    m.player.start(vec![test_item(FIRST)], 0);
+    tick_until(&mut m, |m| m.player.error.contains("429")).await;
+    assert!(m.player.remote().is_some());
+    assert!(m.player.error.contains("квот"));
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn connect_command_preempts_a_stalled_state_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote = test_remote(Api::fixture(format!(
+        "http://{}/v1/",
+        listener.local_addr().unwrap()
+    )));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (mut stalled, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        let n = stalled.read(&mut buf).await.unwrap();
+        assert!(buf[..n].starts_with(b"GET /v1/me/player?"));
+        remote.command(Control::Load {
+            uris: vec![SECOND.into()],
+            index: 0,
+            position_ms: 0,
+        });
+        let (mut write, _) = listener.accept().await.unwrap();
+        let n = write.read(&mut buf).await.unwrap();
+        assert!(buf[..n].starts_with(b"PUT /v1/me/player/play?device_id=desk "));
+        write
+            .write_all(b"HTTP/1.1 204 OK\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        drop(stalled);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn connect_failed_confirmation_never_adopts_an_unrelated_track() {
+    let (mut m, server) = remote_app(vec![
+        (204, Value::Null),
+        (200, remote_state(FIRST)),
+        (200, remote_state(FIRST)),
+        (200, remote_state(FIRST)),
+    ])
+    .await;
+    m.player.start(vec![test_item(FIRST), test_item(SECOND)], 1);
+    tick_until(&mut m, |m| m.player.dormant).await;
+    assert_eq!(m.player.index, 1);
+    assert!(m.player.paused && m.player.error.contains("не подтвердил"));
+    assert_eq!(server.await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn connect_manual_next_after_denial_does_not_skip_on_a_foreign_queue() {
+    let (mut m, server) = remote_app(vec![
+        (403, Value::Null),
+        (204, Value::Null),
+        (200, remote_state(SECOND)),
+    ])
+    .await;
+    m.player.start(vec![test_item(FIRST), test_item(SECOND)], 0);
+    tick_until(&mut m, |m| m.player.dormant).await;
+    m.player.step(1);
+    tick_until(&mut m, |m| m.player.volume == 0.7).await;
+    assert_eq!(m.player.index, 1);
+    let log = server.await.unwrap();
+    assert!(log[1].starts_with("PUT /v1/me/player/play?device_id=desk "));
+    assert!(log[1].contains(SECOND) && !log[1].contains(FIRST));
 }

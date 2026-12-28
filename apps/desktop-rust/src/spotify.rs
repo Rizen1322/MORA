@@ -16,6 +16,7 @@ pub use api::Api;
 pub(crate) use catalog::Personal;
 pub use catalog::{Collection, Cursor, KINDS, Kind, Links, Page, View, public_link, reference};
 pub use device::{Control, Device, Remote, Repeat};
+pub(crate) use device::Failure as RemoteFailure;
 use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::{
     SpotifyUri,

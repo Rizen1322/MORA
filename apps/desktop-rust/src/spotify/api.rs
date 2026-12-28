@@ -188,6 +188,12 @@ impl Api {
         self.retry_at.lock().unwrap().and_then(Cooldown::error)
     }
 
+    // A developer quota is not a short rate limit. Background consumers
+    // must wait for a successful foreground request even after Retry-After.
+    pub(crate) fn quota_exhausted(&self) -> bool {
+        self.retry_at.lock().unwrap().is_some_and(|c| c.quota)
+    }
+
     pub fn wait_message(&self) -> Option<String> {
         let active = (*self.retry_at.lock().unwrap())?;
         let error = active.error()?;
@@ -261,6 +267,12 @@ impl Api {
                     "Spotify Web API {endpoint} HTTP {}",
                     response.status().as_u16()
                 );
+            }
+            if response.status().is_success() {
+                let mut retry = self.retry_at.lock().unwrap();
+                if retry.is_some_and(|c| c.until <= Instant::now()) {
+                    *retry = None;
+                }
             }
             match response.status() {
                 StatusCode::UNAUTHORIZED if attempt == 0 => {
@@ -456,4 +468,23 @@ fn plain_text_allowlist_rejection_is_account_wide() {
     assert!(matches!(error, Access::NotRegistered(_)));
     assert!(error.to_string().contains("User Management"));
     assert!(!error.to_string().contains("https://"));
+}
+
+#[tokio::test]
+async fn quota_stays_paused_after_retry_after_until_successful_manual_read() {
+    let (api, server) = super::tests::fixture(vec![
+        (
+            429,
+            serde_json::json!({"error":{"reason":"QUOTA_EXCEEDED"}}),
+        ),
+        (200, serde_json::json!({"ok":true})),
+    ])
+    .await;
+    assert!(api.get("me", &[]).await.is_err());
+    assert!(api.quota_exhausted());
+    api.retry_at.lock().unwrap().as_mut().unwrap().until = Instant::now() - Duration::from_secs(1);
+    assert!(api.wait_message().is_none() && api.quota_exhausted());
+    assert_eq!(api.get("me", &[]).await.unwrap()["ok"], true);
+    assert!(!api.quota_exhausted());
+    assert_eq!(server.await.unwrap().len(), 2);
 }

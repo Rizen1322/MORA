@@ -190,10 +190,8 @@ impl Playback {
         let dormant = std::mem::take(&mut self.dormant);
         self.local = None;
         if self.streaming() && !dormant {
-            if let Some(sp) = self.spotify.as_ref().filter(|s| s.remote.is_some()) {
-                if reason == "skip" {
-                    sp.control(Control::Pause(true));
-                }
+            if let Some(remote) = self.remote() {
+                remote.leave(reason == "skip");
             } else if let Some(sp) = self.native_mut() {
                 sp.stop();
             }
@@ -273,7 +271,9 @@ impl Playback {
         if self.queue.is_empty() {
             return;
         }
-        if self.streaming() && self.remote().is_some() {
+        // After a rejected load the device may still hold a different queue.
+        // Manual Next must start our next selection, not advance that old queue.
+        if self.streaming() && !self.dormant && self.remote().is_some() {
             self.spotify
                 .as_ref()
                 .unwrap()

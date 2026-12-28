@@ -5,7 +5,14 @@ use crate::library::Track;
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
 use serde_json::json;
-use std::{sync::mpsc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 use tokio::{
     sync::mpsc as channel,
     task::JoinHandle,
@@ -113,11 +120,22 @@ impl Api {
                 uris,
                 index,
                 position_ms,
-            } => (
-                "play",
-                None,
-                Some(json!({"uris":uris,"offset":{"position":index},"position_ms":position_ms})),
-            ),
+            } => {
+                // Web API supports offset only for album/playlist context_uri.
+                let songs = uris
+                    .get(index..)
+                    .filter(|s| !s.is_empty())
+                    .context("Не выбран трек Spotify")?;
+                anyhow::ensure!(
+                    songs.iter().all(|u| super::valid_playback_uri(u)),
+                    "Неверная ссылка Spotify"
+                );
+                (
+                    "play",
+                    None,
+                    Some(json!({"uris":songs, "position_ms":position_ms})),
+                )
+            }
             Control::Pause(p) => (if p { "pause" } else { "play" }, None, None),
             Control::Step(next) => (if next { "next" } else { "previous" }, None, None),
             Control::Seek(ms) => ("seek", Some(("position_ms", ms.to_string())), None),
@@ -181,10 +199,26 @@ impl Api {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Command(String),
+    Start(String),
+    Disconnected(String),
+}
+
+struct Request {
+    generation: u64,
+    // None detaches the UI from this device without transferring the session.
+    control: Option<Control>,
+}
+
+type Event = (u64, Result<State, Failure>);
+
 pub struct Remote {
     pub device: Device,
-    pub events: mpsc::Receiver<Result<State, String>>,
-    tx: channel::UnboundedSender<Control>,
+    events: mpsc::Receiver<Event>,
+    generation: Arc<AtomicU64>,
+    tx: channel::UnboundedSender<Request>,
     task: JoinHandle<()>,
 }
 impl Drop for Remote {
@@ -197,28 +231,67 @@ impl Remote {
         let (tx, rx) = channel::unbounded_channel();
         let (out, events) = mpsc::channel();
         let target = device.clone();
+        let generation = Arc::new(AtomicU64::new(0));
+        let latest = generation.clone();
         let task = tokio::spawn(async move {
-            if let Err(e) = monitor(&api, target, play, rx, &out).await {
-                let _ = out.send(Err(e.to_string()));
+            if let Err(e) = monitor(&api, target, play, rx, &out, &latest).await {
+                let _ = out.send((
+                    latest.load(Ordering::Acquire),
+                    Err(Failure::Disconnected(e.to_string())),
+                ));
             }
         });
         Self {
             device,
             events,
+            generation,
             tx,
             task,
         }
     }
+
+    pub(crate) fn next_event(&self) -> Option<Result<State, Failure>> {
+        while let Ok((generation, event)) = self.events.try_recv() {
+            if generation == self.generation.load(Ordering::Acquire)
+                || matches!(event, Err(Failure::Disconnected(_)))
+            {
+                return Some(event);
+            }
+        }
+        None
+    }
+
     pub fn command(&self, cmd: Control) {
-        let _ = self.tx.send(cmd);
+        let generation = if matches!(cmd, Control::Load { .. }) {
+            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        } else {
+            self.generation.load(Ordering::Acquire)
+        };
+        let _ = self.tx.send(Request {
+            generation,
+            control: Some(cmd),
+        });
+    }
+
+    pub(crate) fn leave(&self, pause: bool) {
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if pause {
+            self.command(Control::Pause(true));
+        }
+        let _ = self.tx.send(Request {
+            generation,
+            control: None,
+        });
     }
 }
+
 async fn monitor(
     api: &Api,
     device: Device,
     play: bool,
-    mut rx: channel::UnboundedReceiver<Control>,
-    out: &mpsc::Sender<Result<State, String>>,
+    mut rx: channel::UnboundedReceiver<Request>,
+    out: &mpsc::Sender<Event>,
+    latest: &AtomicU64,
 ) -> Result<()> {
     if !device.active {
         api.transfer(&device, play).await?;
@@ -227,41 +300,126 @@ async fn monitor(
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut missed = 0;
     let mut delayed = None;
+    let mut generation = 0;
+    let mut expected: Option<String> = None;
+    let mut polling = true;
     loop {
-        let mut cmd = if let Some(cmd) = delayed.take() {
-            cmd
+        // A slow read must never hold up a user's action. Writes remain serial
+        // and are never automatically replayed after an uncertain result.
+        let request = if let Some(req) = delayed.take() {
+            req
         } else {
             tokio::select! {
-                Some(cmd)=rx.recv()=>cmd,
-                _=timer.tick()=>{
-                    match api.state(&device.id).await {
-                        Ok(Some(state))=>{
-                            missed=0;
-                            if out.send(Ok(state)).is_err(){break;}
+                biased;
+                cmd = rx.recv() => match cmd { Some(cmd) => cmd, None => break },
+                result = async {
+                    timer.tick().await;
+                    if api.quota_exhausted() {
+                        return None;
+                    }
+                    Some(api.state(&device.id).await)
+                }, if polling => {
+                    let Some(result) = result else {
+                        polling = false;
+                        continue;
+                    };
+                    match result {
+                        Ok(Some(state)) if expected.as_ref().is_none_or(|uri| uri == &state.item.id) => {
+                            missed = 0;
+                            expected = None;
+                            if out.send((generation, Ok(state))).is_err() { break; }
                         }
-                        Ok(None)=>{
-                            missed+=1;
-                            if missed>=3{bail!("Воспроизведение на выбранном устройстве завершено");}
+                        Ok(_) => {
+                            missed += 1;
+                            if expected.is_some() {
+                                // Connect may still report the previous song after a successful PUT.
+                                if missed >= 3 {
+                                    polling = false;
+                                    let _ = out.send((generation, Err(Failure::Start(
+                                        "Spotify Connect не подтвердил запуск выбранного трека. Проверьте устройство и повторите запуск.".into()
+                                    ))));
+                                } else {
+                                    timer.reset_after(Duration::from_secs(1));
+                                }
+                            } else if missed >= 3 {
+                                bail!("Воспроизведение на выбранном устройстве завершено");
+                            }
                         }
-                        Err(e)=>match e.downcast_ref::<Access>() {
-                            Some(Access::Limited(delay) | Access::Quota(delay))=>timer.reset_after(Duration::from_secs((*delay).into())),
-                            Some(Access::Unavailable | Access::TimedOut) if missed<2=>{missed+=1;}
-                            _=>return Err(e),
+                        Err(e) => match e.downcast_ref::<Access>() {
+                            Some(Access::Limited(delay)) => timer.reset_after(Duration::from_secs((*delay).into())),
+                            Some(Access::Quota(_)) => {
+                                polling = false;
+                                let _ = out.send((generation, Err(Failure::Command(e.to_string()))));
+                            }
+                            Some(Access::Unavailable | Access::TimedOut) if missed < 2 => { missed += 1; }
+                            _ => return Err(e),
                         }
                     }
                     continue;
                 }
             }
         };
+        let Some(mut cmd) = request.control else {
+            polling = false;
+            expected = None;
+            continue;
+        };
+        if request.generation != latest.load(Ordering::Acquire)
+            && matches!(cmd, Control::Load { .. })
+        {
+            continue;
+        }
+        generation = request.generation;
         while matches!(cmd, Control::Seek(_) | Control::Volume(_)) {
             let Ok(new) = rx.try_recv() else { break };
-            if std::mem::discriminant(&cmd) != std::mem::discriminant(&new) {
+            if new.generation != generation
+                || !new
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| std::mem::discriminant(&cmd) == std::mem::discriminant(c))
+            {
                 delayed = Some(new);
                 break;
             }
-            cmd = new;
+            cmd = new.control.unwrap();
         }
-        api.send(&device.id, cmd).await?;
+        let load = matches!(cmd, Control::Load { .. });
+        let step = matches!(cmd, Control::Step(_));
+        let resume = matches!(cmd, Control::Pause(false));
+        if let Control::Load { uris, index, .. } = &cmd {
+            expected = uris.get(*index).cloned();
+        } else if step {
+            expected = None;
+        }
+        match api.send(&device.id, cmd).await {
+            Ok(()) => {
+                if load || step || resume {
+                    polling = true;
+                    missed = 0;
+                }
+                timer.reset_after(Duration::from_millis(500));
+            }
+            Err(e) => {
+                match e.downcast_ref::<Access>() {
+                    Some(Access::Unauthorized | Access::NotRegistered(_)) => return Err(e),
+                    Some(Access::Quota(_)) => polling = false,
+                    Some(Access::Limited(delay)) => {
+                        timer.reset_after(Duration::from_secs((*delay).into()))
+                    }
+                    _ => {}
+                }
+                let failure = if load {
+                    polling = false;
+                    expected = None;
+                    Failure::Start(e.to_string())
+                } else {
+                    Failure::Command(e.to_string())
+                };
+                if out.send((generation, Err(failure))).is_err() {
+                    break;
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -449,6 +449,16 @@ impl Mora {
         if self.player.dormant && !retuning {
             return;
         }
+        // Drain pending results even during cooldown, but don't submit a new
+        // automatic request when the developer quota has been exhausted.
+        if self.player.streaming()
+            && !retuning
+            && self.player.radio.as_ref().is_none_or(|r| r.pending.is_none())
+            && self.player.queue.len().saturating_sub(self.player.index) <= 2
+            && self.player.spotify.as_ref().is_some_and(|s| s.api.quota_exhausted())
+        {
+            return;
+        }
         if retuning
             && !self.player.radio.as_ref().is_some_and(|r| r.replace_current)
             && self
@@ -579,6 +589,8 @@ impl Mora {
                         radio.retry = now;
                     }
                     other if !allow_offline => {
+                        radio.restart = false;
+                        radio.replace_current = false;
                         self.player.error = other
                             .err()
                             .map(|error| format!("Не удалось продолжить волну · {error}"))
