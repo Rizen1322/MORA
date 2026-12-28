@@ -2840,6 +2840,31 @@ final class NativeShellStore: ObservableObject {
     func playlistCovers(for playlistId: String) -> [String] {
         playlistCoversById[playlistId] ?? []
     }
+    // During interactive zoom the source may already accept touches while
+    // UIKit still owns the old presentation. Only replay that explicit tap
+    // after a completed dismissal of this player, never over another modal.
+    @MainActor func openPlayerFromMini() {
+        #if DEBUG && targetEnvironment(simulator)
+        MoraTouchWindow.mark("miniOpen")
+        #endif
+        guard let player = presenter?.presentedViewController as? NativePlayerHostingController,
+              player.isBeingDismissed, let transition = player.transitionCoordinator else {
+            openPlayer()
+            return
+        }
+        let entry = self.player.entryId
+        let previousTitle = miniTitle
+        transition.animate(alongsideTransition: nil) { [weak self] context in
+            guard !context.isCancelled else { return }
+            DispatchQueue.main.async {
+                guard let self, self.player.entryId == entry, self.miniTitle == previousTitle,
+                      self.presenter?.viewIfLoaded?.window != nil, self.shown,
+                      UIApplication.shared.applicationState == .active else { return }
+                self.openPlayer()
+            }
+        }
+    }
+
     /// A restored track opens natively before the audio engine starts.
     func openPlayer() {
         guard miniTitle != nil, let host, let presenter, presenter.presentedViewController == nil, !sheetOpen else { return }
@@ -3157,9 +3182,9 @@ struct NativeCollageCover: View {
 
 extension View {
     /// iOS 26 Liquid Glass; a material with a hairline before it.
-    @ViewBuilder func moraGlass<S: Shape>(_ shape: S) -> some View {
+    @ViewBuilder func moraGlass<S: Shape>(_ shape: S, interactive: Bool = true) -> some View {
         if #available(iOS 26.0, *) {
-            self.glassEffect(.regular.tint(Color.moraBackground.opacity(0.35)).interactive(), in: shape)
+            self.glassEffect(.regular.tint(Color.moraBackground.opacity(0.35)).interactive(interactive), in: shape)
         } else {
             self.background(.ultraThinMaterial, in: shape).overlay(shape.stroke(Color.moraBorder))
         }
@@ -3336,8 +3361,10 @@ struct NativeShellBar: View {
     }
 
     private func mini(_ title: String) -> some View {
-        HStack(spacing: 10) {
-            Button { store.openPlayer() } label: {
+        // Keep the same icon centres. Put all insets inside the labels so even
+        // the former gaps have one owner, with no overlapping hit targets.
+        HStack(spacing: 0) {
+            Button { store.openPlayerFromMini() } label: {
                 HStack(spacing: 10) {
                     NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 42, radius: 9, image: store.nativePlaying && !station.changedTrack ? store.artwork : nil)
                     VStack(alignment: .leading, spacing: 1) {
@@ -3348,10 +3375,11 @@ struct NativeShellBar: View {
                     }
                     Spacer(minLength: 0)
                 }
+                .padding(.leading, 8).padding(.trailing, 5)
                 .frame(minHeight: 56)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(MoraPressStyle())
+            .buttonStyle(MiniPressStyle())
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(title), \(artist)")
             .accessibilityHint("Открыть плеер")
@@ -3361,22 +3389,25 @@ struct NativeShellBar: View {
             .highPriorityGesture(miniSwipe)
             Button { if !station.route(playing ? "pause" : "play") { store.togglePlayback() } } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.title3).frame(width: 44, height: 44)
+                    .padding(.leading, 5).padding(.trailing, store.compactDock ? 6 : 5)
+                    .frame(minHeight: 56)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(MoraPressStyle())
+            .buttonStyle(MiniPressStyle())
             .accessibilityLabel(playing ? "Пауза" : "Играть")
             .accessibilityIdentifier("mora.mini.toggle")
             if !store.compactDock {
                 Button { if !station.route("nexttrack") { store.next() } } label: {
                     Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
+                        .padding(.leading, 5).padding(.trailing, 6)
+                        .frame(minHeight: 56)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(MoraPressStyle())
+                .buttonStyle(MiniPressStyle())
                 .accessibilityLabel("Следующий")
                 .accessibilityIdentifier("mora.mini.next")
             }
         }
-        .padding(.leading, 8).padding(.trailing, 6)
         .frame(minHeight: 56)
         .overlay(alignment: .bottom) {
             if let remote = station.playback {
@@ -3392,7 +3423,8 @@ struct NativeShellBar: View {
         .background(LinearGradient(colors: [store.ambientColor.opacity(0.32), Color.moraSurface.opacity(0.95)], startPoint: .leading, endPoint: .trailing))
         .background(Color.moraBackground)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .moraGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        // A composite bar is not a fourth button. Only the touched control highlights.
+        .moraGlass(RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: false)
         .offset(miniDrag)
         .animation(reduceMotion || miniDrag != .zero ? nil : .spring(response: 0.28, dampingFraction: 0.72), value: miniDrag == .zero)
         .environmentObject(store)
@@ -3413,9 +3445,20 @@ struct NativeShellBar: View {
                     else if value.translation.width > 55 { if !station.route("previoustrack") { store.previous() } }
                 } else if value.translation.height < -24 {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    store.openPlayer()
+                    store.openPlayerFromMini()
                 }
             }
+    }
+}
+
+private struct MiniPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        MoraPressStyle.feedback(configuration, scale: 0.96, reduceMotion: reduceMotion)
+            .contentShape(Rectangle())
+            #if DEBUG && targetEnvironment(simulator)
+            .onChange(of: configuration.isPressed) { _, pressed in MoraTouchWindow.mark(pressed ? "miniDown" : "miniUp") }
+            #endif
     }
 }
 

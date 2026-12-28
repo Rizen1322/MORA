@@ -26,7 +26,10 @@ final class PlayerTouches: XCTestCase {
         XCTAssertTrue(mini.waitForExistence(timeout: 65))
         waitFor(toggle, "label == 'Пауза'")
         waitFor(mini, "label CONTAINS 'tap-alpha'")
-        toggle.tap()
+        // The former 10 pt gutter is now split between the controls.
+        // A tap 24 pt left of the play icon was outside its 44 pt frame.
+        let pauseCenter = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        pauseCenter.withOffset(CGVector(dx: -24, dy: 0)).tap()
         waitFor(toggle, "label == 'Играть'")
         toggle.tap()
         waitFor(toggle, "label == 'Пауза'")
@@ -34,7 +37,14 @@ final class PlayerTouches: XCTestCase {
         // No element query or deliberate delay between open and reverse.
         // The event log reports whether XCTest waited for quiescence.
         let top = point(0.50, 0.29), bottom = point(0.50, 0.86)
+        // The opposite side of the former gap must open, not pause.
+        pauseCenter.withOffset(CGVector(dx: -30, dy: 0)).tap()
+        drag(top, bottom)
+        waitFor(mini, "exists == true AND hittable == true")
+        XCTAssertFalse(play.exists)
+        // Repeat via the middle of the title like a quick close / re-open.
         mini.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 8))
         drag(top, bottom)
         waitFor(mini, "exists == true AND hittable == true")
         XCTAssertFalse(play.exists)
@@ -53,7 +63,7 @@ final class PlayerTouches: XCTestCase {
         play.tap()
         waitFor(play, "label == 'Пауза'")
 
-        // Two taps on the same coordinates include an in-flight panel reversal.
+        // Require both panel transitions in the event log, even if their final states agree.
         lyrics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
         waitFor(lyrics, "label == 'Текст песни'")
         lyrics.tap()

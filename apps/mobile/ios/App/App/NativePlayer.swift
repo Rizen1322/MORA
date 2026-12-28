@@ -61,6 +61,9 @@ final class NativePlayerHostingController: UIHostingController<NativePlayerView>
                     window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
                 }
             }
+            #if DEBUG && targetEnvironment(simulator)
+            MoraTouchWindow.mark("dismissed")
+            #endif
             rootView.model.finish()
         }
     }
@@ -196,6 +199,11 @@ private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDel
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
         guard let view = pan.view else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if pan.state == .began { MoraTouchWindow.mark("panBegan") }
+        if pan.state == .cancelled { MoraTouchWindow.mark("panCancelled") }
+        if pan.state == .ended { MoraTouchWindow.mark("panEnded") }
+        #endif
         handle(pan.state, dy: pan.translation(in: view).y, vy: pan.velocity(in: view).y, height: view.bounds.height)
     }
 
@@ -377,6 +385,9 @@ enum NativePlayerSheet {
         }
         if resolvedSource != nil { controller.dismissGesture = NativePlayerDismissGesture(controller: controller) }
         parent.present(controller, animated: true) { [weak controller] in
+            #if DEBUG && targetEnvironment(simulator)
+            MoraTouchWindow.mark("presented")
+            #endif
             controller?.dismissGesture?.presentationCompleted()
         }
     }
@@ -2727,6 +2738,13 @@ private struct NativeLyricTimeline<Content: View>: View {
         // replaced deadline cancels the old task; it never stores a cue.
         let wake = scenePhase == .active ? frame.deadline.map { min(now + 86400, max(now + 0.001, $0)) } : nil
         content(frame)
+            #if DEBUG && targetEnvironment(simulator)
+            .onChange(of: frame.phase) { _, phase in
+                guard phase.isFinite, seek == nil, clock.anchor.rate > 0 else { return }
+                let delta = (clock.anchor.projected() + offset - phase) * 1000
+                MoraTouchWindow.mark("cueMs-\(delta.rounded())")
+            }
+            #endif
             .task(id: wake) { @MainActor in
                 guard let wake else { return }
                 let delay = max(0, wake - ProcessInfo.processInfo.systemUptime)

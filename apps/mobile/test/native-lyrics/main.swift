@@ -138,6 +138,30 @@ check(!NativeLyricFrame.animateScroll(from: 2, to: 3, seeking: true, reduceMotio
       !NativeLyricFrame.animateScroll(from: nil, to: 12, seeking: false, reduceMotion: false),
       "seeks, reduced motion and follow restoration do not spring through unrelated lines")
 
+// Uneven timing cannot be inferred from character count. Both cases keep
+// the exact next line but only the word-timed case has subsecond ground truth.
+do {
+    let tokens = ["A", "BBBB", "CC", "DDD"]
+    let stamps = [0.0, 0.70, 0.95, 2.10, 3.40]
+    let cues = tokens.indices.map { NativeLyricWord(time: stamps[$0], end: stamps[$0 + 1], text: tokens[$0]) }
+    for exact in [false, true] {
+        let line = NativeLyricLine(time: 0, text: tokens.joined(separator: " "), words: exact ? cues : [])
+        let sample = await NativeLyricsDisplay.prepare(NativeLyricsResult(status: "synced",
+            lines: [line, NativeLyricLine(time: 4, text: "E")], plain: "", source: nil), recording: "cue", duration: 6)
+        let words = sample.timings[0].words
+        let errors = tokens.indices.map { abs(words[$0].time - stamps[$0]) * 1000 }
+        if exact {
+            check(errors.allSatisfy { $0 == 0 }, "preserve exact cues")
+            check(sample.frame(anchor: base, at: 0.699).phase == 0, "before first subsecond switch")
+            check(sample.frame(anchor: base, at: 0.70).phase == 0.70, "first subsecond switch")
+            check(sample.frame(anchor: base, at: 0.96).phase == 0.95, "second switch before polling")
+        }
+        check(sample.frame(anchor: base, at: 3.999).index == 0 && sample.frame(anchor: base, at: 4).index == 1,
+              "same next line for exact and estimated words")
+        print("Synthetic words exact=\(exact) start MAE ms=\(errors.reduce(0,+) / Double(tokens.count))")
+    }
+}
+
 // MARK: service retries, search fallback & cache
 
 let row: [String: Any] = [
