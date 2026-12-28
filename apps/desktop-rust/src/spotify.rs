@@ -156,6 +156,8 @@ pub struct Native {
     pub device_id: String,
     // The phone owns the context when no queue boundary is set.
     pub queue_end: Option<usize>,
+    pub(crate) request_id: Option<u64>,
+    pub(crate) loading_track: Option<SpotifyUri>,
     pub refreshing: bool,
     pub active: bool,
 }
@@ -229,6 +231,8 @@ fn components(
             session: session.clone(),
             device_id,
             queue_end: None,
+            request_id: None,
+            loading_track: None,
             refreshing: false,
             active: false,
         },
@@ -366,6 +370,8 @@ impl Native {
         };
         let id = SpotifyUri::from_uri(uri).context("Неверная ссылка Spotify")?;
         while self.events.try_recv().is_ok() {}
+        self.request_id = None;
+        self.loading_track = None;
         self.active = true;
         self.refreshing = false;
         if let Some(sp) = &self.connect {
@@ -386,6 +392,8 @@ impl Native {
         }
         self.player.stop();
         self.active = false;
+        self.request_id = None;
+        self.loading_track = None;
         self.refreshing = false;
         self.queue_end = None;
     }

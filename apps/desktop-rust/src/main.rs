@@ -563,6 +563,7 @@ impl Mora {
                 self.status = error;
                 if self.page == Page::Online(Catalog::Wave)
                     && self.choice.channel != radio::Channel::Own
+                    && self.choice.channel.allows_offline_fallback()
                 {
                     self.results = self.local_wave(&[], true);
                     if !self.results.is_empty() {

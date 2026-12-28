@@ -115,6 +115,15 @@ impl Playback {
         }
     }
 
+    fn fail_spotify_playback(&mut self) {
+        // Stop Connect's own automatic advance before processing queued events.
+        // Leave the selection intact for explicit retry or manual Next.
+        self.native_mut().unwrap().stop();
+        self.end_deferred = false;
+        self.suspend_spotify();
+        self.error = "Spotify не смог воспроизвести трек. Проверьте подключение и Premium или выберите другое устройство Spotify Connect.".into();
+    }
+
     pub(super) fn spotify_tick(&mut self) -> bool {
         if self.native().is_some_and(|sp| sp.output.failed()) {
             self.error =
@@ -148,7 +157,24 @@ impl Playback {
                         self.suspend_spotify();
                     }
                 }
-                _ if self.remote().is_some() => continue,
+                _ if self.remote().is_some() || !self.native().is_some_and(|s| s.active) => {
+                    continue;
+                }
+                PlayerEvent::PlayRequestIdChanged { play_request_id } => {
+                    let sp = self.native_mut().unwrap();
+                    sp.request_id = Some(play_request_id);
+                    sp.loading_track = None;
+                }
+                _ if event
+                    .get_play_request_id()
+                    .zip(self.native().and_then(|sp| sp.request_id))
+                    .is_some_and(|(event_id, current)| event_id != current) =>
+                {
+                    continue;
+                }
+                PlayerEvent::Loading { track_id, .. } => {
+                    self.native_mut().unwrap().loading_track = Some(track_id);
+                }
                 PlayerEvent::VolumeChanged { volume }
                     if self.native().is_some_and(|s| s.active) =>
                 {
@@ -157,7 +183,9 @@ impl Playback {
                 PlayerEvent::TrackChanged { audio_item }
                     if self.native().is_some_and(|s| s.active) =>
                 {
-                    let refresh = std::mem::take(&mut self.native_mut().unwrap().refreshing);
+                    let native = self.native_mut().unwrap();
+                    native.loading_track = None;
+                    let refresh = std::mem::take(&mut native.refreshing);
                     self.change_spotify_item(spotify::now_playing(&audio_item), !refresh);
                     ended = false;
                 }
@@ -208,12 +236,27 @@ impl Playback {
                     self.pos = position_ms as f32 / 1000.;
                     self.paused = true;
                 }
-                PlayerEvent::EndOfTrack { ref track_id, .. }
-                | PlayerEvent::Unavailable { ref track_id, .. }
-                    if self.matches_spotify(track_id) =>
+                // Connect also sends Unavailable for speculative preloads. A failed
+                // foreground load can precede TrackChanged when Connect advances.
+                PlayerEvent::Unavailable { ref track_id, .. }
+                    if self.streaming()
+                        && (self.matches_spotify(track_id)
+                            || self
+                                .native()
+                                .is_some_and(|n| n.loading_track.as_ref() == Some(track_id))) =>
                 {
-                    if matches!(event, PlayerEvent::Unavailable { .. }) {
-                        self.error = "Трек недоступен в Spotify".into();
+                    self.fail_spotify_playback();
+                    ended = false;
+                }
+                PlayerEvent::EndOfTrack { ref track_id, .. } if self.matches_spotify(track_id) => {
+                    if self.started == 0
+                        || (self.pos < 1.
+                            && self.elapsed < Duration::from_secs(1)
+                            && self.current().is_some_and(|t| t.duration > 2.))
+                    {
+                        self.fail_spotify_playback();
+                        ended = false;
+                        continue;
                     }
                     // Connect advances within the supplied context. MORA only
                     // takes over at its boundary, e.g. before a local file.

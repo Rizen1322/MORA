@@ -138,15 +138,23 @@ impl Mora {
     pub fn play_pause(&mut self) {
         if self.player.current().is_some() {
             self.player.toggle()
-        } else if !self.tracks.is_empty() {
-            self.player.start(
-                self.tracks
-                    .iter()
-                    .filter(|t| t.collected())
-                    .cloned()
-                    .collect(),
-                0,
-            )
+        } else {
+            // With no queue, Play must not start a different provider's library.
+            let spotify = self.choice.channel == crate::radio::Channel::Spotify;
+            let queue: Vec<_> = self
+                .tracks
+                .iter()
+                .filter(|t| {
+                    t.collected()
+                        && (!spotify || matches!(t.source, crate::library::Source::Spotify(_)))
+                })
+                .cloned()
+                .collect();
+            if spotify && queue.is_empty() {
+                self.player.error = "Выберите трек Spotify в поиске или в «Моей волне».".into();
+                return;
+            }
+            self.player.start(queue, 0);
         }
     }
 

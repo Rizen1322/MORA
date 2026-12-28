@@ -406,6 +406,15 @@ impl Mora {
         if index >= self.results.len() {
             return;
         }
+        if self.choice.channel == Channel::Spotify
+            && self
+                .results
+                .iter()
+                .any(|t| !matches!(t.source, Source::Spotify(_)))
+        {
+            self.status = "Обновите подборку Spotify".into();
+            return;
+        }
         let mut radio = radio::Session::new(self.choice.clone());
         let mut items = self.results.clone();
         radio.keep_reserve(&mut items, index);

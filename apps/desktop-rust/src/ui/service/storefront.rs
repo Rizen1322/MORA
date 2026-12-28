@@ -616,6 +616,49 @@ mod search_tests {
     }
 
     #[tokio::test]
+    async fn spotify_search_row_replaces_yandex_even_when_player_is_offline() {
+        let mut m = app();
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let old = Catalog::Yandex.track("4:2", "Old").unwrap();
+        m.player.start(vec![old.clone()], 0);
+        m.tracks = vec![old];
+        let uri = "spotify:track:0123456789012345678901";
+        let data = json!({"tracks":{"items":[{"name":"Song","uri":uri,"duration_ms":90000,
+            "artists":[{"name":"Artist"}]}]}});
+        let (mut account, server) = spotify::Spotify::mock(vec![(200, data)]).await;
+        account.notice = "Spotify offline".into();
+        m.player.spotify = Some(account);
+        m.select_source(Channel::Spotify);
+        m.search_music();
+        frame(&mut m, &ctx, 0., vec![]);
+        frame(&mut m, &ctx, 0.1, vec![Event::Text("query".into())]);
+        frame(&mut m, &ctx, 0.6, vec![]);
+        poll(&mut m).await;
+        frame(&mut m, &ctx, 0.7, vec![]);
+        let output = frame(&mut m, &ctx, 1., vec![]);
+        // The title opens the album. Click the play area of the same row.
+        let pos = label_position(&output, "Song") + vec2(240., 10.);
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut m, &ctx, 1.1, vec![Event::PointerMoved(pos), press(true)]);
+        frame(&mut m, &ctx, 1.2, vec![press(false)]);
+        for _ in 0..5 {
+            m.refill_wave();
+            m.player.tick(&m.store, &mut m.tracks);
+        }
+        assert!(m.player.streaming());
+        assert_eq!(m.player.queue.len(), 1);
+        assert!(m.player.dormant && m.player.paused);
+        assert_eq!(m.player.error, "Spotify offline");
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn spotify_search_input_groups_one_request_and_tabs_keep_the_query() {
         let mut m = app();
         let ctx = Context::default();

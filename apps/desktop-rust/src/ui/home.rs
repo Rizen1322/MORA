@@ -295,10 +295,7 @@ impl Mora {
     pub(super) fn home(&mut self, ui: &mut Ui) {
         self.refresh_home();
         ui.spacing_mut().item_spacing.y = 0.;
-        self.home_sources(ui);
-        if self.page != Page::Home {
-            return;
-        }
+        self.spotify_home_status(ui);
         let place = self.shell.appearance.home.clone();
         let keys = blocks(&place);
         let area = appearance::Area::Home;

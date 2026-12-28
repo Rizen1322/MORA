@@ -95,38 +95,11 @@ impl Mora {
         home.mix = mix;
     }
 
-    pub(super) fn home_sources(&mut self, ui: &mut Ui) {
-        let mut selected = self.choice.channel;
-        ui.horizontal_wrapped(|ui| {
-            for source in [
-                Channel::Own,
-                Channel::Online,
-                Channel::Yandex,
-                Channel::Spotify,
-            ] {
-                if ui
-                    .selectable_label(selected == source, channel_name(source))
-                    .clicked()
-                {
-                    selected = source;
-                }
-            }
-        });
-        if selected != self.choice.channel {
-            self.select_source(selected);
-            self.refresh_home();
-        }
-        if selected != Channel::Spotify || !self.shell.home.connected {
+    pub(super) fn spotify_home_status(&mut self, ui: &mut Ui) {
+        if self.choice.channel != Channel::Spotify || !self.shell.home.connected {
             return;
         }
         self.spotify_home(ui.ctx());
-        ui.add_space(8.);
-        ui.horizontal_wrapped(|ui| {
-            if ui.link("Открыть каталог Spotify").clicked() {
-                self.navigate(Page::Spotify);
-            }
-            ui.label("Подборка MORA основана на вашей истории, сохранённых треках и топе Spotify.");
-        });
         if let Some(message) = &self.shell.home.service_error {
             let wait = self
                 .player
@@ -166,6 +139,29 @@ mod tests {
                 CentralPanel::default().show(ctx, |ui| m.home(ui));
             },
         )
+    }
+
+    #[test]
+    fn home_starts_with_content_without_a_source_picker() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut m = app();
+        m.select_source(Channel::Own);
+        let output = frame(&mut m, &ctx);
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let eframe::egui::Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(labels.contains(&crate::i18n::tr("Главная", "Home")));
+        assert!(!labels.contains(&channel_name(Channel::Spotify)));
+        assert!(!labels.contains(&channel_name(Channel::Yandex)));
     }
 
     #[tokio::test]

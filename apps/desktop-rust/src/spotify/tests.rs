@@ -606,3 +606,108 @@ async fn personal_quota_refresh_preserves_last_good_shelves() {
     assert_eq!(stale.saved[0].id, FIRST);
     assert_eq!(task.await.unwrap().len(), 4);
 }
+
+// Only feed synthetic events into the desktop tick. No account or media request.
+#[tokio::test]
+async fn spotify_failure_keeps_cursor_even_before_yandex_and_ignores_late_events() {
+    use librespot_playback::player::PlayerEvent;
+    let (mut m, tx) = synthetic_player();
+    let p = &mut m.player;
+    let id = || SpotifyUri::from_uri(SECOND).unwrap();
+    let first = || SpotifyUri::from_uri(FIRST).unwrap();
+    tx.send(PlayerEvent::Unavailable {
+        track_id: first(),
+        play_request_id: 1,
+    })
+    .unwrap();
+    p.tick(&m.store, &mut m.tracks);
+    assert!(!p.paused && p.error.is_empty());
+    for _ in 0..50 {
+        tx.send(PlayerEvent::Unavailable {
+            track_id: id(),
+            play_request_id: 2,
+        })
+        .unwrap();
+        tx.send(PlayerEvent::Playing {
+            track_id: id(),
+            play_request_id: 2,
+            position_ms: 0,
+        })
+        .unwrap();
+        tx.send(PlayerEvent::EndOfTrack {
+            track_id: id(),
+            play_request_id: 2,
+        })
+        .unwrap();
+    }
+    for _ in 0..3 {
+        p.tick(&m.store, &mut m.tracks);
+        assert_eq!((p.index, p.queue.len()), (1, 3));
+        assert!(p.paused && p.dormant && p.error.contains("Spotify"));
+        assert!(!p.current().unwrap().heard && p.take_history().is_empty());
+    }
+    p.step(1);
+    assert_eq!(p.index, 2);
+}
+
+fn synthetic_player() -> (
+    crate::Mora,
+    tokio::sync::mpsc::UnboundedSender<librespot_playback::player::PlayerEvent>,
+) {
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    let (mut native, _) = components(0.5, "fixture", "fixture", Quality::High).unwrap();
+    let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+    native.events = events;
+    native.active = true;
+    native.queue_end = Some(2);
+    let mut sp = Spotify::fixture();
+    sp.native = Some(native);
+    let p = &mut m.player;
+    p.spotify = Some(sp);
+    p.queue = vec![
+        test_item(FIRST),
+        test_item(SECOND),
+        crate::catalog::Catalog::Yandex
+            .track("4:2", "Cached")
+            .unwrap(),
+    ];
+    p.index = 1;
+    p.paused = false;
+    (m, tx)
+}
+
+#[tokio::test]
+async fn spotify_real_end_advances_but_stale_failure_and_instant_end_do_not() {
+    use librespot_playback::player::PlayerEvent;
+    for (pos, expected) in [(0, 1), (89_950, 2)] {
+        let (mut m, tx) = synthetic_player();
+        let p = &mut m.player;
+        p.queue[1].duration = 90.;
+        let id = || SpotifyUri::from_uri(SECOND).unwrap();
+        tx.send(PlayerEvent::PlayRequestIdChanged { play_request_id: 7 })
+            .unwrap();
+        tx.send(PlayerEvent::Unavailable {
+            play_request_id: 6,
+            track_id: id(),
+        })
+        .unwrap();
+        tx.send(PlayerEvent::Playing {
+            play_request_id: 7,
+            track_id: id(),
+            position_ms: pos,
+        })
+        .unwrap();
+        p.tick(&m.store, &mut m.tracks);
+        assert!(p.error.is_empty() && !p.paused);
+        tx.send(PlayerEvent::EndOfTrack {
+            play_request_id: 7,
+            track_id: id(),
+        })
+        .unwrap();
+        p.tick(&m.store, &mut m.tracks);
+        assert_eq!(p.index, expected);
+        assert_eq!(p.queue[1].heard, pos > 0);
+        assert_eq!(p.dormant, pos == 0);
+    }
+}

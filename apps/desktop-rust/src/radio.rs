@@ -25,6 +25,11 @@ pub enum Channel {
     Spotify,
 }
 impl Channel {
+    // Offline recommendations may include downloaded tracks from other services.
+    pub(crate) fn allows_offline_fallback(self) -> bool {
+        self != Self::Spotify
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Own => "Медиатека",
@@ -424,6 +429,7 @@ impl Mora {
         if network
             && !has_more
             && let Some(session) = self.player.radio.as_mut()
+            && session.choice.channel.allows_offline_fallback()
         {
             session.retry = Instant::now() + RETRY;
             session.pending = None;
@@ -520,7 +526,9 @@ impl Mora {
             return;
         }
         let now = Instant::now();
-        if self.player.loading()
+        let allow_offline = radio.choice.channel.allows_offline_fallback();
+        if allow_offline
+            && self.player.loading()
             && matches!(
                 self.player.current().map(|t| &t.source),
                 Some(Source::Remote(..))
@@ -567,6 +575,12 @@ impl Mora {
                         }
                         radio.retry = now;
                     }
+                    other if !allow_offline => {
+                        self.player.error = other
+                            .err()
+                            .unwrap_or_else(|| "В Spotify пока нет новых треков для волны".into());
+                        radio.retry = now + RETRY;
+                    }
                     other => {
                         let fallback = self.local_wave(&self.player.queue, true);
                         if let Err(message) = other {
@@ -590,7 +604,7 @@ impl Mora {
                     radio.restart,
                     vec![],
                 ))
-            } else if now < radio.retry && left == 1 && self.player.pos > 0. {
+            } else if allow_offline && now < radio.retry && left == 1 && self.player.pos > 0. {
                 let fallback = self.local_wave(&self.player.queue, true);
                 if fallback.is_empty() {
                     // A tiny library must not retry on every paint.
@@ -782,6 +796,69 @@ mod tests {
         assert!(!m.player.paused);
         assert!(!m.tracks[0].available);
     }
+    fn spotify_wave() -> Mora {
+        let mut m = app();
+        let mut yandex = Catalog::Yandex.track("4:2", "Downloaded").unwrap();
+        yandex.cached = Some("fixture.mp3".into());
+        m.tracks = vec![yandex];
+        m.page = crate::Page::Online(Catalog::Wave);
+        m.choice.channel = Channel::Spotify;
+        assert!(!m.local_wave(&[], true).is_empty());
+        m
+    }
+
+    #[test]
+    fn spotify_empty_queue_and_stale_wave_never_start_yandex() {
+        let mut m = spotify_wave();
+        m.play_pause();
+        assert!(m.player.current().is_none());
+        m.results = m.tracks.clone();
+        m.start_wave(0);
+        assert!(m.player.current().is_none());
+        let uri = "spotify:track:0123456789012345678901".to_string();
+        m.tracks.push(Track::new(uri.clone(), Source::Spotify(uri), "Selected".into()));
+        m.play_pause();
+        assert!(m.player.streaming());
+        assert_eq!(m.player.queue.len(), 1);
+    }
+
+    #[test]
+    fn spotify_preview_failure_never_offers_downloaded_yandex() {
+        let mut m = spotify_wave();
+        let (tx, rx) = mpsc::channel();
+        m.pending = Some(rx);
+        tx.send(Reply::Results(Err("Spotify 429".into()))).unwrap();
+        m.poll();
+        assert!(m.results.is_empty());
+        assert_eq!(m.status, "Spotify 429");
+    }
+
+    #[test]
+    fn spotify_refill_failure_and_cooldown_never_append_yandex() {
+        let mut m = spotify_wave();
+        let uri = "spotify:track:0123456789012345678901".to_string();
+        m.results = vec![Track::new(
+            uri.clone(),
+            Source::Spotify(uri),
+            "Selected".into(),
+        )];
+        m.start_wave(0);
+        m.player.dormant = false;
+        m.player.paused = false;
+        m.player.pos = 7.;
+        let (tx, rx) = mpsc::channel();
+        m.player.radio.as_mut().unwrap().pending = Some(rx);
+        tx.send(Reply::Results(Err("Spotify 429".into()))).unwrap();
+        for _ in 0..10 {
+            m.refill_wave();
+            assert_eq!(m.player.queue.len(), 1);
+            assert!(m.player.streaming());
+            assert_eq!(m.player.pos, 7.);
+        }
+        m.player.finish_track();
+        assert!(m.player.current().is_none());
+    }
+
     #[test]
     fn failed_preload_preserves_playing_track_and_temporarily_switches_offline() {
         let mut m = app();
