@@ -129,7 +129,7 @@ impl Mora {
             "downloads" => self.select_list(lists::View::Offline),
             "liked" => self.navigate(Page::Favorites),
             "wave" => self.navigate(Page::Online(Catalog::Wave)),
-            "search" => self.navigate(Page::Search),
+            "search" => self.search_music(),
             "sources" if !path.starts_with("sources/spotify") => self.open_sources(),
             "spotify" | "sources" => self.navigate(Page::Spotify),
             "yandex" => self.navigate(Page::Online(Catalog::Yandex)),

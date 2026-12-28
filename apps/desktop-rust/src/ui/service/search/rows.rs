@@ -357,7 +357,7 @@ impl Mora {
                         },
                     ) {
                         if kind == Page::Spotify {
-                            self.sp.kind = spotify::Kind::Track;
+                            self.sp.kind = Some(spotify::Kind::Track);
                         }
                         self.choose_scope(ui.ctx(), kind, Scope::All);
                         return;

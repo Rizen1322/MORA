@@ -134,11 +134,31 @@ impl Shell {
 
 impl Mora {
     pub(in crate::ui) fn search_music(&mut self) {
-        if self.close_yandex_detail()
-            || !matches!(self.page, Page::Spotify | Page::Online(_))
-            || self.page == Page::Online(Catalog::Wave)
-        {
-            self.navigate(Page::Search);
+        use radio::Channel;
+        use service::search::Scope;
+        // A focus shortcut in an open catalog keeps the user's explicit filter.
+        if self.close_yandex_detail() {
+            self.shell.search.scope = Scope::All;
+            self.request_yandex();
+        } else if !matches!(self.page, Page::Spotify | Page::Online(Catalog::Yandex)) {
+            let page = match self.choice.channel {
+                Channel::Spotify if self.player.spotify.is_some() => Page::Spotify,
+                Channel::Yandex if self.store.accounts.yandex.is_some() => {
+                    Page::Online(Catalog::Yandex)
+                }
+                _ => Page::Search,
+            };
+            if self.page != page {
+                // Opening Search should not fetch the provider's home feed.
+                self.switch_page(page);
+                if page == Page::Spotify {
+                    self.sp.kind = None;
+                    self.sp.current = spotify::View::Find;
+                }
+                if page == Page::Search && self.choice.channel == Channel::Own {
+                    self.shell.search.resume(Scope::Local, false);
+                }
+            }
         }
         self.shell.focus_search = true;
     }
@@ -678,8 +698,7 @@ impl Mora {
                         if page == Page::Library {
                             self.select_list(lists::View::Library)
                         } else if page == Page::Search {
-                            self.navigate(page);
-                            self.shell.focus_search = true;
+                            self.search_music();
                         } else {
                             self.navigate(page)
                         }

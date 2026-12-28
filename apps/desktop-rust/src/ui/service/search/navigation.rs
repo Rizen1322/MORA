@@ -133,8 +133,11 @@ impl Mora {
                     missing = Some(uri.clone());
                 } else if let Some(name) = artist {
                     self.query = name.to_string();
-                    self.sp.kind = spotify::Kind::Artist;
-                    self.browse_spotify(spotify::View::query(self.sp.kind, name), false, same);
+                    self.browse_spotify(
+                        spotify::View::query(spotify::Kind::Artist, name),
+                        false,
+                        same,
+                    );
                 } else {
                     self.browse_spotify(spotify::View::Open(uri.clone()), false, same);
                 }

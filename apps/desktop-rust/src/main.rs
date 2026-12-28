@@ -447,7 +447,7 @@ impl Mora {
             if self.player.spotify.is_some() {
                 self.sp.previous.clear();
                 self.browse_spotify(
-                    spotify::View::query(self.sp.kind, &self.query),
+                    spotify::View::search(self.sp.kind, &self.query),
                     false,
                     false,
                 );

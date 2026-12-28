@@ -382,6 +382,12 @@ impl Mora {
         }
         self.shell.search.scope = scope;
         let load = match page {
+            Page::Spotify if self.query.trim().is_empty() => {
+                self.sp.kind = None;
+                self.browse_spotify(spotify::View::Find, false, false);
+                self.shell.focus_search = true;
+                false
+            }
             Page::Spotify => self.player.spotify.is_some(),
             Page::Online(Catalog::Yandex) => self.store.accounts.yandex.is_some(),
             Page::Online(Catalog::Subsonic) => self.store.accounts.subsonic.is_some(),

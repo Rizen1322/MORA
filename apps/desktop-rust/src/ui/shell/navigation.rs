@@ -13,7 +13,7 @@ struct Visit {
     section: preferences::Section,
     scope: service::search::Scope,
     loaded: bool,
-    spotify: Option<(spotify::Kind, spotify::View, Vec<spotify::View>)>,
+    spotify: Option<(Option<spotify::Kind>, spotify::View, Vec<spotify::View>)>,
 }
 
 #[derive(Default)]

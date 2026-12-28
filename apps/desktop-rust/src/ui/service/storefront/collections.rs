@@ -225,6 +225,17 @@ impl Mora {
             .chunk_by(|a, b| shelf_view(&a.uri) == shelf_view(&b.uri))
         {
             let view = shelf_view(&shelf[0].uri);
+            let view = if let View::SearchAll(query) = &self.sp.current {
+                let kind = match view {
+                    View::Playlists => Kind::Playlist,
+                    View::TopArtists => Kind::Artist,
+                    View::Shows => Kind::Show,
+                    _ => Kind::Album,
+                };
+                View::Search(kind, query.clone())
+            } else {
+                view
+            };
             let name = title(&view, &[]);
             if home::section(ui, name, "Показать все") {
                 self.spotify_pick(Pick::Shelf(view));

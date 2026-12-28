@@ -16,7 +16,9 @@ fn title(view: &View, tracks: &[Track]) -> &'static str {
         View::Shows => "Мои подкасты",
         View::Recent => "Недавно слушали",
         View::Search(Kind::Album, q) if q == "tag:new" => "Новинки",
-        View::Search(..) => "Результаты поиска",
+        View::Find => "Поиск Spotify",
+        View::SearchAll(_) => "Треки",
+        View::Search(kind, _) => KINDS.iter().find(|(k, _)| k == kind).unwrap().1,
         View::Releases(_) => "Релизы",
         View::Open(uri) => match uri.split(':').nth(1) {
             Some("artist") if tracks.is_empty() => "Релизы",
@@ -86,7 +88,12 @@ fn tab(ui: &mut Ui, name: &str, ico: &str, active: bool) -> Response {
     resp
 }
 
-fn search(ui: &mut Ui, query: &mut String, kind: &mut Kind, focus: &mut bool) -> Option<View> {
+fn search(
+    ui: &mut Ui,
+    query: &mut String,
+    kind: &mut Option<Kind>,
+    focus: &mut bool,
+) -> Option<View> {
     let c = palette(ui.ctx());
     let w = ui.available_width();
     let r = row(ui, w, 58.);
@@ -105,40 +112,10 @@ fn search(ui: &mut Ui, query: &mut String, kind: &mut Kind, focus: &mut bool) ->
         c.muted,
     );
     let submit = rect(r.right_top() + vec2(-99., 8.), 91., 42.);
-    let kind_width = if w > 540. { 127. } else { 34. };
-    let category = rect(submit.min - vec2(kind_width + 8., 0.), kind_width, 42.);
-    let pick = hit(ui, category, "spotify-search-kind", "Тип поиска");
-    let current = KINDS.iter().find(|(k, _)| k == kind).unwrap().1;
-    let fg = blend(c.text, c.primary, motion::hover(&pick));
-    if kind_width > 34. {
-        ui.painter().text(
-            category.right_center() - vec2(27., 0.),
-            Align2::RIGHT_CENTER,
-            current,
-            font("medium", 13.),
-            fg,
-        );
-    }
-    glyph(
-        ui,
-        category.right_center() - vec2(12., 0.),
-        icon::CARET_DOWN,
-        15.,
-        fg,
-    );
     let old = *kind;
-    popup_menu(ui, &pick, |m| {
-        for (k, name) in KINDS {
-            if m.choice(name, *kind == k) {
-                *kind = k;
-                return Some(());
-            }
-        }
-        None
-    });
     let field = rect(
         r.min + vec2(47., 7.),
-        (category.left() - r.left() - 81.).max(20.),
+        (submit.left() - r.left() - 81.).max(20.),
         44.,
     );
     let resp = ui.new_child(UiBuilder::new().max_rect(r)).put(
@@ -150,11 +127,7 @@ fn search(ui: &mut Ui, query: &mut String, kind: &mut Kind, focus: &mut bool) ->
             .frame(false)
             .margin(Margin::symmetric(0, 12))
             .desired_width(field.width())
-            .hint_text(if w > 490. {
-                "Название трека или исполнитель"
-            } else {
-                "Поиск Spotify"
-            }),
+            .hint_text("Поиск Spotify"),
     );
     if resp.has_focus() {
         ui.painter()
@@ -163,7 +136,7 @@ fn search(ui: &mut Ui, query: &mut String, kind: &mut Kind, focus: &mut bool) ->
     if !query.is_empty()
         && icon_button(
             ui,
-            category.left_center() - vec2(17., 0.),
+            submit.left_center() - vec2(17., 0.),
             "Очистить запрос",
             icon::X,
             15.,
@@ -188,19 +161,56 @@ fn search(ui: &mut Ui, query: &mut String, kind: &mut Kind, focus: &mut bool) ->
         true,
         !query.trim().is_empty(),
     );
-    (!query.trim().is_empty() && (go || entered || old != *kind)).then(|| View::query(*kind, query))
+    ui.add_space(8.);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.);
+        ui.spacing_mut().button_padding = vec2(10., 7.);
+        ui.selectable_value(kind, None, "Всё");
+        for (k, name) in KINDS {
+            ui.selectable_value(kind, Some(k), name);
+        }
+    });
+    (!query.trim().is_empty() && (go || entered || old != *kind))
+        .then(|| View::search(*kind, query))
 }
 
 impl Mora {
     fn spotify_navigation(&mut self, ui: &mut Ui) {
         let c = palette(ui.ctx());
         ui.add_space(18.);
+        let before = self.query.clone();
         let mut next = search(
             ui,
             &mut self.query,
             &mut self.sp.kind,
             &mut self.shell.focus_search,
         );
+        let now = ui.input(|i| i.time);
+        if self.query != before {
+            self.sp.cancel_catalog();
+            self.pending = None;
+            self.sp.importing = None;
+            self.sp.cursor = None;
+            self.results.clear();
+            self.sp.collections.clear();
+            self.status.clear();
+            if self.query.trim().is_empty() {
+                next = Some(View::Find);
+            } else if next.is_none() {
+                self.sp.search_due = Some(now + 0.35);
+                self.status = "Поиск…".into();
+            }
+        }
+        if let Some(due) = self.sp.search_due
+            && next.is_none()
+        {
+            if now >= due {
+                next = Some(View::search(self.sp.kind, &self.query));
+            } else {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(due - now));
+            }
+        }
         ui.add_space(16.);
         let mut back = false;
         ui.horizontal_wrapped(|ui| {
@@ -212,10 +222,10 @@ impl Mora {
             }
             for (name, ico, view) in [
                 ("Главная", icon::HOUSE, View::Home),
-                ("Плейлисты", icon::PLAYLIST, View::Playlists),
+                ("Мои плейлисты", icon::PLAYLIST, View::Playlists),
                 ("Любимое", icon::HEART, View::Saved),
-                ("Альбомы", icon::DISC, View::Albums),
-                ("Артисты", icon::MICROPHONE_STAGE, View::Artists),
+                ("Мои альбомы", icon::DISC, View::Albums),
+                ("Мои артисты", icon::MICROPHONE_STAGE, View::Artists),
             ] {
                 let active =
                     self.sp.current == view || view == View::Home && self.sp.current.home();
@@ -284,13 +294,11 @@ impl Mora {
         ui.painter()
             .hline(divider.x_range(), divider.top(), Stroke::new(1_f32, c.line));
         if let Some(view) = next {
-            match &view {
-                View::Search(k, q) if q != "tag:new" => {
-                    self.query = q.clone();
-                    self.sp.kind = *k;
-                }
-                View::Open(_) if !back => {}
-                _ => self.query.clear(),
+            if !matches!(&view, View::Search(_,q) if q != "tag:new")
+                && !matches!(&view, View::SearchAll(_))
+                && !matches!(&view, View::Open(_) if !back)
+            {
+                self.query.clear();
             }
             self.browse_spotify(view, false, !back);
         }
@@ -392,17 +400,29 @@ impl Mora {
             });
             ui.add_space(12.);
         }
+        if self.sp.current == View::Find && self.sp.search_due.is_none() {
+            ui.label("Введите запрос или выберите раздел медиатеки Spotify.");
+            return;
+        }
         let empty = self.results.is_empty() && self.sp.collections.is_empty();
-        if self.sp.current.home() && !self.sp.collections.is_empty() {
+        let overview = matches!(self.sp.current, View::SearchAll(_));
+        if overview && !self.results.is_empty() {
+            if home::section(ui, "Треки", "Показать все") {
+                self.browse_spotify(View::Search(Kind::Track, self.query.clone()), false, true);
+                return;
+            }
+            self.provider_tracks(ui);
+        }
+        if (self.sp.current.home() || overview) && !self.sp.collections.is_empty() {
             self.spotify_shelves(ui);
         }
-        if !self.sp.current.home() || !self.results.is_empty() {
+        if !overview && (!self.sp.current.home() || !self.results.is_empty()) {
             self.spotify_results_header(ui);
             if !self.sp.current.home() {
                 self.spotify_collections(ui);
             }
         }
-        if !self.results.is_empty() {
+        if !overview && !self.results.is_empty() {
             self.provider_tracks(ui);
         }
         let wait = self
@@ -439,6 +459,7 @@ impl Mora {
                         }
                         ui.label(RichText::new(wait.as_deref().unwrap_or(message)).color(c.text));
                         if wait.is_none()
+                            && self.sp.search_due.is_none()
                             && self.pending.is_none()
                             && ui.button("Повторить").clicked()
                         {
@@ -512,4 +533,176 @@ fn catalog_fits_narrow_and_wide_windows_without_replacing_queue() {
     assert!(app.pending.is_none());
     assert_eq!(app.player.queue.len(), 1);
     assert_eq!(app.player.queue[0].id, app.results[0].id);
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::radio::Channel;
+    use crate::ui::service::search::Scope;
+    use serde_json::json;
+
+    fn app() -> Mora {
+        let mut db = store::Store::open(None).unwrap();
+        db.accounts = Default::default();
+        Mora::from_store(db, String::new(), [])
+    }
+
+    #[test]
+    fn search_follows_wave_without_fetching_catalog_or_sending_a_stale_query() {
+        let mut m = app();
+        m.player.spotify = Some(spotify::Spotify::fixture());
+        m.store.accounts.yandex = Some("test".into());
+        for (channel, page, scope) in [
+            (Channel::Yandex, Page::Online(Catalog::Yandex), Scope::All),
+            (Channel::Spotify, Page::Spotify, Scope::All),
+            (Channel::Own, Page::Search, Scope::Local),
+            (Channel::Online, Page::Search, Scope::All),
+        ] {
+            m.switch_page(Page::Online(Catalog::Wave));
+            m.select_source(channel);
+            m.query = "old".into();
+            m.search_music();
+            assert_eq!(m.page, page);
+            assert!(m.shell.search.scope == scope && m.shell.focus_search);
+            assert!(m.pending.is_none() && !m.shell.search.loading() && m.query.is_empty());
+            if channel == Channel::Spotify {
+                assert_eq!(m.sp.current, View::Find);
+            }
+        }
+        m.switch_page(Page::Home);
+        m.select_source(Channel::Spotify);
+        m.player.spotify = None;
+        m.search_music();
+        assert_eq!(m.page, Page::Search);
+        assert!(m.shell.search.scope == Scope::All);
+    }
+
+    fn frame(m: &mut Mora, ctx: &Context, time: f64, events: Vec<Event>) -> FullOutput {
+        ctx.run(
+            RawInput {
+                time: Some(time),
+                events,
+                screen_rect: Some(rect(Pos2::ZERO, 940., 2000.)),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| m.browser(ui));
+            },
+        )
+    }
+
+    fn label_position(out: &FullOutput, label: &str) -> Pos2 {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    }
+
+    async fn poll(m: &mut Mora) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while m.pending.is_some() {
+                m.poll();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn spotify_search_input_groups_one_request_and_tabs_keep_the_query() {
+        let mut m = app();
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let artist = json!({"name":"Artist", "uri":"spotify:artist:0123456789012345678901"});
+        let data = json!({
+            "tracks":{"items":[{"name":"Song","artists":[artist],"uri":"spotify:track:0123456789012345678901","duration_ms":90000}],"next":"search?offset=5"},
+            "artists":{"items":[artist]},
+            "albums":{"items":[{"name":"Album","uri":"spotify:album:0123456789012345678901"}]},
+            "playlists":{"items":[null,{"name":"Playlist","uri":"spotify:playlist:0123456789012345678901"}]},
+            "shows":{"items":[]}
+        });
+        let (account, server) = spotify::Spotify::mock(vec![
+            (200, data),
+            (
+                200,
+                json!({"artists":{"items":[artist],"next":"search?offset=10"}}),
+            ),
+        ])
+        .await;
+        m.player.spotify = Some(account);
+        m.select_source(Channel::Spotify);
+        m.switch_page(Page::Home);
+        m.search_music();
+        frame(&mut m, &ctx, 0., vec![]);
+        frame(&mut m, &ctx, 0.1, vec![Event::Text("a".into())]);
+        frame(&mut m, &ctx, 0.23, vec![Event::Text(" & b".into())]);
+        frame(&mut m, &ctx, 0.48, vec![]);
+        assert!(m.pending.is_none() && m.sp.search_due.is_some());
+        frame(&mut m, &ctx, 0.65, vec![]);
+        poll(&mut m).await;
+        assert_eq!(m.sp.current, View::SearchAll("a & b".into()));
+        assert_eq!(m.results.len(), 1);
+        assert_eq!(m.sp.collections.len(), 3);
+        assert!(m.sp.cursor.is_none());
+        let output = frame(&mut m, &ctx, 0.71, vec![]);
+        for name in [
+            "Всё",
+            "Треки",
+            "Артисты",
+            "Альбомы",
+            "Плейлисты",
+            "Подкасты",
+            "Выпуски",
+        ] {
+            label_position(&output, name);
+        }
+        let pos = label_position(&output, "Артисты");
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut m,
+            &ctx,
+            0.8,
+            vec![Event::PointerMoved(pos), press(true)],
+        );
+        frame(&mut m, &ctx, 0.9, vec![press(false)]);
+        poll(&mut m).await;
+        assert_eq!(m.query, "a & b");
+        assert_eq!(m.sp.current, View::Search(Kind::Artist, m.query.clone()));
+        assert_eq!(m.sp.collections.len(), 1);
+        assert!(m.sp.cursor.is_some() && m.results.is_empty());
+        let clear = frame(&mut m, &ctx, 1.0, vec![]);
+        let all = label_position(&clear, "Все источники");
+        let click = |pressed| Event::PointerButton {
+            pos: all,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut m,
+            &ctx,
+            1.1,
+            vec![Event::PointerMoved(all), click(true)],
+        );
+        frame(&mut m, &ctx, 1.2, vec![click(false)]);
+        assert_eq!(m.page, Page::Search);
+        assert!(m.shell.search.scope == Scope::All);
+        assert_eq!(m.query, "a & b");
+        let log = server.await.unwrap();
+        assert_eq!(log.len(), 2);
+        assert!(log[0].contains("type=track%2Cartist%2Calbum%2Cplaylist%2Cshow&q=a+%26+b"));
+        assert!(log[1].contains("type=artist&q=a+%26+b"));
+    }
 }

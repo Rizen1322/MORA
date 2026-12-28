@@ -445,7 +445,13 @@ impl Mora {
             111.,
         );
         if resp.clicked() {
-            self.open_sources();
+            let query = self.query.clone();
+            self.switch_page(Page::Search);
+            self.query = query;
+            self.shell
+                .search
+                .resume(super::search::Scope::All, !self.query.trim().is_empty());
+            self.shell.focus_search = true;
             return;
         }
         ui.add_space(gap);

@@ -17,8 +17,8 @@ pub enum Kind {
 }
 pub const KINDS: [(Kind, &str); 6] = [
     (Kind::Track, "Треки"),
-    (Kind::Album, "Альбомы"),
     (Kind::Artist, "Артисты"),
+    (Kind::Album, "Альбомы"),
     (Kind::Playlist, "Плейлисты"),
     (Kind::Show, "Подкасты"),
     (Kind::Episode, "Выпуски"),
@@ -131,6 +131,8 @@ pub enum View {
     Shows,
     Recent,
     Top,
+    Find,
+    SearchAll(String),
     Search(Kind, String),
     Open(String),
     Releases(String),
@@ -139,6 +141,13 @@ impl View {
     pub fn home(&self) -> bool {
         matches!(self, Self::Home | Self::Music | Self::Podcasts)
     }
+    pub fn search(kind: Option<Kind>, text: &str) -> Self {
+        match Self::query(kind.unwrap_or_default(), text) {
+            Self::Search(_, q) if kind.is_none() => Self::SearchAll(q),
+            view => view,
+        }
+    }
+
     pub fn query(kind: Kind, text: &str) -> Self {
         let text = text.trim();
         if text.is_empty() {
@@ -566,6 +575,43 @@ impl Api {
                     .get("me/following", &[("type", "artist"), ("limit", "50")])
                     .await?;
                 return page(&data["artists"], Kind::Artist, None);
+            }
+            View::Find => return Ok(Page::default()),
+            View::SearchAll(q) => {
+                // One request for the overview. Each section has its own cursor,
+                // so only the corresponding single-type view may paginate.
+                let data = self
+                    .get(
+                        "search",
+                        &[
+                            ("type", "track,artist,album,playlist,show"),
+                            ("q", q),
+                            ("limit", "5"),
+                        ],
+                    )
+                    .await?;
+                let mut summary = Page::default();
+                let mut found = false;
+                for kind in [
+                    Kind::Track,
+                    Kind::Artist,
+                    Kind::Album,
+                    Kind::Playlist,
+                    Kind::Show,
+                ] {
+                    let Some(section) = data
+                        .get(format!("{}s", kind.path()))
+                        .filter(|v| !v.is_null())
+                    else {
+                        continue;
+                    };
+                    let items = page(section, kind, None)?;
+                    found = true;
+                    summary.tracks.extend(items.tracks);
+                    summary.collections.extend(items.collections);
+                }
+                ensure!(found, "В ответе Spotify нет разделов поиска");
+                return Ok(summary);
             }
             View::Search(kind, q) => {
                 let data = self

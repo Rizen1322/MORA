@@ -39,7 +39,8 @@ pub struct Browser {
     check: Option<Receiver<Result<(), String>>>,
     home: Vec<(View, std::time::Instant, Items)>,
     pub playlist: Option<PlaylistPicker>,
-    pub kind: Kind,
+    pub kind: Option<Kind>,
+    pub search_due: Option<f64>,
     pub current: View,
     pub previous: Vec<View>,
     pub collections: Vec<Collection>,
@@ -83,6 +84,7 @@ impl Browser {
         self.login.as_ref()?.link.borrow().clone()
     }
     pub fn cancel_catalog(&mut self) {
+        self.search_due = None;
         if let Some(task) = self.catalog_task.take() {
             task.abort();
         }
@@ -729,11 +731,28 @@ impl Mora {
             if push && changed {
                 self.sp.previous.push(self.sp.current.clone());
             }
+            match &view {
+                View::SearchAll(q) => {
+                    self.query.clone_from(q);
+                    self.sp.kind = None;
+                }
+                View::Search(kind, q) if q != "tag:new" => {
+                    self.query.clone_from(q);
+                    self.sp.kind = Some(*kind);
+                }
+                _ => {}
+            }
             self.sp.current = view.clone();
             if changed {
                 self.sp.collections.clear();
                 self.results.clear();
                 self.sp.cursor = None;
+            }
+            if view == View::Find {
+                self.pending = None;
+                self.query.clear();
+                self.status.clear();
+                return;
             }
             if let Some((_, at, items)) = self.sp.home.iter().find(|(v, _, _)| *v == view) {
                 let fresh = at.elapsed().as_secs() < 120;
