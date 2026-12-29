@@ -120,6 +120,9 @@ fn lossless_stereo_and_tags_are_handled_block_by_block() {
             .flat_map(|&s| (s as i16).to_le_bytes())
             .collect::<Vec<_>>()
     );
+    output.clear();
+    decode(encoded.as_slice(), (44100, 2, "f32le"), &mut output).unwrap();
+    assert_eq!(output.len(), 73500 * 2 * 4);
 }
 
 #[test]

@@ -222,7 +222,9 @@ fn render(
     let mut started = false;
     while next_packet(&mut samples)? {
         frames_in += (samples.len() / input_channels) as u64;
-        if input_channels == channels {
+        if input_channels == channels && queue.is_empty() {
+            std::mem::swap(&mut samples, &mut queue);
+        } else if input_channels == channels {
             queue.extend_from_slice(&samples);
         } else if input_channels == 1 {
             for &s in &samples {
@@ -265,21 +267,23 @@ fn render(
         }
         if let Some(r) = resampler.as_mut() {
             let n = r.input_frames_next();
-            while queue.len() >= n * channels {
-                let input = InterleavedSlice::new(&queue[..n * channels], channels, n)?;
+            // A WavPack block can hold many input windows. Move the tail only once.
+            let mut chunks = queue.chunks_exact(n * channels);
+            for chunk in chunks.by_ref() {
+                let input = InterleavedSlice::new(chunk, channels, n)?;
                 let output = r.process(&input, None)?;
                 let data = output.take_data();
                 let start = skip.min(data.len() / channels);
                 skip -= start;
                 write_samples(&mut writer, &data[start * channels..], output_format)?;
                 frames_out += (data.len() / channels - start) as u64;
-                queue.drain(..n * channels);
             }
+            queue.drain(..queue.len() - chunks.remainder().len());
         } else {
             write_samples(&mut writer, &queue, output_format)?;
             queue.clear();
         }
-        if !started && (frames_out > 0 || (resampler.is_none() && !samples.is_empty())) {
+        if !started && (frames_out > 0 || (resampler.is_none() && frames_in > 0)) {
             writer.flush()?;
             started = true;
         }
