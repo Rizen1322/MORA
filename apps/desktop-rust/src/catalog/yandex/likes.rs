@@ -191,7 +191,7 @@ mod tests {
         let mut items: Vec<_> = (1..=5)
             .map(|id| Catalog::Yandex.track(&format!("{id}:8"), "Test").unwrap())
             .collect();
-        m.tracks = items[1..4].to_vec();
+        *m.tracks = items[1..4].to_vec();
         m.tracks[0].reaction = -1;
         m.tracks[1].liked_at = 110;
         m.tracks[2].reaction = 1;

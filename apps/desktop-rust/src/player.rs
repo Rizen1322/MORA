@@ -445,7 +445,7 @@ impl Playback {
             }
         }
     }
-    pub fn tick(&mut self, store: &Store, library: &mut [Track]) -> Option<usize> {
+    pub fn tick(&mut self, store: &Store, library: &mut impl AsMut<[Track]>) -> Option<usize> {
         let mut ended = self.spotify_tick();
         self.remote_tick();
         if self.current().is_none() || self.dormant {
@@ -520,7 +520,7 @@ impl Playback {
                     }
                     Event::Analyzed(i) => {
                         let t = &self.queue[i];
-                        if let Some(entry) = library.iter_mut().find(|x| x.id == t.id) {
+                        if let Some(entry) = library.as_mut().iter_mut().find(|x| x.id == t.id) {
                             entry.features = t.features.clone();
                             entry.duration = t.duration;
                         }

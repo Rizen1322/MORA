@@ -128,7 +128,7 @@ fn likes_playlists_import_pause_and_cancel_stay_in_the_source_card() {
         m.pending.is_some() && m.shell.prefs.sources.preview == Some(collection::Preview::Likes)
     );
     m.pending = None;
-    m.results = vec![Catalog::Yandex.track("175:1", "Трек").unwrap()];
+    *m.results = vec![Catalog::Yandex.track("175:1", "Трек").unwrap()];
     press(&mut m, "Мои плейлисты");
     assert!(m.results.is_empty() && m.pending.is_some());
     m.pending = None;

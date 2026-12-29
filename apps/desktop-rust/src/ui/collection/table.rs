@@ -384,6 +384,7 @@ impl Mora {
             return;
         }
         self.shell.hidden = updated;
+        self.shell.collection.suggestions = None;
         self.shell.home_stamp = None;
         self.shell.collection.selection = None;
     }

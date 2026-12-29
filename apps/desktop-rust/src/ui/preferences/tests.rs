@@ -712,7 +712,7 @@ fn downloads_separate_manual_saves_from_imports_and_legacy_cache() {
     let mut saved = Catalog::YouTube.track("abcdefghijk", "Saved").unwrap();
     saved.cached = Some("saved.audio".into());
     saved.downloaded = true;
-    app.tracks = vec![local, cached, saved];
+    *app.tracks = vec![local, cached, saved];
     app.open_settings(Downloads);
     assert_eq!(app.results.len(), 1);
     assert_eq!(app.results[0].title, "Saved");

@@ -930,7 +930,7 @@ mod tests {
         let ctx = Context::default();
         install_theme(&ctx);
         let mut m = app();
-        m.results = vec![song("4:2")];
+        *m.results = vec![song("4:2")];
         for kind in [Kind::Artist, Kind::Album] {
             let card = detail::relation(&m.results[0], kind).unwrap();
             for w in [324., 402., 565., 750., 790., 830., 925., 1096.] {
@@ -978,7 +978,7 @@ mod tests {
         let ctx = Context::default();
         install_theme(&ctx);
         let mut m = app();
-        m.results = vec![song("4:2")];
+        *m.results = vec![song("4:2")];
         m.player.queue = vec![song("4")];
         m.player.paused = false;
         for page in [
@@ -1074,7 +1074,7 @@ mod tests {
         let ctx = Context::default();
         install_theme(&ctx);
         let mut m = app();
-        m.results = vec![song("4:2")];
+        *m.results = vec![song("4:2")];
         for kind in [Kind::Album, Kind::Artist, Kind::Playlist] {
             for w in [324., 600., 980.] {
                 let mut render = || {

@@ -747,7 +747,7 @@ mod tests {
     }
     fn app() -> Mora {
         let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
-        app.tracks = (0..2)
+        *app.tracks = (0..2)
             .map(|i| {
                 Track::new(
                     i.to_string(),
@@ -859,7 +859,7 @@ mod tests {
         let mut m = app();
         let mut yandex = Catalog::Yandex.track("4:2", "Downloaded").unwrap();
         yandex.cached = Some("fixture.mp3".into());
-        m.tracks = vec![yandex];
+        *m.tracks = vec![yandex];
         m.page = crate::Page::Online(Catalog::Wave);
         m.choice.channel = Channel::Spotify;
         assert!(!m.local_wave(&[], true).is_empty());
@@ -871,7 +871,7 @@ mod tests {
         let mut m = spotify_wave();
         m.play_pause();
         assert!(m.player.current().is_none());
-        m.results = m.tracks.clone();
+        *m.results = m.tracks.clone();
         m.start_wave(0);
         assert!(m.player.current().is_none());
         let uri = "spotify:track:0123456789012345678901".to_string();
@@ -893,7 +893,7 @@ mod tests {
         }));
         let uri = "spotify:track:0123456789012345678901".to_string();
         let pick = Track::new(uri.clone(), Source::Spotify(uri), "Selected".into());
-        m.results = vec![pick];
+        *m.results = vec![pick];
         m.play_pause();
         assert_eq!(m.player.repeat, crate::spotify::Repeat::Off);
         assert!(m.player.streaming() && m.selected_wave().is_some());
@@ -923,7 +923,7 @@ mod tests {
     #[tokio::test]
     async fn spotify_wave_does_not_immediately_request_a_second_batch() {
         let mut m = spotify_wave();
-        m.results = (0..6)
+        *m.results = (0..6)
             .map(|i| {
                 let uri = format!("spotify:track:{i:022}");
                 Track::new(uri.clone(), Source::Spotify(uri), format!("Track {i}"))
@@ -945,7 +945,7 @@ mod tests {
     fn spotify_refill_failure_and_cooldown_never_append_yandex() {
         let mut m = spotify_wave();
         let uri = "spotify:track:0123456789012345678901".to_string();
-        m.results = vec![Track::new(
+        *m.results = vec![Track::new(
             uri.clone(),
             Source::Spotify(uri),
             "Selected".into(),

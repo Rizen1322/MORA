@@ -68,7 +68,7 @@ struct Mora {
     page: Page,
     shell: ui::Shell,
     instance: Option<instance::Instance>,
-    tracks: Vec<Track>,
+    tracks: library::TrackList,
     lists: ui::Lists,
     lyrics: ui::Lyrics,
     scan: audio::Scan,
@@ -93,7 +93,7 @@ struct Mora {
     feedback: catalog::yandex::Feedback,
     yandex_sync: catalog::yandex::Reactions,
     history: Vec<wave::Play>,
-    results: Vec<Track>,
+    results: library::TrackList,
     query: String,
     filter: String,
     player: Playback,
@@ -173,7 +173,7 @@ impl Mora {
             page: Page::Home,
             shell,
             instance: None,
-            tracks,
+            tracks: tracks.into(),
             lists: Default::default(),
             lyrics: Default::default(),
             scan,
@@ -231,7 +231,7 @@ impl Mora {
             sound_open: false,
             sound_dirty: false,
             preset_name: None,
-            results: vec![],
+            results: Default::default(),
             query: String::new(),
             filter: String::new(),
             pending: None,
@@ -563,7 +563,7 @@ impl Mora {
             }
             Reply::Results(Ok(mut items)) => {
                 self.apply_local_state(&mut items);
-                self.results = items;
+                *self.results = items;
                 if self.results.is_empty() {
                     self.status = if self.page == Page::Online(Catalog::Wave) {
                         crate::i18n::tr("Добавьте треки или измените настройки волны", "Add tracks or adjust My Wave settings")
@@ -580,7 +580,7 @@ impl Mora {
                     && self.choice.channel != radio::Channel::Own
                     && self.choice.channel.allows_offline_fallback(self.shell.offline_fallback)
                 {
-                    self.results = self.local_wave(&[], true);
+                    *self.results = self.local_wave(&[], true);
                     if !self.results.is_empty() {
                         self.status.push_str(crate::i18n::tr(" · показана локальная волна", " · showing local Wave"))
                     }

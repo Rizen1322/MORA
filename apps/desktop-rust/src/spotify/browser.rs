@@ -828,7 +828,7 @@ impl Mora {
                 let fresh = at.elapsed().as_secs() < 120;
                 let mut items = items.clone();
                 self.apply_local_state(&mut items.tracks);
-                self.results = items.tracks;
+                *self.results = items.tracks;
                 self.sp.collections = items.collections;
                 self.sp.cursor = items.next;
                 if fresh {

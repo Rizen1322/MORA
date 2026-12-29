@@ -200,7 +200,7 @@ impl Store {
 #[test]
 fn paused_queue_persists_reorder_and_repeat_without_a_cursor_change() {
     let mut m = crate::Mora::from_store(Store::open(None).unwrap(), String::new(), []);
-    m.tracks = ["a", "b", "c"]
+    *m.tracks = ["a", "b", "c"]
         .map(|id| Track::new(id.into(), Source::File("fixture.wav".into()), id.into()))
         .to_vec();
     m.player.queue = m.tracks.clone();

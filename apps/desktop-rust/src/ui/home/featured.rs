@@ -441,7 +441,7 @@ fn track_and_individual_credit_links_never_start_or_skip_the_track() {
             } else {
                 Page::Home
             };
-            app.results = vec![t.clone()];
+            *app.results = vec![t.clone()];
             let start = usize::from(scene == "featured");
             app.player.start(vec![first.clone(), t.clone()], start);
             app.player.toggle();

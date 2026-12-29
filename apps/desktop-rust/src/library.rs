@@ -1,7 +1,9 @@
 use crate::{catalog::Catalog, wave::Features};
 use rusqlite::Connection;
 mod import;
+mod list;
 pub use import::{Import, cover_format};
+pub use list::TrackList;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 

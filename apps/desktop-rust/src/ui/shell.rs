@@ -38,7 +38,7 @@ pub struct Shell {
     pub(super) home: home::Home,
     pub(super) wave_autostart: bool,
     pub(super) wave_details: bool,
-    pub home_stamp: Option<(usize, usize, i64)>,
+    pub home_stamp: Option<(u64, usize, i64)>,
 }
 
 impl Shell {

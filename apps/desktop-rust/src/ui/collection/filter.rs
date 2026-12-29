@@ -131,7 +131,7 @@ impl Browser {
 
     pub(super) fn tracks(
         &mut self,
-        list: &[Track],
+        list: &library::TrackList,
         hidden: &HashSet<String>,
         query: &str,
         favorites: bool,
@@ -141,7 +141,7 @@ impl Browser {
         let f = &self.filters;
         let mut h = eframe::egui::ahash::AHasher::default();
         (
-            list.len(),
+            list.revision(),
             query,
             favorites,
             custom,
@@ -152,68 +152,10 @@ impl Browser {
             f,
         )
             .hash(&mut h);
-        // Only fields consulted by the current view can change its order or membership.
-        let group = self.group.as_ref().map(|_| self.tab);
-        let search = !query.is_empty();
-        let title = search || f.duplicates || matches!(self.sort, Sort::Title | Sort::Artist);
-        let artist = search
-            || f.duplicates
-            || self.sort == Sort::Artist
-            || matches!(group, Some(Tab::Albums | Tab::Artists));
-        let album = search || self.sort == Sort::Album || group == Some(Tab::Albums);
-        let genre = search || group == Some(Tab::Genres);
-        let numbers =
-            self.sort == Sort::Album || self.sort == Sort::Added && group == Some(Tab::Albums);
-        let analysis = f.analyzed
-            || f.beat
-            || f.energy != 0
-            || !f.camelot.is_empty()
-            || !f.min_bpm.is_empty()
-            || !f.max_bpm.is_empty()
-            || self.sort == Sort::Bpm;
         if !custom {
             hidden.len().hash(&mut h);
             for id in hidden {
                 id.hash(&mut h);
-            }
-        }
-        for t in list {
-            (t.unsaved, t.reaction, t.available, t.duration.to_bits()).hash(&mut h);
-            if !custom && !hidden.is_empty() {
-                t.id.hash(&mut h);
-            }
-            match self.sort {
-                Sort::Added if favorites => t.liked_at.hash(&mut h),
-                Sort::Added => t.added_at.hash(&mut h),
-                Sort::Plays => t.plays.hash(&mut h),
-                _ => {}
-            }
-            if title {
-                t.title.hash(&mut h);
-            }
-            if artist {
-                t.artist.hash(&mut h);
-            }
-            if album {
-                t.album.hash(&mut h);
-            }
-            if genre {
-                t.genre.hash(&mut h);
-            }
-            if numbers {
-                (t.disc_no, t.track_no).hash(&mut h);
-            }
-            match group {
-                Some(Tab::Artists) => t.artist_links.hash(&mut h),
-                Some(Tab::Albums) => t.album_artist.hash(&mut h),
-                Some(Tab::Folders) => t.local_path().hash(&mut h),
-                _ => {}
-            }
-            if analysis {
-                t.features
-                    .as_ref()
-                    .map(|a| (a.bpm.map(f64::to_bits), &a.camelot, a.energy().to_bits()))
-                    .hash(&mut h);
             }
         }
         let key = h.finish();
@@ -362,13 +304,14 @@ mod tests {
     #[test]
     fn cached_collection_follows_changes_with_the_same_lengths_and_counts() {
         let mut b = Browser::default();
-        let mut tracks = ["a", "b", "c"].map(|id| {
+        let tracks = ["a", "b", "c"].map(|id| {
             Track::new(
                 id.into(),
                 library::Source::File("test.wav".into()),
                 id.into(),
             )
         });
+        let mut tracks = library::TrackList::from(tracks.to_vec());
         let mut hidden = HashSet::from(["b".into()]);
         assert_eq!(b.tracks(&tracks, &hidden, "", false, false).items, [0, 2]);
         hidden = HashSet::from(["a".into()]);
@@ -397,13 +340,14 @@ mod tests {
     fn unchanged_rows_reuse_indices_and_duration_tracks_the_filtered_rows() {
         let mut b = Browser::default();
         let hidden = HashSet::new();
-        let mut tracks = ["a", "b"].map(|id| {
+        let tracks = ["a", "b"].map(|id| {
             Track::new(
                 id.into(),
                 library::Source::File("test.wav".into()),
                 id.into(),
             )
         });
+        let mut tracks = library::TrackList::from(tracks.to_vec());
         tracks[0].duration = 10.;
         let first = b.tracks(&tracks, &hidden, "a", false, false);
         assert_eq!(first.seconds, 10.);
@@ -416,23 +360,20 @@ mod tests {
     }
 
     #[test]
-    fn cached_view_only_reloads_for_relevant_metadata() {
+    fn cached_view_follows_metadata_edits_and_replacements() {
         let hidden = HashSet::new();
         let mut b = Browser::default();
         b.set_sort(Sort::Title);
-        let mut tracks = ["a", "b"].map(|id| {
+        let tracks = ["a", "b"].map(|id| {
             Track::new(
                 id.into(),
                 library::Source::File("test.wav".into()),
                 id.into(),
             )
         });
-        let first = b.tracks(&tracks, &hidden, "", false, false);
+        let mut tracks = library::TrackList::from(tracks.to_vec());
         tracks[0].genre = "Jazz".into();
-        assert!(Arc::ptr_eq(
-            &first,
-            &b.tracks(&tracks, &hidden, "", false, false)
-        ));
+        assert_eq!(b.tracks(&tracks, &hidden, "", false, false).items, [0, 1]);
         tracks[0].title = "c".into();
         assert_eq!(b.tracks(&tracks, &hidden, "", false, false).items, [1, 0]);
         assert_eq!(b.tracks(&tracks, &hidden, "jazz", false, false).items, [0]);
@@ -440,6 +381,13 @@ mod tests {
         assert_eq!(
             b.tracks(&tracks, &hidden, "jazz", false, false).items,
             [1, 0]
+        );
+        let mut replacement = tracks.clone();
+        replacement.swap(0, 1);
+        *tracks = replacement;
+        assert_eq!(
+            b.tracks(&tracks, &hidden, "jazz", false, false).items,
+            [0, 1]
         );
     }
 
@@ -462,7 +410,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            b.tracks(&[track], &HashSet::new(), "", false, false).items,
+            b.tracks(&vec![track].into(), &HashSet::new(), "", false, false)
+                .items,
             [0]
         );
     }
@@ -484,6 +433,7 @@ mod tests {
                 t
             })
             .collect();
+        let tracks = library::TrackList::from(tracks);
         let mut b = Browser::default();
         let hidden = HashSet::from(["2".into()]);
         assert_eq!(

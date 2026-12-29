@@ -769,7 +769,7 @@ mod search_tests {
         install_theme(&ctx);
         let old = Catalog::Yandex.track("4:2", "Old").unwrap();
         m.player.start(vec![old.clone()], 0);
-        m.tracks = vec![old];
+        *m.tracks = vec![old];
         let uri = "spotify:track:0123456789012345678901";
         let data = json!({"tracks":{"items":[{"name":"Song","uri":uri,"duration_ms":90000,
             "artists":[{"name":"Artist"}]}]}});

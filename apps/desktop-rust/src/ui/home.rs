@@ -246,7 +246,7 @@ fn blocks(place: &appearance::Placement) -> Vec<&str> {
 impl Mora {
     fn refresh_home(&mut self) {
         let stamp = (
-            self.tracks.len(),
+            self.tracks.revision(),
             self.history.len(),
             self.history.first().map_or(0, |p| p.at),
         );
@@ -562,6 +562,21 @@ enum Shelf {
 }
 
 #[test]
+fn home_refreshes_after_a_same_size_library_change() {
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    m.choice.channel = Channel::Own;
+    let mut t = Catalog::Music.track("abcdefghijk", "A").unwrap();
+    t.unsaved = false;
+    t.reaction = 1;
+    m.tracks.push(t);
+    m.refresh_home();
+    assert_eq!(m.shell.home.liked[0].title, "A");
+    m.tracks[0].title = "Renamed".into();
+    m.refresh_home();
+    assert_eq!(m.shell.home.liked[0].title, "Renamed");
+}
+
+#[test]
 fn history_refresh_preserves_for_you_and_an_inflight_station() {
     let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
     m.choice.channel = Channel::Yandex;
@@ -632,7 +647,7 @@ fn home_albums_collapse_featured_artists_and_same_yandex_album_id() {
     y2.album = "Чореш".into();
 
     let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
-    m.tracks = vec![
+    *m.tracks = vec![
         make("1", "Кореш", "Чореш"),
         make("2", "Кореш, PLOHOYPAREN", "Чореш"),
         make("3", "Кореш, nkeeei, uniqe", "Чореш"),
@@ -652,7 +667,7 @@ fn browsing_other_services_keeps_online_wave_and_home_shelves_scoped() {
     let mut yt = Catalog::Music.track("abcdefghijk", "YouTube").unwrap();
     ya.reaction = 1;
     yt.reaction = 1;
-    app.tracks = vec![ya.clone(), yt.clone()];
+    *app.tracks = vec![ya.clone(), yt.clone()];
     app.switch_page(Page::Online(Catalog::Yandex));
     app.switch_page(Page::Home);
     assert_eq!(app.choice.channel, Channel::Online);

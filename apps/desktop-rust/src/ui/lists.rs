@@ -101,7 +101,7 @@ impl Mora {
     pub(crate) fn refresh_downloads(&mut self) {
         if matches!(self.lists.view, View::Offline) {
             self.shell.collection = Default::default();
-            self.results = self.offline_tracks();
+            *self.results = self.offline_tracks();
         }
     }
     pub(super) fn select_list(&mut self, view: View) {
@@ -116,7 +116,7 @@ impl Mora {
             self.shell.collection.tab = collection::Tab::Tracks;
         }
         self.filter.clear();
-        self.results = match &view {
+        *self.results = match &view {
             View::Library => vec![],
             View::Smart(list) => list.select(&self.tracks),
             View::Playlist(list) => match self.store.playlist_tracks(list, &self.tracks) {
@@ -274,10 +274,10 @@ impl Mora {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(&p.list.name);
                 if menu::chip(ui, icon::ARROW_CLOCKWISE, crate::i18n::tr("Обновить", "Refresh"), false).clicked() {
-                    self.results = p.select(&self.tracks);
+                    *self.results = p.select(&self.tracks);
                 }
                 if menu::chip(ui, icon::PLAY, crate::i18n::tr("Слушать", "Play"), false).clicked() {
-                    self.results = p.select(&self.tracks);
+                    *self.results = p.select(&self.tracks);
                     if !self.results.is_empty() {
                         self.player.start(self.results.clone(), 0)
                     }

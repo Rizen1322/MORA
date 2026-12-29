@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 #[derive(Clone)]
 pub(super) struct Suggestions {
-    size: (usize, usize),
+    revisions: (u64, u64),
     items: Vec<Track>,
 }
 
@@ -52,11 +52,11 @@ fn suggest(
 impl Mora {
     pub(super) fn playlist_suggestions(&mut self, ui: &mut Ui, list: &Playlist) {
         let w = ui.available_width();
-        let size = (self.tracks.len(), self.results.len());
+        let revisions = (self.tracks.revision(), self.results.revision());
         let cache = &mut self.shell.collection.suggestions;
-        if cache.as_ref().is_none_or(|s| s.size != size) {
+        if cache.as_ref().is_none_or(|s| s.revisions != revisions) {
             *cache = Some(Suggestions {
-                size,
+                revisions,
                 items: suggest(&self.tracks, &self.results, &self.shell.hidden, &[]),
             });
         }
@@ -98,7 +98,7 @@ impl Mora {
         .clicked()
         {
             let items = suggest(&self.tracks, &self.results, &self.shell.hidden, items);
-            self.shell.collection.suggestions = Some(Suggestions { size, items });
+            self.shell.collection.suggestions = Some(Suggestions { revisions, items });
             return;
         }
         for (i, t) in items.iter().enumerate() {
@@ -150,6 +150,43 @@ impl Mora {
             }
         }
     }
+}
+
+#[test]
+fn suggestions_refresh_after_a_same_size_library_change() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    let list = Playlist {
+        id: "p".into(),
+        name: "test".into(),
+        native: true,
+        count: 1,
+        cover: None,
+    };
+    for (id, name) in [("ab123456789", "A"), ("cd123456789", "B")] {
+        let mut t = Catalog::Music.track(id, name).unwrap();
+        t.unsaved = false;
+        app.tracks.push(t);
+    }
+    let picks = |app: &mut Mora| {
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.playlist_suggestions(ui, &list));
+        });
+        app.shell
+            .collection
+            .suggestions
+            .as_ref()
+            .unwrap()
+            .items
+            .clone()
+    };
+    app.results.push(app.tracks[0].clone());
+    assert_eq!(picks(&mut app)[0].title, "B");
+    app.results[0] = app.tracks[1].clone();
+    assert_eq!(picks(&mut app)[0].title, "A");
+    app.tracks[0].reaction = -1;
+    assert!(picks(&mut app).is_empty());
 }
 
 #[test]

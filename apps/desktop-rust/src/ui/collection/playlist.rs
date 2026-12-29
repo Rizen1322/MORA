@@ -576,7 +576,7 @@ fn playlist_controls_fit_small_windows_and_keep_filters_out_of_saved_order() {
     let mut store = store::Store::open(None).unwrap();
     store.accounts = Default::default();
     let mut app = Mora::from_store(store, String::new(), []);
-    app.tracks = ["A", "B", "C"]
+    *app.tracks = ["A", "B", "C"]
         .into_iter()
         .map(|name| {
             let mut t = Track::new(

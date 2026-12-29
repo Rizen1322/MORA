@@ -411,7 +411,9 @@ async fn importing_uses_all_pages_and_does_not_duplicate_a_second_import() {
         .import_spotify(None, "Копия", m.results.clone())
         .unwrap();
     let copy = m.store.playlists().unwrap().remove(0);
-    m.store.import_spotify(Some(&copy), "", m.results).unwrap();
+    m.store
+        .import_spotify(Some(&copy), "", m.results.clone())
+        .unwrap();
     assert_eq!(m.store.playlist_tracks(&copy, &[]).unwrap().len(), 3);
 }
 

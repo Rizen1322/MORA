@@ -188,7 +188,7 @@ impl Mora {
             })
             .collect::<Result<Vec<_>>>()?;
         self.store.reorder_playlist(list, &ids)?;
-        self.results = order.iter().map(|&i| self.results[i].clone()).collect();
+        *self.results = order.iter().map(|&i| self.results[i].clone()).collect();
         self.filter.clear();
         self.shell.collection = Default::default();
         self.shell.collection.tab = collection::Tab::Playlists;

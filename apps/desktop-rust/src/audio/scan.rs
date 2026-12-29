@@ -104,7 +104,7 @@ impl Scan {
 
     pub fn tick(
         &mut self,
-        tracks: &mut [Track],
+        tracks: &mut (impl AsRef<[Track]> + AsMut<[Track]>),
         decks: &[Track],
         store: &Store,
         allow_new: bool,
@@ -122,7 +122,7 @@ impl Scan {
                         let hash = job.hash.clone();
                         self.active = None;
                         store.remember_analysis(&hash, &value)?;
-                        for t in tracks.iter_mut().filter(|t| t.hash == hash) {
+                        for t in tracks.as_mut().iter_mut().filter(|t| t.hash == hash) {
                             t.features = Features::from_analysis(&value);
                             if let Some(d) = value["duration"].as_f64() {
                                 t.duration = d as f32;
@@ -157,6 +157,7 @@ impl Scan {
             }
             let manual = self.requested.remove(&hash);
             let Some(t) = tracks
+                .as_ref()
                 .iter()
                 .find(|t| t.hash == hash && Self::eligible(t) && (manual || t.features.is_none()))
             else {
