@@ -183,6 +183,8 @@ fn incompatible_and_relaxed_pairs_rotate_styles_without_space_reverb_spam() {
         history.push(json!(style));
     }
     let unique: std::collections::BTreeSet<_> = chosen.iter().collect();
+    assert!(chosen.iter().all(|s| s != "slam-on-the-one"), "{chosen:?}");
+    assert!(chosen.windows(2).all(|p| p[0] != p[1]), "{chosen:?}");
     let wash_count = chosen
         .iter()
         .filter(|s| s.as_str() == "space-reverb-wash")
@@ -193,6 +195,21 @@ fn incompatible_and_relaxed_pairs_rotate_styles_without_space_reverb_spam() {
         "space-reverb-wash picked too often ({wash_count}/{}): {chosen:?}",
         chosen.len()
     );
+}
+
+#[test]
+fn slam_needs_stable_grids_even_with_confident_downbeats() {
+    let mut input = fixture("drop");
+    input["style"] = json!("slam-on-the-one");
+    assert!(plan(&input).is_some());
+    for deck in ["from", "to"] {
+        let mut unstable = input.clone();
+        unstable[deck]["analysis"]["beat"]["stable"] = json!(false);
+        assert!(plan(&unstable).is_none());
+        let mut weak = input.clone();
+        weak[deck]["analysis"]["beat"]["confidence"] = json!(0.48);
+        assert!(plan(&weak).is_none());
+    }
 }
 
 fn lane_at(p: &Value, deck: &str, name: &str, time: f64) -> f64 {

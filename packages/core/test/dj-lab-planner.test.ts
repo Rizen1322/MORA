@@ -798,6 +798,23 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
     }
   });
 
+  it('rotates effects on the same unstable tempo sequence as the native director', () => {
+    const history: DjLabStyleId[] = [];
+    const bpms = [100, 132, 96, 128, 88, 118, 145, 102, 136];
+    for (let i = 0; i + 1 < bpms.length; i++) {
+      const a = creativeTrack(`A${i}`, bpms[i]), b = creativeTrack(`B${i}`, bpms[i + 1]);
+      a.analysis!.beat!.stable = i % 3 === 1;
+      b.analysis!.beat!.stable = i % 3 === 0;
+      const plan = chooseDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, history)!;
+      const style = (plan.debug.djLab as { style: DjLabStyleId }).style;
+      expect(style).not.toBe('slam-on-the-one');
+      expect(style).not.toBe(history.at(-1));
+      history.push(style);
+    }
+    expect(new Set(history).size).toBeGreaterThanOrEqual(3);
+    expect(history.filter(s => s === 'space-reverb-wash').length).toBeLessThanOrEqual(2);
+  });
+
   it('routes unstable-grid tracks into diverse FX styles while blocking beat-locked/slam tricks', () => {
     const relaxedOnly = new Set<DjLabStyleId>([
       'space-reverb-wash',

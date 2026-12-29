@@ -9,6 +9,7 @@ const SHOCKER_STYLES: &[&str] = &[
     "fakeout-drop-swap",
     "filter-stutter-drop",
     "riser-tension-hijack",
+    "slam-on-the-one",
 ];
 const FX_STYLES: &[&str] = &["fakeout-drop-swap", "space-reverb-wash", "teaser-stabs"];
 const FILTER_FAMILY: &[&str] = &[
@@ -83,7 +84,7 @@ fn cooldown(id: &str, history: &[Value]) -> f64 {
                 if i < 2 { 1.8 } else { 1.1 }
             } else if wash {
                 [1.35, 0.90, 0.50, 0.25][i]
-            } else if fx {
+            } else if fx || filter {
                 [0.95, 0.65, 0.25][i]
             } else if i == 0 {
                 0.55
@@ -317,16 +318,14 @@ pub fn choose(input: &Value) -> Option<Value> {
     let mut top = f64::NEG_INFINITY;
     for &(id, _, _, _) in STYLES {
         let shock = SHOCKER_STYLES.contains(&id);
-        if disabled(id) || (profile == "chill" && (shock || id == "slam-on-the-one")) {
+        if disabled(id) || (profile == "chill" && shock) {
             continue;
         }
         if let Some(rules) = settings["djGenreRules"][id].as_array() {
             if !rules.iter().any(|tag| tag == gb) {
                 continue;
             }
-        } else if (id == "club-vinyl-brake" && !brake)
-            || (quiet && (shock || id == "slam-on-the-one"))
-        {
+        } else if (id == "club-vinyl-brake" && !brake) || (quiet && shock) {
             continue;
         }
         let Some(mut p) = pair.style(id, false) else {

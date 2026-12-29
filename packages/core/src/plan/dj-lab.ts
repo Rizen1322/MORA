@@ -2428,13 +2428,16 @@ const BLEND_FAMILY = new Set<DjLabStyleId>([
 
 function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number {
   if (!history.length) return 0;
-  const maxLookback = SHOCKER_STYLES.has(styleId) ? 5 : FX_STYLES.has(styleId) || FILTER_FAMILY.has(styleId) ? 3 : 2;
+  const wash = styleId === 'space-reverb-wash';
+  const effect = FX_STYLES.has(styleId) || FILTER_FAMILY.has(styleId);
+  const maxLookback = SHOCKER_STYLES.has(styleId) ? 5 : wash ? 4 : effect ? 3 : 2;
   let penalty = 0;
   for (let dist = 1; dist <= Math.min(maxLookback, history.length); dist++) {
     const prev = history[history.length - dist];
     if (prev === styleId) {
       if (SHOCKER_STYLES.has(styleId)) penalty += dist <= 2 ? 1.8 : 1.1;
-      else if (FX_STYLES.has(styleId)) penalty += dist === 1 ? 0.95 : dist === 2 ? 0.65 : 0.25;
+      else if (wash) penalty += [1.35, 0.90, 0.50, 0.25][dist - 1];
+      else if (effect) penalty += [0.95, 0.65, 0.25][dist - 1];
       else penalty += dist === 1 ? 0.55 : 0.22;
     } else {
       if (SHOCKER_STYLES.has(styleId) && SHOCKER_STYLES.has(prev) && dist <= 2) {
@@ -2563,7 +2566,7 @@ export function chooseDjLabTransition(
       if (!allowedGenres.includes(genreB)) continue;
     } else {
       if (spec.id === 'club-vinyl-brake' && !brakeFits) continue;
-      if (quietPair && (SHOCKER_STYLES.has(spec.id) || spec.id === 'slam-on-the-one')) continue;
+      if (quietPair && SHOCKER_STYLES.has(spec.id)) continue;
     }
     const plan = planDjLabTransition(a, b, settings, spec.id, preferredHandoffA);
     if (!plan) continue;
@@ -2636,28 +2639,31 @@ export function chooseDjLabTransition(
         if (spec.id === 'beat-gate-beat-first') score += 0.21;
       }
     } else {
-      // Incompatible BPM or relaxed beat grid: prioritize clean pro club/open-format staples; keep novelty shockers as spice
+      // Use the same tempo groups and rotation weights as the native director.
       if (bpmRatio >= 0.5 && bpmRatio <= 0.88) {
         if (spec.id === 'submerge-emerge') { score += 0.26; why.push('сброс темпа вниз → подводный фильтр'); }
-        if (spec.id === 'space-reverb-wash') { score += 0.26; why.push('сброс темпа вниз → заморозка реверба'); }
-        if (spec.id === 'slam-on-the-one') { score += 0.25; why.push('сброс темпа вниз → слэм в сильную долю'); }
-        if (spec.id === 'club-vinyl-brake') score += 0.18;
-      }
-      if (gb.bpm > ga.bpm) {
+        if (spec.id === 'slam-on-the-one') { score += 0.26; why.push('сброс темпа вниз → слэм в сильную долю'); }
+        if (spec.id === 'club-vinyl-brake') { score += 0.24; why.push('сброс темпа вниз → виниловый тормоз'); }
+        if (spec.id === 'beat-gate-cut') score += 0.22;
+        if (spec.id === 'filter-stutter-drop') score += 0.19;
+        if (spec.id === 'space-reverb-wash') { score += 0.18; why.push('сброс темпа вниз → заморозка реверба'); }
+      } else if (gb.bpm > ga.bpm) {
         if (spec.id === 'slam-on-the-one') { score += 0.30; why.push('разгон темпа вверх → чистый слэм'); }
         if (spec.id === 'riser-tension-hijack') { score += 0.29; why.push('разгон темпа вверх → райзер-дроп'); }
         if (spec.id === 'submerge-emerge') score += 0.27;
-        if (spec.id === 'space-reverb-wash') score += 0.27;
-        if (spec.id === 'filter-stutter-drop') score += 0.20;
-        if (spec.id === 'beat-gate-cut') score += 0.22;
-        if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.23 : 0.16;
+        if (spec.id === 'beat-gate-cut') score += 0.26;
+        if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.26 : 0.20;
+        if (spec.id === 'filter-stutter-drop') score += 0.24;
+        if (spec.id === 'space-reverb-wash') score += 0.17;
+      } else {
+        if (spec.id === 'slam-on-the-one') score += 0.26;
+        if (spec.id === 'submerge-emerge') score += 0.24;
+        if (spec.id === 'beat-gate-cut') score += 0.23;
+        if (spec.id === 'filter-stutter-drop') score += 0.22;
+        if (spec.id === 'club-vinyl-brake') score += 0.21;
+        if (spec.id === 'dry-phrase-cut' || spec.id === 'pickup-answer-cut') score += 0.20;
+        if (spec.id === 'space-reverb-wash') score += 0.17;
       }
-      if (spec.id === 'slam-on-the-one' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) score += 0.26;
-      if (spec.id === 'submerge-emerge' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) score += 0.24;
-      if (spec.id === 'space-reverb-wash' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) score += 0.23;
-      if (spec.id === 'club-vinyl-brake' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88)) { score += 0.15; }
-      if (spec.id === 'beat-gate-cut' && !(gb.bpm > ga.bpm)) { score += 0.14; }
-      if (spec.id === 'filter-stutter-drop' && !(gb.bpm > ga.bpm)) { score += bpmRatio >= 0.5 && bpmRatio <= 0.88 ? 0.10 : 0.15; }
     }
 
     if (energyDelta >= 1.5) {
@@ -2668,8 +2674,8 @@ export function chooseDjLabTransition(
       if (spec.id === 'fakeout-drop-swap') score += 0.11;
     } else if (energyDelta <= -1.5) {
       if (spec.id === 'submerge-emerge') { score += 0.22; why.push('спад энергии → подводное погружение'); }
-      if (spec.id === 'space-reverb-wash') { score += 0.22; why.push('спад энергии → атмосферный шлейф'); }
-      if (spec.id === 'club-vinyl-brake') score += 0.14;
+      if (spec.id === 'space-reverb-wash') { score += 0.15; why.push('спад энергии → атмосферный шлейф'); }
+      if (spec.id === 'club-vinyl-brake') score += 0.18;
     }
 
     if (profile === 'chill' && CHILL_BOOST_STYLES.has(spec.id)) score += 0.18;
