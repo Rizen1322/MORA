@@ -1538,6 +1538,7 @@ export class PlayerController {
   pause(): void {
     this.traceAction('pause');
     this.previewRevision++;
+    this.nextRequest = null;
     if (this.native) this.nativeCommand('pause');
     else this.post({ cmd: 'pause', paused: true });
     this.set({ status: 'paused' });
@@ -1675,6 +1676,11 @@ export class PlayerController {
       if (next !== null) await this.startAt(next, 0, reason, true);
       return;
     }
+    return this.requestTransition(immediate || this.instantNext || reason === 'dislike' ? 'skip' : 'next');
+  }
+
+  private async requestTransition(mode: 'mix' | 'next' | 'skip', style?: string): Promise<void> {
+    const intent = this.previewRevision;
     const tr = this.state.transition;
     if (tr?.active) {
       this.nextRequest = null;
@@ -1683,7 +1689,7 @@ export class PlayerController {
     }
     const cur = this.current;
     const pending = this.nextRequest;
-    if (cur && pending?.current === cur && pending.generation === this.generation && pending.revision === this.preparationRevision) {
+    if (mode !== 'mix' && cur && pending?.current === cur && pending.generation === this.generation && pending.revision === this.preparationRevision) {
       // A second press also works while planning/loading is still in flight.
       pending.quick = true;
       if (this.next) {
@@ -1705,11 +1711,11 @@ export class PlayerController {
       return;
     }
     // Repeat-one may already have the current song prepared on the spare deck.
-    // A manual Next advances the queue even though automatic playback repeats.
+    // Both Next and Mix Now advance even though automatic playback repeats.
     if (this.preparation && this.preparation.entryId !== this.state.queue[n]?.entryId) this.cancelPreparation();
     if (this.next && this.next.entry.entryId !== this.state.queue[n]?.entryId) this.invalidateNext();
     const request = { current: cur, generation: this.generation, revision: this.preparationRevision,
-      quick: immediate || this.instantNext || reason === 'dislike' || this.next?.plan.debug.requested === true || this.next?.plan.method === 'skip_fade' };
+      quick: mode === 'skip' || (mode === 'next' && (this.next?.plan.debug.requested === true || this.next?.plan.method === 'skip_fade')) };
     this.nextRequest = request;
     this.skipStreak = 0;
     const isRelevant = () => this.nextRequest === request && this.current === cur && request.generation === this.generation &&
@@ -1728,7 +1734,9 @@ export class PlayerController {
         return;
       }
       const preparedPlan = nx.plan;
-      const response = await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position);
+      const response = style
+        ? await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position, style)
+        : await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position);
       if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
       await this.finalizeRequestedPlan(cur, nx, preparedPlan, response.plan, isRelevant);
     } catch (e) {
@@ -1743,7 +1751,7 @@ export class PlayerController {
   /** Triggers an immediate bar-aligned DJ transition regardless of mixOnNext. */
   async mixNow(style?: string): Promise<void> {
     this.traceAction('nexttrack');
-    const intent = ++this.previewRevision;
+    this.previewRevision++;
     if (this.native) {
       if (desktop?.nativeMix?.command) {
         try {
@@ -1767,53 +1775,13 @@ export class PlayerController {
       return;
     }
     if (this.state.status === 'paused') {
-      this.resume();
+      // resume() starts a new playback intent. A later Pause or seek wins.
+      const resuming = this.resume();
+      const intent = this.previewRevision;
+      await resuming;
+      if (intent !== this.previewRevision || this.state.status === 'paused') return;
     }
-    const tr = this.state.transition;
-    if (tr?.active) {
-      this.nextRequest = null;
-      this.post({ cmd: 'finish', fade: 0.4 });
-      return;
-    }
-    const cur = this.current;
-    let n = this.nextIndex(true);
-    if (n === null && this.isWave()) {
-      const epoch = this.waveEpoch;
-      await this.topUpWave();
-      if (epoch !== this.waveEpoch || this.current !== cur || intent !== this.previewRevision) return;
-      n = this.nextIndex(true);
-    }
-    if (n === null) return;
-    if (!cur) {
-      await this.startAt(n, 0, 'skip');
-      return;
-    }
-    if (this.next && this.next.entry.entryId !== this.state.queue[n]?.entryId) this.invalidateNext();
-    const request = { current: cur, generation: this.generation, revision: this.preparationRevision, quick: false };
-    this.nextRequest = request;
-    this.skipStreak = 0;
-    const isRelevant = () => this.nextRequest === request && this.current === cur && request.generation === this.generation &&
-      request.revision === this.preparationRevision && !this.state.transition?.active;
-    try {
-      for (let attempt = 0; attempt < 2 && !this.next; attempt++) {
-        await this.prepareNext(true);
-        if (!isRelevant()) return;
-      }
-      const nx = this.next;
-      if (!nx || !isRelevant()) return;
-      const preparedPlan = nx.plan;
-      const response = style
-        ? await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position, style)
-        : await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position);
-      if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
-      await this.finalizeRequestedPlan(cur, nx, preparedPlan, response.plan, isRelevant);
-    } catch (e) {
-      if (!isRelevant() || !this.next) return;
-      this.notify(`Не удалось подготовить музыкальный переход: ${(e as Error).message}`, 'info');
-      this.armRequestedPlan(cur, this.next, skipPlanFrom(this.next.plan, this.state.position + 0.03));
-    } finally {
-      if (this.nextRequest === request) this.nextRequest = null;
-    }
+    return this.requestTransition('mix', style);
   }
 
   /** Replans the upcoming transition using a chosen DJ style and arms it. */

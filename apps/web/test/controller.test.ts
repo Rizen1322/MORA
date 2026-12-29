@@ -327,6 +327,40 @@ describe('playback preparation and queue changes', () => {
     expect(postMessage.mock.calls.map(([command]) => command)).toEqual([{ cmd: 'pause', paused: true }]);
   });
 
+  it('does not arm Mix Now after audio startup fails or a newer Pause cancels it', async () => {
+    const { controller, h, postMessage } = setup();
+    const unlocking = deferred<void>();
+    vi.spyOn(h, 'ensureEngine').mockRejectedValueOnce(Error('blocked')).mockReturnValueOnce(unlocking.promise);
+    cleanups.push(() => { if (h.saveTimer) clearTimeout(h.saveTimer); });
+    controller.pause();
+    await controller.mixNow();
+    expect(api.prepare).not.toHaveBeenCalled();
+    const pending = controller.mixNow();
+    controller.pause();
+    unlocking.resolve();
+    await pending;
+    expect(controller.state.status).toBe('paused');
+    expect(api.mixNow).not.toHaveBeenCalled();
+    expect(postMessage.mock.calls.map(([cmd]) => cmd.cmd)).toEqual(['pause', 'pause']);
+  });
+
+  it('keeps the queued plan when Pause supersedes a pending Mix Now response', async () => {
+    const { controller, h, postMessage } = setup();
+    cleanups.push(() => { if (h.saveTimer) clearTimeout(h.saveTimer); });
+    await h.prepareNext();
+    const plan = h.next!.plan;
+    const mixing = deferred<ReturnType<typeof requested>>();
+    vi.mocked(api.mixNow).mockReturnValueOnce(mixing.promise);
+    const pending = controller.mixNow();
+    expect(api.mixNow).toHaveBeenCalledOnce();
+    controller.pause();
+    postMessage.mockClear();
+    mixing.resolve(requested('b', 0));
+    await pending;
+    expect(h.next!.plan).toBe(plan);
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
   it('reports engine failures from playback controls and ignores a failure superseded by Pause', async () => {
     const { controller, h, postMessage } = setup();
     const notify = (controller as unknown as { notify: ReturnType<typeof vi.fn> }).notify;
@@ -675,6 +709,19 @@ describe('playback preparation and queue changes', () => {
     expect(api.mixNow).toHaveBeenCalledTimes(1);
   });
 
+  it('lets Next shorten Mix Now while the second deck is still loading', async () => {
+    const { controller, h } = setup();
+    const preparing = deferred<ReturnType<typeof pair>>();
+    vi.mocked(api.plan).mockReturnValueOnce(preparing.promise);
+    const first = controller.mixNow();
+    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledOnce());
+    await controller.nextTrack();
+    preparing.resolve(pair('b'));
+    await first;
+    expect(h.next!.plan.method).toBe('skip_fade');
+    expect(api.mixNow).not.toHaveBeenCalled();
+  });
+
   it('stages a changed entry before arming and retimes the transition after PCM arrives', async () => {
     const { controller, h, postMessage } = setup();
     await h.prepareNext();
@@ -924,6 +971,21 @@ describe('playback preparation and queue changes', () => {
     await controller.nextTrack();
     expect(h.next!.entry.trackId).toBe('b');
     expect(api.mixNow).toHaveBeenCalledWith('a', 'b', 0);
+    expect(controller.state.repeat).toBe('one');
+  });
+
+  it('replaces an in-flight repeat-one preload with the next entry for Mix Now', async () => {
+    const { controller, h } = setup();
+    controller.state.repeat = 'one';
+    const preparing = deferred<ReturnType<typeof pair>>();
+    vi.mocked(api.plan).mockReturnValueOnce(preparing.promise);
+    const repeat = h.prepareNext();
+    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledOnce());
+    const mixing = controller.mixNow('club-beatmatch-blend');
+    preparing.resolve(pair('a'));
+    await Promise.all([repeat, mixing]);
+    expect(api.mixNow).toHaveBeenCalledWith('a', 'b', 0, 'club-beatmatch-blend');
+    expect(h.next!.entry.trackId).toBe('b');
     expect(controller.state.repeat).toBe('one');
   });
 
@@ -1608,6 +1670,16 @@ describe('continuous wave reservoir', () => {
     await controller.nextTrack();
     await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('d'));
     expect(api.yandexWave).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes and executes Mix Now after replenishing a paused wave', async () => {
+    const { controller, h } = waveSetup(true);
+    controller.state = { ...controller.state, queue: controller.state.queue.slice(0, 1), status: 'paused' };
+    vi.spyOn(h, 'ensureEngine').mockResolvedValue(undefined);
+    vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d', 'e', 'f', 'g']));
+    await controller.mixNow('club-beatmatch-blend');
+    expect(controller.state.status).toBe('playing');
+    expect(api.mixNow).toHaveBeenCalledWith('a', 'd', 0, 'club-beatmatch-blend');
   });
 
   it('keeps retrying after the last track ends and automatically starts the new reserve', async () => {
