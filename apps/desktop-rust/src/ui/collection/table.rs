@@ -39,7 +39,7 @@ struct Columns {
 fn camelot_compatible(a: &str, b: &str) -> bool {
     let parse = |s: &str| -> Option<(u8, char)> {
         let s = s.trim();
-        let (num, mode) = s.split_at(s.len().checked_sub(1)?);
+        let (num, mode) = s.split_at_checked(s.len().checked_sub(1)?)?;
         let n = num.parse::<u8>().ok()?;
         let m = mode.chars().next()?.to_ascii_uppercase();
         ((1..=12).contains(&n) && (m == 'A' || m == 'B')).then_some((n, m))
@@ -704,6 +704,16 @@ impl Mora {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_match_ignores_invalid_metadata() {
+        assert!(camelot_compatible("12A", "1a"));
+        assert!(camelot_compatible(" 8B ", "8A"));
+        for invalid in ["8А", "C♯", "🎵", "", "13A"] {
+            assert!(!camelot_compatible(invalid, "8A"));
+            assert!(!camelot_compatible("8A", invalid));
+        }
+    }
 
     #[test]
     fn track_columns_follow_available_width_and_visibility() {
