@@ -34,6 +34,7 @@ impl<'a> Deck<'a> {
         let len = n(t, "duration");
         let duration = n(an, "duration");
         if t["mixingAllowed"] != true
+            || grid_trust(an)["trusted"] != true
             || ![start, end, rate, body, len, duration]
                 .iter()
                 .all(|v| v.is_finite())
@@ -344,8 +345,7 @@ impl<'a> Deck<'a> {
         let i = ((v.len() - 1) as f64 * 0.72).floor() as usize;
         *v.select_nth_unstable_by(i, f64::total_cmp).1
     }
-    pub fn drop_entry(&self, bars: &[f64], skip: f64) -> Option<(f64, f64, f64, bool)> {
-        let bar = self.bar();
+    pub fn drop_entry(&self, bars: &[f64], skip: f64, bar: f64) -> Option<(f64, f64, f64, bool)> {
         let min = self.start + (1.6 * bar).max(2.2);
         let max = (self.end - 4. * bar).min(self.start + (skip + 24.).max(24.));
         if skip >= 4. {
@@ -359,7 +359,10 @@ impl<'a> Deck<'a> {
                 {
                     for &pre in bars {
                         let entry = r3(t - pre * bar);
-                        if entry >= self.start + 0.05 && self.rms(entry, t) >= self.body - 13.5 {
+                        if entry >= self.start + 0.05
+                            && entry <= self.start + skip + 0.001
+                            && self.rms(entry, t) >= self.body - 13.5
+                        {
                             return Some((entry, t, pre, true));
                         }
                     }
@@ -367,8 +370,8 @@ impl<'a> Deck<'a> {
             }
         }
         let pre = bars[0];
-        let entry = self.entry(pre * bar, skip)?.entry;
-        Some((entry, r3(entry + pre * bar), pre, false))
+        let cue = self.entry(pre * bar, skip)?;
+        Some((cue.entry, r3(cue.first + pre * bar), pre, false))
     }
     pub fn bed(&self, bars: f64, skip: f64, quiet: bool) -> Option<f64> {
         let len = bars.max(2.) * self.bar();

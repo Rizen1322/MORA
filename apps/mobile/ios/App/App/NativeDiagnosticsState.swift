@@ -196,7 +196,7 @@ final class NativeDiagnosticsState {
 
     private static func method(_ value: String, djStyle: String = "") -> String {
         let djNames = [
-            "club-beatmatch-blend": "Клубный битматч",
+            "club-beatmatch-blend": "Классический битматч",
             "club-loop-roll": "Луп-ролл",
             "club-echo-drop": "Эхо-дроп",
             "club-slowing-echo": "Замедляющееся эхо",

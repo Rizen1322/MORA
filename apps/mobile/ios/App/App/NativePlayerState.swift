@@ -117,7 +117,7 @@ struct NativePlayerState: Equatable {
     static func styleDisplayName(_ item: [String: Any]) -> String {
         let djStyle = djStyleId(item) ?? ""
         let djNames = [
-            "club-beatmatch-blend": "Клубный битматч",
+            "club-beatmatch-blend": "Классический битматч",
             "club-loop-roll": "Луп-ролл",
             "club-echo-drop": "Эхо-дроп",
             "club-slowing-echo": "Замедляющееся эхо",

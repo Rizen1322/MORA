@@ -128,9 +128,17 @@ impl Lanes {
     }
     pub fn warm(&mut self, beat: f64, pickup: f64, depth: f64, open: f64, gain: f64) {
         let span = self.duration - self.delay;
-        let reach = span.min(pickup.max(gain * beat));
         let end = span.min(pickup + open * beat);
-        let mut p = smooth(0., reach, sin_up);
+        let mut p = if pickup > 0.02 {
+            smooth(0., pickup.min(span), sin_up)
+        } else {
+            // With no preroll, let the transient through before the slower swell.
+            let mut onset = vec![[0., 0.]];
+            onset.extend(smooth(0.012, span.min(gain * beat), |u| {
+                0.4 + 0.6 * sin_up(u)
+            }));
+            onset
+        };
         p.push([span, 1.]);
         self.set("B", "gain", p);
         let mut p = vec![[0., depth], [pickup, depth]];
@@ -155,17 +163,13 @@ impl Lanes {
         self.set(
             "B",
             "low",
-            [
-                [0., 0.],
-                [b, 0.],
-                [span.max(0.02).min(b + cut), 1.],
-                [span, 1.],
-            ],
+            [[0., 0.], [(b - cut).max(0.), 0.], [b, 1.], [span, 1.]],
         );
     }
 }
 pub(super) struct Glide {
-    span: f64,
+    pub span: f64,
+    pickup: f64,
     ratio: f64,
     pub duration: f64,
     pub swap: f64,
@@ -173,7 +177,10 @@ pub(super) struct Glide {
 }
 impl Glide {
     pub fn new(bars: f64, beat: f64, ratio: f64) -> Self {
-        let span = bars * 4. * beat;
+        Self::with_pickup(bars, beat, ratio, 0.)
+    }
+    pub fn with_pickup(bars: f64, beat: f64, ratio: f64, pickup: f64) -> Self {
+        let span = bars * 4. * beat + pickup;
         let avg = if (ratio - 1.).abs() > 0.0001 {
             (1. + 1. / ratio) / 2.
         } else {
@@ -181,12 +188,13 @@ impl Glide {
         };
         let mut g = Self {
             span,
+            pickup,
             ratio,
             duration: r3(span / avg),
             swap: 0.,
             beat,
         };
-        g.swap = r3(g.time(span / 2.));
+        g.swap = r3(g.time(bars * 2. * beat));
         g.beat = beat / g.rate(g.swap);
         g
     }
@@ -199,7 +207,9 @@ impl Glide {
         }
         1. + (1. / self.ratio - 1.) * smoothstep((t / self.duration).clamp(0., 1.))
     }
+    // Musical offsets start at the first downbeat, after any preserved pickup.
     pub fn time(&self, x: f64) -> f64 {
+        let x = x + self.pickup;
         if !self.active() {
             return x.clamp(0., self.duration);
         }

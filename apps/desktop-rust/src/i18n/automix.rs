@@ -14,7 +14,9 @@ pub fn label(text: &str) -> &str {
 #[rustfmt::skip]
 fn english(text: &str) -> &str {
     match text {
+        "Классический битматч" => "Classic beatmatch",
         "Клубный beatmatch-blend" => "Club beatmatch blend",
+        "Треки плавно сходятся по темпу. При включённой передаче частот бас переходит за одну долю, а первый трек затихает за два такта." => "The tempos gradually align. With frequency handoff enabled, the bass crosses over in one beat and the first track fades out over two bars.",
         "Кроссовер 250 Гц, моно-бас <120 Гц, мгновенная смена баса с 1/8-долевой паузой, M/S-карман для вокала и резонансный HPF + реверб-шлейф на выходе." => "250 Hz crossover, mono bass below 120 Hz, a bass swap with a 1/8-beat pause, M/S space for vocals and a resonant high-pass filter with a reverb tail.",
         "Виниловый тормоз + реверб-хвост" => "Vinyl brake + reverb tail",
         "Экспоненциальный tape-stop тормоз A (1–1.5 доли) в короткий реверб-шлейф, переходящий в сильную долю B." => "Deck A slows like a tape stop over 1–1.5 beats, leaving a short reverb tail into B's downbeat.",
@@ -45,6 +47,7 @@ fn english(text: &str) -> &str {
         "Фильтр-чоппер" => "Filter chop",
         "Фильтр и громкость A пульсируют по полдоли в последнем такте. B выходит на передний план в сильную долю." => "A's filter and volume pulse every half beat in the last bar. B takes over on the downbeat.",
         "Разгон темпа (Pitch-Ride)" => "Tempo ramp (Pitch-Ride)",
+        "Общий темп плавно меняется от A к B в пределах заданного лимита (4–14%). Бас переходит в середине фразы." => "Both tracks glide from A’s tempo to B’s within the selected limit (4–14%). The bass changes hands halfway through the phrase.",
         "Плавное совместное ведение темпа от BPM A к BPM B (4–18%) со сменой баса в середине фразы." => "Both tracks glide from A's tempo to B's (4–18%), with a bass swap halfway through the phrase.",
         "Райзер-дроп" => "Riser drop",
         "Нарастающий HPF + NoiseRiser и 1/4-долевой вдох на A с мгновенным раскрытием дропа B вверх по темпу или энергии." => "A rising high-pass filter and noise build to a quarter-beat pause on A, then B drops at a higher tempo or energy level.",

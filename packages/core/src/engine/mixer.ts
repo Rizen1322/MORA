@@ -1335,9 +1335,7 @@ export class MixerCore {
       d.clubIsoBlend = blend;
     }
     d.filter.processBlock(bl, br, len, from[6], to[6]);
-    if (from[8] > 0 || to[8] > 0 || d.midPocket.monoBassBelowHz > 0) {
-      d.midPocket.processBlock(bl, br, len, from[8], to[8]);
-    }
+    d.midPocket.processBlock(bl, br, len, from[8], to[8]);
     if (role === 'A' && this.gaterActive) {
       d.gater.processBlock(bl, br, len, from[9], to[9]);
     }

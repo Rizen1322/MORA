@@ -169,7 +169,7 @@ struct NativeSettingsState {
     ]
 
     static let djStyles: [(id: String, name: String, category: String, description: String)] = [
-        ("club-beatmatch-blend", "Клубный beatmatch-blend", "Классика", "Кроссовер 250 Гц, моно-бас и смена баса в долю."),
+        ("club-beatmatch-blend", "Классический битматч", "Классика", "Плавное сведение по темпу с передачей баса за одну долю."),
         ("club-loop-roll", "Клубный loop-roll (1 → 1/16)", "Классика", "Сужающийся луп A под HPF и NoiseRiser перед входом B."),
         ("club-echo-drop", "Клубный echo-drop", "Классика", "Пинг-понг эхо с сайдчейн-дакингом от бочки B."),
         ("club-slowing-echo", "Замедляющееся эхо", "Классика", "Повторы эха растягиваются при входе B через фильтр."),

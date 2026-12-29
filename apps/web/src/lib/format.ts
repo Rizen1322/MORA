@@ -61,7 +61,7 @@ export const METHOD_LABEL: Record<string, string> = {
 };
 
 export const DJ_LAB_STYLE_LABEL: Record<string, string> = {
-  'club-beatmatch-blend': 'Клубный битматч',
+  'club-beatmatch-blend': 'Классический битматч',
   'club-vinyl-brake': 'Виниловый тормоз',
   'fakeout-drop-swap': 'Фейкаут-дроп',
   'space-reverb-wash': 'Реверб-фриз',

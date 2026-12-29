@@ -199,6 +199,24 @@ describe('TransitionReverb', () => {
 });
 
 describe('MidSideVocalPocket', () => {
+  it('releases mono bass over several blocks without clicking on the stereo return', () => {
+    const pocket = new MidSideVocalPocket(SR);
+    const n = Math.round(SR / 10);
+    const l = Float32Array.from({ length: 2 * n }, (_, i) => 0.3 * Math.cos(2 * Math.PI * 50 * i / SR));
+    const r = Float32Array.from(l, x => -x);
+    const original = l.slice();
+    pocket.setMonoBassBelowHz(120);
+    pocket.processBlock(l, r, n, 0, 0);
+    expect(Math.abs(l[n - 1])).toBeLessThan(0.1);
+    pocket.setMonoBassBelowHz(0);
+    for (let i = n; i < l.length; i += 128) {
+      pocket.processBlock(l.subarray(i), r.subarray(i), Math.min(128, l.length - i), 0, 0);
+    }
+    const step = l.reduce((max, x, i) => i ? Math.max(max, Math.abs(x - l[i - 1])) : 0, 0);
+    expect(step).toBeLessThan(0.003);
+    expect(maxAbsDiff(l.subarray(n + SR / 50), original.subarray(n + SR / 50))).toBe(0);
+  });
+
   it('carves 1200 Hz in Mid only without touching Side, and monoizes sub-bass below monoBassBelowHz', () => {
     const pocket = new MidSideVocalPocket(SR);
     const n = 8192;
@@ -330,6 +348,20 @@ describe('Resonant StereoSweep & upgraded Echo & Limiter softClipMaster', () => 
     expect(rms(outL, delay, delay + 400)).toBeGreaterThan(rms(outR, delay, delay + 400) * 5);
     // 2nd repeat (around 2*delay..2*delay+400): bounces to R
     expect(rms(outR, delay * 2, delay * 2 + 400)).toBeGreaterThan(rms(outL, delay * 2, delay * 2 + 400) * 5);
+  });
+
+  it('switches soft clipping on loud bass without a jump or overshoot', () => {
+    const n = SR / 10;
+    const lim = new Limiter(SR);
+    const l = Float32Array.from({ length: 3 * n }, (_, i) => 1.3 * Math.cos(2 * Math.PI * 50 * i / SR));
+    const r = l.slice();
+    for (let j = 0; j < 3; j++) {
+      lim.setSoftClip(j === 1);
+      lim.processBlock(l, r, j * n, (j + 1) * n);
+    }
+    const step = l.reduce((max, x, i) => i >= n / 2 ? Math.max(max, Math.abs(x - l[i - 1])) : 0, 0);
+    expect(step).toBeLessThan(0.01);
+    expect(peakAbs(l, r)).toBeLessThanOrEqual(lim.threshold + 1e-5);
   });
 
   it('Limiter softClipMaster bounds peaks <= threshold and recovers faster from short transients than sustained', () => {

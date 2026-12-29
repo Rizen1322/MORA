@@ -1,6 +1,6 @@
 //! DJ Lab transition planner. Validate and measure the pair once, then try
 //! compatible styles before letting the director rank their automation.
-use super::{common::*, normalization_gain, tempo_relation};
+use super::{common::*, grid_trust, normalization_gain, tempo_relation};
 use serde_json::{Value, json};
 
 mod automation;
@@ -67,6 +67,21 @@ impl<'a> Pair<'a> {
     fn handoffs(&self, lead: f64, tail: f64) -> Vec<f64> {
         self.a.handoffs(lead, tail, self.preferred)
     }
+    fn locked_entry(&self, bars: f64, matched: bool) -> Option<(Entry, Glide, f64)> {
+        let ratio = if matched { self.ratio } else { 1. };
+        let len = bars * self.a.bar() * ratio;
+        if len + 2. >= self.b.end - self.b.start {
+            return None;
+        }
+        let cue = self.b.entry(len, self.max_skip)?;
+        let pickup = if matched { cue.pickup / ratio } else { 0. };
+        let g = Glide::with_pickup(bars, self.a.beat, ratio, pickup);
+        if g.duration > self.max_blend.min(48.) || cue.entry + g.span * ratio > self.b.end {
+            return None;
+        }
+        let t = self.handoffs(g.span, 0.05).into_iter().next()?;
+        Some((cue, g, t))
+    }
     fn conf_a(&self) -> f64 {
         n(&self.a.an["beat"], "downbeatConfidence")
     }
@@ -110,10 +125,24 @@ impl<'a> Pair<'a> {
         let a = &self.a;
         let b = &self.b;
         let revision = match style {
-            id if id.starts_with("spotify-") => "djlab-spotify-v1",
-            "club-beatmatch-blend" | "double-drop" => "djlab-v-next",
-            "slam-on-the-one" => "djlab-v6",
-            "space-reverb-wash" | "beat-gate-cut" => "djlab-v5",
+            "club-beatmatch-blend" if self.settings["eqHandoff"] == false => {
+                "djlab-classic-flat-v1"
+            }
+            "club-beatmatch-blend" => "djlab-classic-v1",
+            id if id.starts_with("spotify-") => "djlab-spotify-v2",
+            "double-drop"
+            | "teaser-stabs"
+            | "cross-filter-x-swap"
+            | "sidechain-pump-blend"
+            | "eq-ghost-blend"
+            | "submerge-emerge"
+            | "half-double-gearshift"
+            | "tempo-ladder-ride"
+            | "slam-on-the-one"
+            | "club-vinyl-brake"
+            | "space-reverb-wash"
+            | "fakeout-drop-swap" => "djlab-v7",
+            "beat-gate-cut" => "djlab-v5",
             "filter-stutter-drop" | "beat-gate-vocal-first" | "beat-gate-beat-first" => "djlab-v4",
             _ => "djlab-v3",
         };

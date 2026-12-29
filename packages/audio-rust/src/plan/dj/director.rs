@@ -172,7 +172,9 @@ impl Pair<'_> {
                     "spotify-diagonal-rise" => (0.34, "Spotify Diagonal Rise"),
                     "spotify-4bar-s-drop" => (0.34, "Spotify 4-Bar S-Curve Drop"),
                     "spotify-zigzag-weave" => (0.33, "Spotify Zigzag Mid Weave"),
-                    "club-beatmatch-blend" => (0.31, "гармоничное сведение"),
+                    "club-beatmatch-blend" => {
+                        (if drop { 0.31 } else { 0.35 }, "гармоничное сведение")
+                    }
                     "eq-ghost-blend" => (0.30, "призрачная ротация EQ в тональности"),
                     "phrase-bass-relay" => (
                         0.30,
@@ -295,6 +297,9 @@ pub fn choose(input: &Value) -> Option<Value> {
             p["debug"]["djLab"]["directorReasons"] = json!(["выбрано вручную"]);
             return Some(p);
         }
+    }
+    if settings["eqHandoff"] == false {
+        return None;
     }
     let profile = s(settings, "djProfile");
     let drop = !arr(&b.dj["drops"]).is_empty()

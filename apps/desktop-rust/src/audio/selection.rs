@@ -116,7 +116,10 @@ fn creative(input: &mut Value, base: &Value) -> Option<Value> {
     let preferred = input["preferredStyle"].is_string();
     if s["enabled"] != true
         || (!preferred
-            && (s["djPhrasing"] == false || s["entryMode"] == "preserve" || s["style"] == "smooth"))
+            && (s["djPhrasing"] == false
+                || s["eqHandoff"] == false
+                || s["entryMode"] == "preserve"
+                || s["style"] == "smooth"))
         || base["debug"]["processingAllowed"] == false
         || !base["debug"]["reviewedTransition"].is_null()
         || !base["vocalA"].is_null()
@@ -196,12 +199,8 @@ fn requested(input: &mut Value) -> Option<Value> {
     let position = n(input, "position");
     let mut try_dj = |target: f64| {
         input["preferredHandoffA"] = json!(target);
-        if preferred {
-            input["style"] = input["preferredStyle"].clone();
-            dj::plan(input)
-        } else {
-            dj::choose(input)
-        }
+        dj::choose(input)
+            .filter(|p| !preferred || p["debug"]["djLab"]["style"] == input["preferredStyle"])
     };
     let mut p = try_dj(position + 4.)?;
     let exit = n(&p, "aExit");
@@ -210,9 +209,6 @@ fn requested(input: &mut Value) -> Option<Value> {
     }
     if !(position - 0.25..=position + 12.).contains(&n(&p, "aExit")) {
         return None;
-    }
-    if preferred {
-        p["debug"]["djLab"]["directorReasons"] = json!(["выбрано вручную"]);
     }
     p["debug"]["requested"] = json!(true);
     p["debug"]["mixNow"] = json!(true);
@@ -283,6 +279,34 @@ pub fn choose(mut input: Value, a: &Pcm, b: &Pcm) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_and_requested_blends_respect_eq_and_the_saved_style() {
+        let style = "club-beatmatch-blend";
+        let track = |id| {
+            let down: Vec<_> = (0..64).step_by(2).collect();
+            json!({"id":id, "mixingAllowed":true, "duration":64, "analysis":{
+                "duration":64, "audibleStart":0, "audibleEnd":64, "bodyRmsDb":-16,
+                "beat":{"period":0.5,"bpm":120,"confidence":0.95,"downbeatConfidence":0.9,
+                    "stable":true,"jitterMs":2,"downbeats":down},
+                "curves":{"rate":1,"rmsDb":vec![-16;64],"lowDb":vec![-19;64],
+                    "midDb":vec![-22;64],"highDb":vec![-24;64],"midDensity":vec![0.1;64]}
+            }})
+        };
+        let mut input = json!({"from":track("A"), "to":track("B"), "position":12,
+            "settings":{"enabled":true,"eqHandoff":false,"maxBlendSeconds":32,"maxStretchPercent":12}});
+        let base = json!({"method":"beatmatch_blend"});
+        assert!(creative(&mut input, &base).is_none());
+        assert!(requested(&mut input).is_none());
+        input["preferredStyle"] = json!(style);
+        for p in [creative(&mut input, &base), requested(&mut input)] {
+            let p = p.unwrap();
+            assert_eq!(p["debug"]["djLab"]["style"], style);
+            assert_eq!(p["automation"].as_array().unwrap().len(), 2);
+        }
+        input["settings"]["disabledDjStyles"] = json!([style]);
+        assert!(requested(&mut input).is_none());
+    }
+
     #[test]
     fn render_only_changes_winner_inside_musical_and_technical_limits() {
         let base = json!({"duration":10,"debug":{}});

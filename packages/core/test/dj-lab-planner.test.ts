@@ -181,11 +181,18 @@ describe('DJ Lab Planner', () => {
     { style: 'spotify-zigzag-weave', getA: houseA, getB: technoB },
   ];
 
+  // The 105 → 118 BPM fixture needs about 12.38% stretch, above the 12% default.
+  const renderSettings = (style: DjLabStyleId) =>
+    style === 'tempo-ladder-ride' ? { ...DEFAULT_AUTOMIX_SETTINGS, maxStretchPercent: 14 } : DEFAULT_AUTOMIX_SETTINGS;
+
   for (const { style, getA, getB } of stylePairs) {
     it(`${style}: builds valid armed plan and renders cleanly offline`, () => {
       const fxA = getA();
       const fxB = getB();
-      const plan = planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, style);
+      if (style === 'tempo-ladder-ride') {
+        expect(planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, style)).toBeNull();
+      }
+      const plan = planDjLabTransition(fxA.track, fxB.track, renderSettings(style), style);
       expect(plan).not.toBeNull();
       if (!plan) return;
 
@@ -320,8 +327,8 @@ describe('DJ Lab Planner', () => {
     }
 
     for (const { style, getA, getB } of stylePairs) {
-      const plan = planDjLabTransition(getA().track, getB().track, DEFAULT_AUTOMIX_SETTINGS, style)!;
-      expect(plan).not.toBeNull();
+      const plan = planDjLabTransition(getA().track, getB().track, renderSettings(style), style)!;
+      expect(plan, style).not.toBeNull();
       const bGain = plan.automation.find((l) => l.deck === 'B' && l.lane === 'gain');
       if (bGain) {
         expect(bGain.points[0]).toEqual([0, 0]);
@@ -491,6 +498,53 @@ describe('DJ Lab Planner', () => {
     expect(bfGateA.points.find(([t]) => t === beatFirst.swapAt)?.[1]).toBeGreaterThanOrEqual(0.9);
   });
 
+  it('does not reintroduce a beat grid already rejected by the repetition check', () => {
+    const a = creativeTrack('unsafe-a'), b = creativeTrack('unsafe-b');
+    b.analysis!.structure = { gridCheck: { periodHint: { bpm: 90, share: 0.8 } } } as TrackAnalysis['structure'];
+    expect(planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-beatmatch-blend')).toBeNull();
+    expect(chooseDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS)).toBeNull();
+  });
+
+  it('restores the classic blend under the saved style ID', () => {
+    const a = creativeTrack('classic-a'), b = creativeTrack('classic-b');
+    const p = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-beatmatch-blend')!;
+    expect(p.djDsp).toBeUndefined();
+    expect(p.reverb).toBeUndefined();
+    expect(p.automation.find(l => l.deck === 'B' && l.lane === 'gain')!.points).toContainEqual([4, 0.707]);
+    expect(p.automation.find(l => l.deck === 'A' && l.lane === 'gain')!.points).toContainEqual([12, 1]);
+    expect(p.automation.find(l => l.deck === 'B' && l.lane === 'low')!.points).toContainEqual([7.75, 0]);
+    expect(p.automation.find(l => l.deck === 'B' && l.lane === 'low')!.points).toContainEqual([8.25, 1]);
+    const plain = planDjLabTransition(a, b, { ...DEFAULT_AUTOMIX_SETTINGS, eqHandoff: false }, 'club-beatmatch-blend')!;
+    expect(plain.automation.map(l => l.lane)).toEqual(['gain', 'gain']);
+  });
+
+  it('keeps the pickup and brings the incoming bass to full gain on the shared downbeat', () => {
+    const a = creativeTrack('pickup-a'), b = creativeTrack('pickup-b');
+    b.analysis!.audibleStart = 1.783;
+    const settings = { ...DEFAULT_AUTOMIX_SETTINGS, entryMode: 'preserve' as const };
+    for (const style of ['eq-ghost-blend', 'cross-filter-x-swap', 'spotify-4bar-s-drop', 'submerge-emerge'] as const) {
+      const p = planDjLabTransition(a, b, settings, style)!;
+      expect(p.bEntry).toBe(1.783);
+      expect((p.aExit + p.swapAt) / 2).toBeCloseTo(Math.round((p.aExit + p.swapAt) / 2), 3);
+      expect((p.bEntry + p.swapAt) / 2).toBeCloseTo(Math.round((p.bEntry + p.swapAt) / 2), 3);
+      expect(p.automation.find(l => l.deck === 'B' && l.lane === 'low')!.points).toContainEqual([p.swapAt, 1]);
+    }
+  });
+
+  it('respects the stretch and intro skip budgets for bridges and drop mixes', () => {
+    const a = creativeTrack('caps-a', 120), b = creativeTrack('caps-b', 128);
+    const settings = { ...DEFAULT_AUTOMIX_SETTINGS, maxStretchPercent: 4, maxEntrySkipSeconds: 4 };
+    expect(planDjLabTransition(a, b, settings, 'tempo-ladder-ride')).toBeNull();
+    for (const db of ['rmsDb', 'lowDb', 'midDb', 'highDb'] as const) {
+      const levels = b.analysis!.curves[db];
+      levels.fill(levels[0] - 10, 0, 15 * CURVE_RATE);
+    }
+    for (const style of ['spotify-4bar-s-drop', 'spotify-drop-lock', 'spotify-diagonal-rise'] as const) {
+      const p = planDjLabTransition(a, b, { ...settings, maxStretchPercent: 12 }, style)!;
+      expect(p.bEntry).toBeLessThanOrEqual(4);
+    }
+  });
+
   it('aligns dry cuts to measured phrases and gives a short, audible pickup its own space', () => {
     const a = creativeTrack('phrase-a'), b = creativeTrack('phrase-b');
     const settings = { ...DEFAULT_AUTOMIX_SETTINGS, entryMode: 'preserve' as const };
@@ -557,6 +611,8 @@ describe('DJ Lab Planner', () => {
       const gain = plan.automation.find(l => l.deck === 'B' && l.lane === 'gain')!;
       const filter = plan.automation.find(l => l.deck === 'B' && l.lane === 'filter')!;
       expect(gain.points[0]).toEqual([0, 0]);
+      const onset = gain.points.find(([t, value]) => t <= 0.02 && value >= 0.3);
+      expect(onset).toBeDefined();
       const attack = gain.points.find(([, value]) => value === 1)![0];
       expect(attack).toBeGreaterThan(0.2);
       expect(filter.points[0][1]).toBeLessThan(0);

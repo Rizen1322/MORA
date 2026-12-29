@@ -18,16 +18,11 @@ impl Pair<'_> {
             _ => &[8., 16., 4.],
         };
         for &bars in sizes {
-            let native = bars * bar;
-            let len = native * self.ratio;
-            if native / ((1. + 1. / self.ratio) / 2.) > self.max_blend.min(48.)
-                || len + 2. >= b.end - b.start
-            {
-                continue;
-            }
-            let Some(c) = b.entry(len, self.max_skip) else {
+            let Some((c, g, t)) = self.locked_entry(bars, true) else {
                 continue;
             };
+            let native = g.span;
+            let len = native * self.ratio;
             if relay
                 && (c.pickup > 0.005
                     || !b.down.iter().any(|t| (t - c.entry).abs() <= 0.005)
@@ -35,14 +30,6 @@ impl Pair<'_> {
             {
                 continue;
             }
-            let Some(t) = self
-                .handoffs(native, 0.05)
-                .into_iter()
-                .find(|&x| x - native >= a.start + 0.02 && x - native + native <= a.end)
-            else {
-                continue;
-            };
-            let g = Glide::new(bars, a.beat, self.ratio);
             let (d, swap, beat) = (g.duration, g.swap, g.beat);
             let mut p = self.base(
                 id,
@@ -55,11 +42,53 @@ impl Pair<'_> {
             );
             self.align(&mut p, &g, bars * 4., t);
             p["entrySelection"] = self.cue(c);
-            p["djDsp"] = json!({"clubCrossoverHz":250,"monoBassBelowHz":120,"softClipMaster":true});
             let mut l = Lanes::new(d, 0.);
             let dense = b.vocal(c.entry, c.entry + len) >= 0.35
                 || b.measure("midDensity", c.entry, c.entry + len) >= 0.35
                 || key < 0.5;
+            // The original beatmatch recipe keeps the treble and mids moving
+            // independently, with a one-beat bass exchange and a two-bar exit.
+            if id == "club-beatmatch-blend" {
+                if self.settings["eqHandoff"] == false {
+                    l.set("A", "gain", curve(0., d, cos_down, 12));
+                    l.set("B", "gain", curve(0., d, sin_up, 12));
+                } else {
+                    let fade = swap.max(g.time((bars - 2.) * bar));
+                    l.set("B", "gain", smooth(0., swap, sin_up));
+                    l.set("A", "gain", smooth(fade, d, cos_down));
+                    let (lo, hi) = (swap - beat / 2., swap + beat / 2.);
+                    l.set("A", "low", [[lo, 1.], [hi, 0.]]);
+                    l.set("B", "low", [[lo, 0.], [hi, 1.]]);
+                    l.set(
+                        "B",
+                        "high",
+                        smooth(0., swap, |u| 0.25 + 0.75 * smoothstep(u)),
+                    );
+                    l.set("A", "high", smooth(swap, d, |u| 1. - 0.75 * smoothstep(u)));
+                    let mid = if dense { 0.18 } else { 0.4 };
+                    let end = g.time((bars / 2. + 2.) * bar);
+                    if key < 0.5 {
+                        let start = swap - beat;
+                        l.set(
+                            "B",
+                            "mid",
+                            smooth(start, swap + beat, |u| mid + (1. - mid) * sin_up(u)),
+                        );
+                        l.set("A", "mid", smooth(start, end, |u| 0.2 + 0.8 * cos_down(u)));
+                    } else {
+                        l.set(
+                            "B",
+                            "mid",
+                            smooth(0., swap, |u| mid + (1. - mid) * smoothstep(u)),
+                        );
+                        let duck = if dense { 0.8 } else { 0.55 };
+                        l.set("A", "mid", smooth(swap, end, |u| 1. - duck * smoothstep(u)));
+                    }
+                }
+                let confidence = 0.8 + 0.12 * key + if g.active() { 0. } else { 0.04 };
+                return finish(p, l, r3(confidence));
+            }
+            p["djDsp"] = json!({"clubCrossoverHz":250,"monoBassBelowHz":120,"softClipMaster":true});
             let fade = d.min(swap + 2.5 * bar);
             if relay {
                 let end = g.time(bar);
@@ -102,68 +131,6 @@ impl Pair<'_> {
                 }
             };
             let confidence = match id {
-                "club-beatmatch-blend" => {
-                    let start = swap.max(fade - bar);
-                    p["djDsp"]["filterQ"] = json!({"A":1.35});
-                    p["reverb"] = json!({"decay":0.65,"highpassHz":340,"damp":0.35,"clearAt":d,"sidechainDuck":0.30});
-                    l.set("A", "gain", smooth(swap, fade, cos_down));
-                    let ramp = (beat * 0.12).min(0.055);
-                    l.set(
-                        "A",
-                        "low",
-                        [
-                            [0., 1.],
-                            [swap - ramp, 1.],
-                            [swap, 0.42],
-                            [swap + ramp, 0.],
-                            [d, 0.],
-                        ],
-                    );
-                    l.set(
-                        "B",
-                        "low",
-                        [
-                            [0., 0.],
-                            [swap - ramp, 0.],
-                            [swap, 0.58],
-                            [swap + ramp, 1.],
-                            [d, 1.],
-                        ],
-                    );
-                    l.set(
-                        "B",
-                        "high",
-                        smooth(0., d.min(swap + 0.5 * beat), |u| {
-                            0.58 + 0.42 * smoothstep(u)
-                        }),
-                    );
-                    l.set(
-                        "A",
-                        "high",
-                        smooth(swap, fade, |u| 1. - 0.5 * smoothstep(u)),
-                    );
-                    l.set(
-                        "B",
-                        "mid",
-                        smooth(0., d.min(swap + beat), |u| 0.78 + 0.22 * smoothstep(u)),
-                    );
-                    l.set(
-                        "A",
-                        "mid",
-                        smooth(swap, fade, |u| 1. - 0.45 * smoothstep(u)),
-                    );
-                    pocket(&mut l);
-                    l.set("A", "filter", smooth(swap, fade, |u| 0.35 * smoothstep(u)));
-                    let mut rev = curve(
-                        start,
-                        (start + 0.05).max(fade - 0.15 * beat),
-                        |u| 0.12 * smoothstep(u),
-                        4,
-                    );
-                    rev.push([fade, 0.]);
-                    l.set("A", "reverb", rev);
-                    0.8 + 0.12 * key + if g.active() { 0. } else { 0.04 }
-                }
                 "cross-filter-x-swap" => {
                     p["djDsp"]["filterQ"] = json!({"A":1.25,"B":1.25});
                     l.set("A", "gain", smooth(swap, d, cos_down));
@@ -209,7 +176,7 @@ impl Pair<'_> {
                 _ => {
                     p["djDsp"]["filterQ"] = json!({"A":1.35,"B":1.15});
                     let mut gain = smooth(0., swap, |u| 1. - 0.18 * smoothstep(u));
-                    gain.extend(smooth(swap, fade, cos_down));
+                    gain.extend(smooth(swap, fade, |u| 0.82 * cos_down(u)));
                     l.set("A", "gain", gain);
                     l.snap(swap, beat, 0.03);
                     let mut f = smooth(0., swap, |u| -0.55 + 0.37 * smoothstep(u));
@@ -233,11 +200,7 @@ impl Pair<'_> {
                     let mut mid = smooth(0., swap, |u| 1. - 0.28 * smoothstep(u));
                     mid.extend(smooth(swap, d, |u| 0.72 - 0.47 * smoothstep(u)));
                     l.set("A", "mid", mid);
-                    l.set(
-                        "A",
-                        "midPocket",
-                        smooth(0., swap, |u| 0.15 + 0.60 * smoothstep(u)),
-                    );
+                    l.set("A", "midPocket", smooth(0., swap, |u| 0.75 * smoothstep(u)));
                     let mut f = smooth(0., swap, |u| 0.24 * smoothstep(u));
                     f.extend(smooth(swap, d, |u| 0.24 + 0.26 * smoothstep(u)));
                     l.set("A", "filter", f);

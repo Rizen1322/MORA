@@ -4,10 +4,8 @@ import {
   DEFAULT_AUTOMIX_SETTINGS,
   PLANNER_VERSION,
   chooseByRender,
-  chooseDjLabTransition,
   finalistSpans,
   fnv1a,
-  planDjLabTransition,
   planFinalistsSteps,
   planSkip,
   planTransition,
@@ -31,6 +29,7 @@ import type { Library, TrackRow } from './library.ts';
 import { reviewedGeometryHash, type ReviewedPlanResolver } from './reviewed-transitions.ts';
 import { rustCompute, rustComputeAsync, rustCorePath } from './rust-core.ts';
 import { measureRust } from './rust-render.ts';
+import { planRequestedDjTransition } from '@automix/core/plan/dj-lab.ts';
 import { creativeFinalists } from './creative-selection.ts';
 import { sanitizeNativeAppearance, type NativeAppearance } from './native-appearance.ts';
 
@@ -300,7 +299,7 @@ export class AutoMixService {
     const feedback = this.ratingStats();
     const key = fnv1a(
       // Invalidate automatic choices while preserving the exact IDs of listener-approved plans.
-      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-16-pro-dj-v9', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed, pa.genre, pb.genre,
+      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-16-pro-dj-v10', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed, pa.genre, pb.genre,
         ...(process.env.AUTOMIX_DESKTOP === '1' ? ['desktop-full-mix-1'] : []),
         a.album, b.album, pa.albumArtist, pb.albumArtist, a.track_no, b.track_no, a.disc_no, b.disc_no, !!pa.analysis, !!pb.analysis,
         // new ratings make new plans; without any the key stays as before
@@ -389,23 +388,8 @@ export class AutoMixService {
     const a = this.lib.get(fromId), b = this.lib.get(toId);
     if (!a || !b) throw new Error('трек не найден');
     const from = this.plannerTrack(a), to = this.plannerTrack(b), saved = getSettings(this.db).automix, settings = catchUp ? { ...saved, mixOnNext: true } : saved;
-    if (settings.enabled && settings.mixOnNext !== false && from.mixingAllowed && to.mixingAllowed && from.analysis && to.analysis) {
-      const tryDj = (targetHandoff: number) => (preferredStyle
-        ? planDjLabTransition(from, to, settings, preferredStyle, targetHandoff)
-        : (settings.djPhrasing !== false ? chooseDjLabTransition(from, to, settings, this.getDjHistory(), undefined, targetHandoff) : null));
-      let djPlan = tryDj(position + 4);
-      if (djPlan && djPlan.aExit < position - 0.25) {
-        djPlan = tryDj(position + 4 + (position - djPlan.aExit) + 1.5);
-      }
-      if (djPlan && djPlan.aExit >= position - 0.25 && djPlan.aExit <= position + 12) {
-        if (preferredStyle) {
-          const djMeta = (djPlan.debug.djLab as Record<string, unknown>) ?? {};
-          djMeta.directorReasons = ['выбрано вручную'];
-          djPlan.debug.djLab = djMeta;
-        }
-        return { ...djPlan, debug: { ...djPlan.debug, requested: true, mixNow: true } };
-      }
-    }
+    const djPlan = planRequestedDjTransition(from, to, settings, position, this.getDjHistory(), preferredStyle);
+    if (djPlan) return djPlan;
     return rustCorePath() ? rustCompute<TransitionPlan>('plan', { from, to, position, settings, mode: 'requested' }) : planRequestedTransition(from, to, position, settings);
   }
 
@@ -417,15 +401,8 @@ export class AutoMixService {
     if (!a || !b) throw new Error('трек не найден');
     if (mode === 'requested') {
       const from = this.plannerTrack(a), to = this.plannerTrack(b), saved = getSettings(this.db).automix, settings = catchUp ? { ...saved, mixOnNext: true } : saved;
-      if (settings.enabled && settings.mixOnNext !== false && settings.djPhrasing !== false && from.mixingAllowed && to.mixingAllowed && from.analysis && to.analysis) {
-        let djPlan = chooseDjLabTransition(from, to, settings, this.getDjHistory(), undefined, position + 4);
-        if (djPlan && djPlan.aExit < position - 0.25) {
-          djPlan = chooseDjLabTransition(from, to, settings, this.getDjHistory(), undefined, position + 4 + (position - djPlan.aExit) + 1.5);
-        }
-        if (djPlan && djPlan.aExit >= position - 0.25 && djPlan.aExit <= position + 12) {
-          return { ...djPlan, debug: { ...djPlan.debug, requested: true, mixNow: true } };
-        }
-      }
+      const djPlan = planRequestedDjTransition(from, to, settings, position, this.getDjHistory());
+      if (djPlan) return djPlan;
       return rustComputeAsync<TransitionPlan>('plan', { from, to, position, settings, mode });
     }
     return rustComputeAsync<TransitionPlan>('plan', { from: this.plannerTrack(a), to: this.plannerTrack(b), position, settings: getSettings(this.db).automix, mode });

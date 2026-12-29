@@ -75,6 +75,16 @@ describe('DJ profiles, disabled styles, and preferredStyle override', () => {
     expect(chaosSet.size).toBeGreaterThan(0);
   });
 
+  it('keeps auto EQ off while honoring an explicit classic blend without EQ', () => {
+    const settings = { ...DEFAULT_AUTOMIX_SETTINGS, eqHandoff: false };
+    const plans = [planTransition(a, b, settings)];
+    expect(chooseDjLabTransition(a, b, settings)).toBeNull();
+    expect(creativeFinalists(plans, a, b, settings, null)).toBe(plans);
+    const [chosen] = creativeFinalists(plans, a, b, settings, null, [], 'club-beatmatch-blend');
+    expect(chosen.debug.djLab).toMatchObject({ style: 'club-beatmatch-blend' });
+    expect(chosen.automation.map(l => l.lane)).toEqual(['gain', 'gain']);
+  });
+
   it('threads preferredStyle through creativeFinalists', () => {
     const base = planTransition(a, b, DEFAULT_AUTOMIX_SETTINGS);
     const picked = creativeFinalists([base], a, b, DEFAULT_AUTOMIX_SETTINGS, null, [], 'spotify-4bar-s-drop');

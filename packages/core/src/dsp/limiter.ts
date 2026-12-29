@@ -97,6 +97,7 @@ export class Limiter {
   private readonly fastRelCoef: number;
   private readonly slowAtkCoef: number;
   softClipMaster = false;
+  private clipMix = 0;
   /** Monotonic deque of absolute sample counters and their required gains (stored as float32). */
   private readonly dq: Float64Array;
   private readonly dqVal: Float32Array;
@@ -147,14 +148,20 @@ export class Limiter {
     const dqVal = this.dqVal;
     const hL = this.histL;
     const hR = this.histR;
+    // Blend the curves before true-peak detection over one lookahead window.
+    const target = soft ? 1 : 0;
+    const step = (soft ? 1 : -1) / win;
+    if (this.counter === 0) this.clipMix = target;
     for (let i = start; i < end; i++) {
       let xl = L[i];
       let xr = R[i];
-      if (soft) {
+      if (this.clipMix !== target) this.clipMix = Math.min(1, Math.max(0, this.clipMix + step));
+      if (this.clipMix > 0) {
+        const mix = this.clipMix;
         const al = Math.abs(xl);
-        if (al > clipKnee) xl = (xl < 0 ? -1 : 1) * (clipKnee + clipHead * Math.tanh((al - clipKnee) / clipHead));
+        if (al > clipKnee) xl = (1 - mix) * xl + mix * Math.sign(xl) * (clipKnee + clipHead * Math.tanh((al - clipKnee) / clipHead));
         const ar = Math.abs(xr);
-        if (ar > clipKnee) xr = (xr < 0 ? -1 : 1) * (clipKnee + clipHead * Math.tanh((ar - clipKnee) / clipHead));
+        if (ar > clipKnee) xr = (1 - mix) * xr + mix * Math.sign(xr) * (clipKnee + clipHead * Math.tanh((ar - clipKnee) / clipHead));
       }
       // History is stored twice so taps read x[c - j] contiguously at tp + j.
       const tp = this.histPos === 0 ? TP_TAPS - 1 : this.histPos - 1;
@@ -282,6 +289,7 @@ export class Limiter {
     this.ma1Pos = 0;
     this.env = 1;
     this.slowEnv = 1;
+    this.clipMix = 0;
     this.dqHead = this.dqTail = 0;
     this.counter = 0;
     this.pos = 0;

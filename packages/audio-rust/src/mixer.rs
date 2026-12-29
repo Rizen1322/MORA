@@ -1379,9 +1379,7 @@ impl Musical {
             d.club_iso_blend = blend;
         }
         d.filter.process(&mut self.bl[..len], &mut self.br[..len], from[6], to[6]);
-        if from[8] > 0. || to[8] > 0. || d.mid_pocket.mono_bass_hz > 0. {
-            d.mid_pocket.process(&mut self.bl[..len], &mut self.br[..len], from[8], to[8]);
-        }
+        d.mid_pocket.process(&mut self.bl[..len], &mut self.br[..len], from[8], to[8]);
         if role == Some("A") && self.gater_active {
             d.gater.process(&mut self.bl[..len], &mut self.br[..len], from[9], to[9]);
         }

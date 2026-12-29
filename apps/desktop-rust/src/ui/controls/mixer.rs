@@ -136,7 +136,7 @@ impl Mora {
                 }
             }
             Section::Lab => {
-                m.section(icon::VINYL_RECORD, crate::i18n::tr("Клубные", "Club"), Section::Group("upgraded"));
+                m.section(icon::VINYL_RECORD, crate::i18n::tr("Классические", "Classic"), Section::Group("upgraded"));
                 m.section(icon::SPARKLE, crate::i18n::tr("Эффекты", "Effects"), Section::Group("new"));
             }
             Section::Group(group) => {
@@ -152,6 +152,12 @@ impl Mora {
                 let mut enabled = dj_enabled(mix, id);
                 if m.toggle(crate::i18n::tr("Включён", "On"), &mut enabled) {
                     set_dj_enabled(mix, id, enabled);
+                    if !enabled
+                        && let Some(s) = &mut self.player.local
+                        && s.preferred_style == Some(id)
+                    {
+                        s.preferred_style = None;
+                    }
                     changed = true;
                 }
                 if enabled {

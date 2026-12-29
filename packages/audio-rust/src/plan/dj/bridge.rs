@@ -11,29 +11,19 @@ impl Pair<'_> {
             if !matches!(self.multiple, 0.5 | 2.) || self.stretch > limit.min(12.) {
                 return None;
             }
-        } else if !submerge && (self.multiple != 1. || self.stretch <= 4. || self.stretch > 14.) {
+        } else if !submerge
+            && (self.multiple != 1. || self.stretch <= 4. || self.stretch > limit.min(14.))
+        {
             return None;
         }
         for bars in [8., 4.] {
             if submerge && (bars != 4. || self.stretch > limit.min(10.)) {
                 continue;
             }
-            let native = bars * a.bar();
-            let len = native * self.ratio;
-            if native / ((1. + 1. / self.ratio) / 2.) > max || len + 2. >= b.end - b.start {
-                continue;
-            }
-            let Some(c) = b.entry(len, self.max_skip) else {
+            let Some((c, g, t)) = self.locked_entry(bars, true) else {
                 continue;
             };
-            let Some(t) = self
-                .handoffs(native, 0.05)
-                .into_iter()
-                .find(|&x| x - native >= a.start + 0.02 && x - native + native <= a.end)
-            else {
-                continue;
-            };
-            let g = Glide::new(bars, a.beat, self.ratio);
+            let native = g.span;
             let (d, swap, beat) = (g.duration, g.swap, g.beat);
             let mut p = self.base(
                 id,
@@ -76,7 +66,7 @@ impl Pair<'_> {
                 l.set(
                     "B",
                     "filter",
-                    smooth(g.time(native / 3.), d.min(swap + 4. * beat), |u| {
+                    smooth(g.time(bars * a.bar() / 3.), d.min(swap + 4. * beat), |u| {
                         -0.77 * (1. - smoothstep(u))
                     }),
                 );
@@ -99,7 +89,7 @@ impl Pair<'_> {
                 let mut f = smooth(0., swap, |u| 0.24 * smoothstep(u));
                 f.extend(smooth(swap, d, |u| 0.24 + 0.24 * smoothstep(u)));
                 l.set("A", "filter", f);
-                let mut rev = smooth(0., swap, |u| 0.08 + 0.44 * smoothstep(u));
+                let mut rev = smooth(0., swap, |u| 0.52 * smoothstep(u));
                 rev.push([d.min(swap + 0.04), 0.]);
                 l.set("A", "reverb", rev);
                 let mut f = smooth(0., swap, |u| -0.48 + 0.34 * smoothstep(u));

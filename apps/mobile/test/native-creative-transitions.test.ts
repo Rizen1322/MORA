@@ -61,10 +61,25 @@ it('supports preferredStyle override in planJSON and bar-aligned mixNowJSON', ()
   })));
   expect(mixNow.plan.debug.mixNow).toBe(true);
   expect(mixNow.plan.debug.requested).toBe(true);
+  expect(mixNow.plan.debug.djLab?.style).toBe('club-beatmatch-blend');
   expect(mixNow.plan.aExit).toBeGreaterThanOrEqual(pos - 0.25);
   expect(mixNow.plan.aExit).toBeLessThanOrEqual(pos + 12);
   expect(mixNow.transition.planId).toBe(mixNow.plan.id);
   expect(typeof mixNow.gainDb).toBe('number');
+});
+
+it('respects disabled styles on Next and the stretch limit on a manually selected gate', () => {
+  const { from: a, settings } = creativePair('echo-adaptive');
+  const next = (preferredStyle: string, bpm: number, disabledDjStyles: string[]) =>
+    JSON.parse(mixNowJSON(JSON.stringify({
+      a, b: creativeTrack('B', bpm), position: 32, preferredStyle, sampleRate: 48000,
+      settings: { ...settings, maxStretchPercent: 4, disabledDjStyles },
+    }))).plan;
+  const classic = 'club-beatmatch-blend';
+  expect(next(classic, 120, [classic]).debug.djLab).toBeUndefined();
+  const gate = next('beat-gate-beat-first', 132, []);
+  expect(gate.debug.djLab?.style).toBe('beat-gate-beat-first');
+  expect(gate.tempoB).toEqual([[0, 1]]);
 });
 
 it.each(['a', 'b'] as const)('checks the %s mixing permission even for a warm native pair', blocked => {
@@ -79,15 +94,21 @@ it.each(['a', 'b'] as const)('checks the %s mixing permission even for a warm na
   expect(makePlan().id).toBe(first.id);
 });
 
-it('keeps the exact DJ style when calling planJSON twice for the same (A, B) pair', () => {
+it('keeps the automatic pair plan when a manual override is used once', () => {
   const c = creativePair('echo-adaptive');
-  const pairInput = JSON.stringify({
+  const pair = {
     a: { ...c.from, id: 'consistent-a' },
     b: { ...c.to, id: 'consistent-b' },
     settings: c.settings,
     sampleRate: 48000,
-  });
+  };
+  const pairInput = JSON.stringify(pair);
   const first = JSON.parse(planJSON(pairInput));
+  const override = JSON.parse(planJSON(JSON.stringify({
+    ...pair,
+    preferredStyle: first.plan.debug.djLab?.style === 'club-beatmatch-blend' ? 'spotify-4bar-s-drop' : 'club-beatmatch-blend',
+  })));
+  expect(override.plan.id).not.toBe(first.plan.id);
   const second = JSON.parse(planJSON(pairInput));
   expect(first.plan.debug.djLab?.style).toBeDefined();
   expect(second.plan.id).toBe(first.plan.id);

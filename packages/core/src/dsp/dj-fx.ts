@@ -233,6 +233,7 @@ export class MidSideVocalPocket {
   private lpS = 0;
   private lpSA = 0;
   private monoBassHz = 0;
+  private monoMix = 0;
 
   constructor(private readonly sampleRate: number) {
     this.midEq = new Biquad(peaking(sampleRate, 1200, -10, 0.65));
@@ -248,8 +249,6 @@ export class MidSideVocalPocket {
       this.lpSA = 1 - Math.exp((-2 * Math.PI * this.monoBassHz) / this.sampleRate);
     } else {
       this.monoBassHz = 0;
-      this.lpSA = 0;
-      this.lpS = 0;
     }
   }
 
@@ -258,6 +257,7 @@ export class MidSideVocalPocket {
     this.lpS = 0;
     this.lpSA = 0;
     this.monoBassHz = 0;
+    this.monoMix = 0;
   }
 
   processBlock(
@@ -278,6 +278,9 @@ export class MidSideVocalPocket {
     let depth = f;
     let lpS = this.lpS;
     const midEq = this.midEq;
+    // Keep filtering Side during the 15 ms release. B is already at full gain.
+    const monoStep = (this.monoBassHz > 0 ? 1 : -1) / Math.max(1, Math.round(this.sampleRate * 0.015));
+    let monoMix = this.monoMix;
 
     for (let i = 0; i < n; i++) {
       let m = 0.5 * (L[i] + R[i]);
@@ -289,12 +292,15 @@ export class MidSideVocalPocket {
       }
       if (lpSA > 0) {
         lpS += lpSA * (s - lpS);
-        s -= lpS;
+        monoMix = Math.min(1, Math.max(0, monoMix + monoStep));
+        s -= monoMix * lpS;
       }
       L[i] = m + s;
       R[i] = m - s;
     }
-    this.lpS = lpS;
+    this.monoMix = monoMix;
+    this.lpS = monoMix > 0 ? lpS : 0;
+    if (monoMix === 0) this.lpSA = 0;
   }
 }
 

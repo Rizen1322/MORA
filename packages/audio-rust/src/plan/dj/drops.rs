@@ -9,22 +9,34 @@ impl Pair<'_> {
         let (a, b) = (&self.a, &self.b);
         let max = self.max_blend.min(48.);
         let takeover = id == "spotify-bar1-takeover";
+        let bar_b = a.bar() * self.ratio;
         let ((entry, arrival, pre, found), mut post) = match id {
-            "spotify-drop-lock" => (b.drop_entry(&[4., 6., 8.], self.max_skip)?, 4.),
+            "spotify-drop-lock" => (b.drop_entry(&[4., 6., 8.], self.max_skip, bar_b)?, 4.),
             "spotify-bar1-takeover" => {
-                let t = b.bed(8., self.max_skip, true)?;
-                ((t, t, 1., false), 7.)
+                let t = b.bed(8. / self.multiple, self.max_skip, true)?;
+                let first = *b.down.iter().find(|&&x| x >= t - 0.001)?;
+                ((t, first, 1., false), 7.)
             }
-            "spotify-diagonal-rise" => (b.drop_entry(&[8., 4.], self.max_skip)?, 1.5),
-            "spotify-4bar-s-drop" => (b.drop_entry(&[2.], self.max_skip)?, 2.),
-            _ => (b.drop_entry(&[4.], self.max_skip)?, 4.),
+            "spotify-diagonal-rise" => (b.drop_entry(&[8., 4.], self.max_skip, bar_b)?, 2.),
+            "spotify-4bar-s-drop" => (b.drop_entry(&[2.], self.max_skip, bar_b)?, 2.),
+            _ => (b.drop_entry(&[4.], self.max_skip, bar_b)?, 4.),
         };
         while (pre + post) * a.bar() > max && post > 2. {
             post = (post - 2.).max(2.)
         }
         let bars = pre + post;
-        let g = Glide::new(bars, a.beat, self.ratio);
-        let native = bars * a.bar();
+        let pickup = if takeover {
+            arrival - entry
+        } else {
+            arrival - entry - pre * bar_b
+        };
+        let pickup = if pickup > 0.001 {
+            pickup / self.ratio
+        } else {
+            0.
+        };
+        let g = Glide::with_pickup(bars, a.beat, self.ratio, pickup);
+        let native = g.span;
         let d = g.duration;
         if d > max || entry + native * self.ratio > b.end {
             return None;
@@ -36,7 +48,7 @@ impl Pair<'_> {
         let beat = g.beat;
         let bar = beat * 4.;
         let swap = r3(if takeover {
-            0.25 * beat
+            if pickup > 0. { g.time(0.) } else { 0.25 * beat }
         } else {
             g.time(pre * a.bar())
         });
@@ -92,23 +104,24 @@ impl Pair<'_> {
             "spotify-bar1-takeover" => {
                 p["djDsp"]["sidechainDuckA"] = json!({"depth":0.34,"releaseMs":110});
                 let start = bar.max(d - 2. * bar);
-                let mut gain = vec![[0., 0.96], [0.15 * bar, 0.86]];
+                let mut gain = vec![[0., 1.], [0.15 * bar, 0.86]];
                 gain.extend(smooth(start, d, |u| 0.78 * cos_down(u)));
                 l.set("A", "gain", gain);
+                let attack = if pickup > 0. { swap } else { 0.075 };
                 l.set(
                     "B",
                     "gain",
-                    [[0., 0.], [0.075, 0.94], [start, 0.96], [d, 1.]],
+                    [[0., 0.], [attack, 0.94], [start, 0.96], [d, 1.]],
                 );
-                l.set("A", "low", [[0., 1.], [0.075, 0.], [d, 0.]]);
-                l.set("B", "low", [[0., 0.], [0.075, 1.], [d, 1.]]);
+                l.set("A", "low", [[0., 1.], [attack, 0.], [d, 0.]]);
+                l.set("B", "low", [[0., 0.], [attack, 1.], [d, 1.]]);
                 let mut f = vec![[0., 0.], [0.08, 0.20]];
                 f.extend(smooth(start, d, |u| 0.25 + 0.38 * smoothstep(u)));
                 l.set("A", "filter", f);
                 let mut mid = vec![[0., 0.60]];
                 mid.extend(smooth(start, d, |u| 0.72 + 0.28 * smoothstep(u)));
                 l.set("B", "mid", mid);
-                l.set("A", "midPocket", [[0., 0.42], [d, 0.42]]);
+                l.set("A", "midPocket", [[0., 0.], [0.075, 0.42], [d, 0.42]]);
                 0.87
             }
             "spotify-diagonal-rise" => {
@@ -128,27 +141,7 @@ impl Pair<'_> {
                         [d, 1.],
                     ],
                 );
-                l.set(
-                    "A",
-                    "low",
-                    [
-                        [0., 1.],
-                        [0.5 * swap, 1.],
-                        [(0.5 * swap).max(swap - e), 0.35],
-                        [d.min(swap + e), 0.],
-                        [d, 0.],
-                    ],
-                );
-                l.set(
-                    "B",
-                    "low",
-                    [
-                        [0., 0.],
-                        [(swap - e).max(0.02), 0.],
-                        [d.min(swap + e), 1.],
-                        [d, 1.],
-                    ],
-                );
+                l.snap(swap, beat, e);
                 let mut filter = smooth(0.5 * swap, swap, |u| 0.52 * smoothstep(u));
                 filter.push([d, 0.62]);
                 l.set("A", "filter", filter);
@@ -176,7 +169,7 @@ impl Pair<'_> {
                 if found { 0.91 } else { 0.86 }
             }
             _ => {
-                let mut gain = vec![[0., 0.96], [swap, 0.92]];
+                let mut gain = vec![[0., 1.], [swap, 0.92]];
                 gain.extend(smooth(swap.max(d - bar), d, |u| {
                     0.86 * (1. - smoothstep(u))
                 }));

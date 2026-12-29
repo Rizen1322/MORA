@@ -7,7 +7,7 @@ import { creativePair } from '../../../packages/core/test/creative-fixtures.ts';
 import { CREATIVE_TRANSITION_STYLES, DJ_LAB_STYLES, planCreativeTransition, type TransitionPlan } from '@automix/core';
 import * as core from '@automix/core';
 import { AutoMixService } from '../src/automix.ts';
-import { openDb } from '../src/db.ts';
+import { kvSet, openDb } from '../src/db.ts';
 import type { Library, TrackRow } from '../src/library.ts';
 import type { AnalysisService } from '../src/analysis.ts';
 
@@ -41,6 +41,21 @@ it('preserves album joins, reviewed plans, disabled mixing, preserved intros and
   const plans = [p]; expect(creativeFinalists(plans, { ...c.from, analysis: null }, c.to, c.settings, null)).toBe(plans);
 });
 
+it('honors manual classic blends but keeps reviewed joins and automatic EQ settings', () => {
+  const c = creativePair('echo-adaptive');
+  const settings = { ...c.settings, eqHandoff: false };
+  const base = planCreativeTransition(c.from, c.to, c.settings, c.style)!;
+  const plans = [base];
+  expect(creativeFinalists(plans, c.from, c.to, settings, null)).toBe(plans);
+  const pick = () => creativeFinalists(plans, c.from, c.to, settings, null, [], 'club-beatmatch-blend');
+  const [chosen] = pick();
+  expect(chosen.debug.djLab).toMatchObject({ style: 'club-beatmatch-blend' });
+  expect(chosen.debug.renderCheck).toMatchObject({ skipped: 'pcm-not-ready' });
+  expect(chosen.automation.map(l => l.lane)).toEqual(['gain', 'gain']);
+  base.debug.reviewedTransition = {};
+  expect(pick()).toBe(plans);
+});
+
 it('uses the recipes in desktop planning and rechecks a cached unchecked recipe once PCM is requested', async () => {
   vi.stubEnv('AUTOMIX_DESKTOP', '1');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-recipes-')), db = openDb(dir);
@@ -48,6 +63,16 @@ it('uses the recipes in desktop planning and rechecks a cached unchecked recipe 
     const c = creativePair('echo-adaptive');
     const library = { get: (id: string) => ({ id, duration: c.from.duration, content_hash: id, provider: 'local', album: '', artist: '', album_artist: '', track_no: null, disc_no: null } as TrackRow), mixingPolicy: new Map([['local', true]]) } as unknown as Library;
     const service = new AutoMixService(db, library, { get: (hash: string) => hash === 'B' ? c.to.analysis : c.from.analysis, prioritize: vi.fn() } as unknown as AnalysisService);
+    // Older automatic choices contain the previous beatmatch automation.
+    const hash = core.fnv1a;
+    const legacy = vi.spyOn(core, 'fnv1a').mockImplementation(value =>
+      hash(value.replace(/transition-styles-[^|]+/, 'transition-styles-16-pro-dj-v9')));
+    try {
+      service.plan('legacy', 'B');
+      expect(service.plan('legacy', 'B').cached).toBe(true);
+    } finally { legacy.mockRestore(); }
+    expect(service.plan('legacy', 'B').cached).toBe(false);
+    expect(service.plan('legacy', 'B').cached).toBe(true);
     let from = '', result;
     for (let i = 0; i < 12; i++) {
       from = `A${i}`; result = service.plan(from, 'B');
@@ -87,6 +112,12 @@ it('uses the recipes in desktop planning and rechecks a cached unchecked recipe 
 
     await service.preplan('A99', 'B');
     expect(service.plan('A99', 'B').cached).toBe(true);
+
+    const style = 'club-beatmatch-blend';
+    const next = () => service.requested('A99', 'B', 32, false, style);
+    expect(next().debug.djLab).toMatchObject({ style, directorReasons: ['выбрано вручную'] });
+    kvSet(db, 'settings', { version: 2, automix: { disabledDjStyles: [style] } });
+    expect(next().debug.djLab).toBeUndefined();
   } finally {
     db.close(); vi.unstubAllEnvs();
     if (path.dirname(path.resolve(dir)) !== path.resolve(os.tmpdir()) || !path.basename(dir).startsWith('mora-recipes-')) throw Error('Unexpected cleanup path');

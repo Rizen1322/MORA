@@ -863,6 +863,7 @@ pub struct Limiter {
     fast_rel: f64,
     slow_atk: f64,
     pub soft_clip: bool,
+    clip_mix: f64,
     dq: Vec<i64>,
     dv: Vec<f32>,
     head: usize,
@@ -920,6 +921,7 @@ impl Limiter {
             fast_rel: 1. - (-1. / (sr * 0.045)).exp(),
             slow_atk: 1. - (-1. / (sr * 0.030)).exp(),
             soft_clip: false,
+            clip_mix: 0.,
             dq: vec![0; win + 2],
             dv: vec![0.; win + 2],
             head: 0,
@@ -949,6 +951,7 @@ impl Limiter {
         self.env = 1.;
         self.slow_env = 1.;
         self.soft_clip = false;
+        self.clip_mix = 0.;
         self.head = 0;
         self.tail = 0;
         self.counter = 0;
@@ -960,19 +963,29 @@ impl Limiter {
         let peak_boost = 10f64.powf(0.05 / 20.);
         let clip_knee = thr * 0.708;
         let clip_head = thr * 0.5;
+        // Blend the curves before true-peak detection over one lookahead window.
+        let target = if self.soft_clip { 1. } else { 0. };
+        let step = (2. * target - 1.) / self.win as f64;
+        if self.counter == 0 {
+            self.clip_mix = target;
+        }
         for i in 0..l.len() {
             let (mut xl, mut xr) = (l[i], r[i]);
-            if self.soft_clip {
-                let al = (xl as f64).abs();
-                if al > clip_knee {
-                    let s = if xl < 0. { -1. } else { 1. };
-                    xl = (s * (clip_knee + clip_head * ((al - clip_knee) / clip_head).tanh())) as f32;
-                }
-                let ar = (xr as f64).abs();
-                if ar > clip_knee {
-                    let s = if xr < 0. { -1. } else { 1. };
-                    xr = (s * (clip_knee + clip_head * ((ar - clip_knee) / clip_head).tanh())) as f32;
-                }
+            if self.clip_mix != target {
+                self.clip_mix = (self.clip_mix + step).clamp(0., 1.);
+            }
+            if self.clip_mix > 0. {
+                let clip = |x: f32| {
+                    let dry = x as f64;
+                    let delta = dry.abs() - clip_knee;
+                    if delta <= 0. {
+                        return x;
+                    }
+                    let wet = dry.signum() * (clip_knee + clip_head * (delta / clip_head).tanh());
+                    ((1. - self.clip_mix) * dry + self.clip_mix * wet) as f32
+                };
+                xl = clip(xl);
+                xr = clip(xr);
             }
             self.hp = if self.hp == 0 { 23 } else { self.hp - 1 };
             let tp = self.hp;
@@ -1280,6 +1293,7 @@ pub struct MidSideVocalPocket {
     lp_s: f64,
     lp_sa: f64,
     pub mono_bass_hz: f64,
+    mono_mix: f64,
 }
 impl MidSideVocalPocket {
     pub fn new(sr: f64) -> Self {
@@ -1289,6 +1303,7 @@ impl MidSideVocalPocket {
             lp_s: 0.,
             lp_sa: 0.,
             mono_bass_hz: 0.,
+            mono_mix: 0.,
         }
     }
     pub fn set_mono_bass_below_hz(&mut self, hz: f64) {
@@ -1297,8 +1312,6 @@ impl MidSideVocalPocket {
             self.lp_sa = 1. - (-2. * PI * self.mono_bass_hz / self.sr).exp();
         } else {
             self.mono_bass_hz = 0.;
-            self.lp_sa = 0.;
-            self.lp_s = 0.;
         }
     }
     pub fn reset(&mut self) {
@@ -1306,6 +1319,7 @@ impl MidSideVocalPocket {
         self.lp_s = 0.;
         self.lp_sa = 0.;
         self.mono_bass_hz = 0.;
+        self.mono_mix = 0.;
     }
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], from: f64, to: f64) {
         if l.is_empty() {
@@ -1317,6 +1331,9 @@ impl MidSideVocalPocket {
         if !use_pocket && self.lp_sa == 0. {
             return;
         }
+        // Keep filtering Side during the 15 ms release. B is already at full gain.
+        let mono_step =
+            if self.mono_bass_hz > 0. { 1. } else { -1. } / round(self.sr * 0.015).max(1.);
         let step = (t - f) / l.len() as f64;
         let mut depth = f;
         for i in 0..l.len() {
@@ -1330,10 +1347,15 @@ impl MidSideVocalPocket {
             }
             if self.lp_sa > 0. {
                 self.lp_s += self.lp_sa * (s - self.lp_s);
-                s -= self.lp_s;
+                self.mono_mix = (self.mono_mix + mono_step).clamp(0., 1.);
+                s -= self.mono_mix * self.lp_s;
             }
             l[i] = (m + s) as f32;
             r[i] = (m - s) as f32;
+        }
+        if self.mono_mix == 0. {
+            self.lp_sa = 0.;
+            self.lp_s = 0.;
         }
     }
 }
@@ -1573,5 +1595,52 @@ impl NoiseRiser {
             out_r[i] = (out_r[i] as f64 + (bpr * norm_scale).tanh() * out_gain) as f32;
             level += step;
         }
+    }
+}
+
+#[test]
+fn mono_bass_releases_stereo_without_a_sample_step() {
+    for sr in [44100, 48000] {
+        let mut fx = MidSideVocalPocket::new(sr as f64);
+        let n = sr / 10;
+        let mut l: Vec<f32> = (0..n * 2)
+            .map(|i| (0.3 * (i as f64 * 2. * PI * 50. / sr as f64).cos()) as f32)
+            .collect();
+        let original = l.clone();
+        let mut r: Vec<_> = l.iter().map(|x| -x).collect();
+        fx.set_mono_bass_below_hz(120.);
+        fx.process(&mut l[..n], &mut r[..n], 0., 0.);
+        assert!(l[n - 1].abs() < 0.1);
+        fx.set_mono_bass_below_hz(0.);
+        for (a, b) in l[n..].chunks_mut(128).zip(r[n..].chunks_mut(128)) {
+            fx.process(a, b, 0., 0.);
+        }
+        let step = l.windows(2).map(|p| (p[1] - p[0]).abs()).fold(0., f32::max);
+        assert!(step < 0.003, "{sr} Hz, peak step {step}");
+        assert_eq!(l[n + sr / 50..], original[n + sr / 50..]);
+        assert!(l.iter().zip(&r).all(|(a, b)| a == &-b));
+    }
+}
+
+#[test]
+fn soft_clip_changes_do_not_step_or_exceed_the_ceiling() {
+    for sr in [44100, 48000] {
+        let n = sr / 10;
+        let mut limiter = Limiter::new(sr as f64);
+        let mut l: Vec<f32> = (0..n * 3)
+            .map(|i| (1.3 * (i as f64 * 2. * PI * 50. / sr as f64).cos()) as f32)
+            .collect();
+        let mut r = l.clone();
+        for j in 0..3 {
+            limiter.soft_clip = j == 1;
+            limiter.process(&mut l[j * n..][..n], &mut r[j * n..][..n]);
+        }
+        let step = l[n / 2..]
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0., f32::max);
+        assert!(step < 0.01, "{sr} Hz, peak step {step}");
+        assert!(l.iter().all(|v| v.abs() <= 10f32.powf(-1. / 20.) + 1e-5));
+        assert_eq!(l, r);
     }
 }

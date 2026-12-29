@@ -110,34 +110,22 @@ impl Pair<'_> {
     }
 
     pub(super) fn staggered(&self, id: &str, forced: bool) -> Option<Value> {
-        let (a, b) = (&self.a, &self.b);
+        let a = &self.a;
         let limit = n(self.settings, "maxStretchPercent");
         let matched = self.stretch
             <= if forced {
-                limit.clamp(8., 12.)
+                limit.min(12.)
             } else {
                 limit.min(7.)
             };
         if !matched && !forced {
             return None;
         }
-        let native = 4. * a.bar();
-        let b_len = if matched { native * self.ratio } else { native };
-        if b_len + 2. >= b.end - b.start {
-            return None;
-        }
-        let c = b.entry(b_len, self.max_skip)?;
-        let g = Glide::new(4., a.beat, if matched { self.ratio } else { 1. });
+        let (c, g, t) = self.locked_entry(4., matched)?;
+        let native = g.span;
         let (d, swap, beat) = (g.duration, g.swap, g.beat);
-        if d > self.max_blend.min(48.) {
-            return None;
-        }
         let b1 = r3(g.time(a.bar()));
         let b3 = r3(g.time(3. * a.bar()));
-        let t = self
-            .handoffs(native, 0.05)
-            .into_iter()
-            .find(|&x| x - native >= a.start + 0.02 && x - native + native <= a.end)?;
         let mut p = self.base(
             id,
             if matched {

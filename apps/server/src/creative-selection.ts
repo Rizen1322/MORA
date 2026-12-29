@@ -1,17 +1,6 @@
-import {
-  CREATIVE_TRANSITION_STYLES,
-  chooseDjLabTransition,
-  fnv1a,
-  planCreativeTransition,
-  ratingBias,
-  type AutoMixSettings,
-  type DjLabStyleId,
-  type PlannerTrack,
-  type RatingStats,
-  type TransitionPlan,
-} from '@automix/core';
+import type { AutoMixSettings, DjLabStyleId, PlannerTrack, RatingStats, TransitionPlan } from '@automix/core';
+import { creativeFinalists as selectCreative } from '@automix/core/plan/creative-selection.ts';
 
-/** Preserve manual/album choices; route eligible pairs through the 23-style Club DJ Director, falling back cleanly if unsuitable. */
 export function creativeFinalists(
   plans: TransitionPlan[],
   a: PlannerTrack,
@@ -22,44 +11,14 @@ export function creativeFinalists(
   preferredStyle?: DjLabStyleId,
 ): TransitionPlan[] {
   const base = plans[0];
-  if (
-    !base ||
-    !settings.enabled ||
-    (!preferredStyle && (settings.djPhrasing === false || settings.entryMode === 'preserve' || settings.style === 'smooth')) ||
-    base.debug.processingAllowed === false ||
-    base.debug.reviewedTransition ||
-    base.vocalA ||
-    base.vocalB ||
-    !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix', 'tempo_bridge', 'phrase_cut'].includes(base.method)
-  ) {
+  // The server protects reviewed joins and vocal automation even on manual requests.
+  if (!base || base.debug.reviewedTransition || base.vocalA || base.vocalB ||
+      !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix', 'tempo_bridge', 'phrase_cut'].includes(base.method)) {
     return plans;
   }
-
-  const floor = feedback ? Math.min(0, ratingBias(feedback, base, a.analysis, b.analysis).bias) : 0;
-  const djPlan = chooseDjLabTransition(a, b, settings, history, preferredStyle);
-  if (djPlan && (preferredStyle || !feedback || ratingBias(feedback, djPlan, a.analysis, b.analysis).bias >= floor)) {
-    const djStyle = (djPlan.debug.djLab as { style?: string } | undefined)?.style ?? 'club-beatmatch-blend';
-    djPlan.debug = {
-      ...djPlan.debug,
-      renderCheck: { policy: 'render-finalists-3', skipped: 'pcm-not-ready' },
-      creativeSelection: { policy: 'dj-lab-director-1', baseline: base.id, style: djStyle },
-    };
-    return [djPlan, ...plans];
+  const finalists = selectCreative(plans, a, b, settings, feedback, history, preferredStyle);
+  if (finalists !== plans) {
+    finalists[0].debug.renderCheck = { policy: 'render-finalists-3', skipped: 'pcm-not-ready' };
   }
-
-  const seed = parseInt(fnv1a(`${a.id}|${b.id}|creative-selection-1`), 36);
-  if (seed % 3 === 0) return plans;
-  const suitable = CREATIVE_TRANSITION_STYLES.flatMap(({ id }) => {
-    const p = planCreativeTransition(a, b, settings, id);
-    return p && (!feedback || ratingBias(feedback, p, a.analysis, b.analysis).bias >= floor) ? [p] : [];
-  });
-  if (!suitable.length) return plans;
-  const selected = suitable[Math.floor(seed / 3) % suitable.length];
-  selected.debug = {
-    ...selected.debug,
-    creative: { ...(selected.debug.creative as object), experimental: false },
-    renderCheck: { policy: 'render-finalists-3', skipped: 'pcm-not-ready' },
-    creativeSelection: { policy: 'creative-selection-1', baseline: base.id, candidates: suitable.map((p) => p.id) },
-  };
-  return [selected, ...plans];
+  return finalists;
 }

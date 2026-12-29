@@ -1,7 +1,7 @@
 import { AnalysisAccumulator } from '../../../packages/core/src/mir/analyzePcm.ts';
 import { isConsecutiveAlbum, normalizationGain, planRequestedTransition, planTransition } from '../../../packages/core/src/plan/planner.ts';
 import { creativeFinalists } from '../../../packages/core/src/plan/creative-selection.ts';
-import { DJ_LAB_STYLES, chooseDjLabTransition, planDjLabTransition, type DjLabStyleId } from '../../../packages/core/src/plan/dj-lab.ts';
+import { DJ_LAB_STYLES, planRequestedDjTransition, type DjLabStyleId } from '../../../packages/core/src/plan/dj-lab.ts';
 import { fallbackWithoutVocalStems } from '../../../packages/core/src/plan/first-words.ts';
 import { planToArmed } from '../../../packages/core/src/engine/arm.ts';
 import { ANALYZER_VERSION, DEFAULT_AUTOMIX_SETTINGS, type AutoMixSettings, type PlannerTrack, type TransitionPlan } from '../../../packages/core/src/types.ts';
@@ -117,7 +117,7 @@ export function planJSON(input: string): string {
   function finish(candidate: TransitionPlan): string {
     const base = fallbackWithoutVocalStems(candidate);
     const plan = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles, preferredStyle)[0];
-    rememberPairPlan(key, plan);
+    if (!preferredStyle) rememberPairPlan(key, plan);
     return packPlan(plan, request.sampleRate);
   }
   if (typeof moraPreparationPlan === 'function') {
@@ -147,28 +147,13 @@ export function mixNowJSON(input: string): string {
   if (settings.respectAlbums && isConsecutiveAlbum(request.a, request.b)) {
     return packPlan(planRequestedTransition(request.a, request.b, position, settings), request.sampleRate);
   }
-  let chosen: TransitionPlan | null = null;
-  if (settings.enabled && settings.mixOnNext !== false && request.a.mixingAllowed && request.b.mixingAllowed && request.a.analysis && request.b.analysis) {
-    const tryDj = (targetHandoff: number) => (preferredStyle
-      ? planDjLabTransition(request.a, request.b, settings, preferredStyle, targetHandoff)
-      : (settings.djPhrasing !== false ? chooseDjLabTransition(request.a, request.b, settings, recentDjStyles, undefined, targetHandoff) : null));
-    let djPlan = tryDj(position + 4);
-    if (djPlan && djPlan.aExit < position - 0.25) {
-      djPlan = tryDj(position + 4 + (position - djPlan.aExit) + 1.5);
-    }
-    if (djPlan && djPlan.aExit >= position - 0.25 && djPlan.aExit <= position + 12) {
-      if (preferredStyle) {
-        const djMeta = (djPlan.debug.djLab as Record<string, unknown>) ?? {};
-        djMeta.directorReasons = ['выбрано вручную'];
-        djPlan.debug.djLab = djMeta;
-      }
-      chosen = fallbackWithoutVocalStems(djPlan);
-    }
-  }
+  const djPlan = planRequestedDjTransition(request.a, request.b, settings, position, recentDjStyles, preferredStyle);
+  if (djPlan) return packPlan(fallbackWithoutVocalStems(djPlan), request.sampleRate);
 
-  if (!chosen) {
-    const base = fallbackWithoutVocalStems(planRequestedTransition(request.a, request.b, position, settings));
-    const finalist = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles, preferredStyle)[0];
+  const base = fallbackWithoutVocalStems(planRequestedTransition(request.a, request.b, position, settings));
+  let chosen = base;
+  if (!preferredStyle && settings.mixOnNext !== false) {
+    const finalist = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles)[0];
     chosen = (finalist.aExit >= position - 0.25 && finalist.aExit <= position + 12) ? finalist : base;
   }
 

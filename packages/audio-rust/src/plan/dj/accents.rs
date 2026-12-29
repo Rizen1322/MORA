@@ -14,7 +14,7 @@ impl Pair<'_> {
         let (a, b) = (&self.a, &self.b);
         let drop = b.drop_at(self.max_skip)?;
         let bar = a.bar();
-        let pre = if drop.time - b.start >= 2. * b.bar() * self.multiple + 0.05 {
+        let pre = if drop.time - b.start >= 2. * bar * self.ratio + 0.05 {
             2.
         } else {
             0.
@@ -95,7 +95,7 @@ impl Pair<'_> {
             );
             (
                 vec![[0., 1.], [(swap - snap).max(0.), 1.], [swap, 0.]],
-                vec![[0., 0.], [swap, 0.], [swap + snap, 1.]],
+                vec![[0., 0.], [(swap - snap).max(0.), 0.], [swap, 1.]],
             )
         } else {
             l.set("B", "gain", [[0., 0.], [0.02, 1.], [d, 1.]]);
@@ -160,7 +160,7 @@ impl Pair<'_> {
             (hit.time - lead, hit.time)
         } else {
             let c = b.entry(span, self.max_skip)?;
-            if self.max_skip <= 0. && c.pickup > 0.02 {
+            if c.first - b.start > self.max_skip + 0.001 {
                 return None;
             }
             (c.first, c.first + lead)

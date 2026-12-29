@@ -4,7 +4,7 @@ import { fnv1a } from './planner.ts';
 import { ratingBias, type RatingStats } from './feedback.ts';
 import type { AutoMixSettings, PlannerTrack, TransitionPlan } from '../types.ts';
 
-/** Preserve manual/album choices; route eligible pairs through the 15-style Club DJ Director, falling back cleanly if unsuitable. */
+/** Keep the baseline available when a DJ technique is eligible. */
 export function creativeFinalists(
   plans: TransitionPlan[],
   a: PlannerTrack,
@@ -21,6 +21,7 @@ export function creativeFinalists(
     base.debug.processingAllowed === false ||
     (!preferredStyle && (
       settings.djPhrasing === false ||
+      settings.eqHandoff === false ||
       settings.entryMode === 'preserve' ||
       settings.style === 'smooth' ||
       base.debug.reviewedTransition ||

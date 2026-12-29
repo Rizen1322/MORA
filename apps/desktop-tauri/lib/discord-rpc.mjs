@@ -76,7 +76,7 @@ function normalizeRoom(raw) {
 }
 
 const DJ_STYLE_LABELS = {
-  'club-beatmatch-blend': 'Клубный beatmatch-blend',
+  'club-beatmatch-blend': 'Классический битматч',
   'club-loop-roll': 'Клубный loop-roll (1 → 1/16)',
   'club-echo-drop': 'Клубный echo-drop',
   'club-slowing-echo': 'Замедляющееся эхо',

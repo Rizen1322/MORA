@@ -272,6 +272,13 @@ fn queue_popup_keeps_the_mix_submenu_interactive_in_a_small_window() {
         "Стиль",
         "Клубный",
         "Назад",
+        "DJ Lab",
+        "Классические",
+        "Классический битматч",
+        "Включён",
+        "Назад",
+        "Назад",
+        "Назад",
         "Назад",
         "Порядок",
         "Повторять трек",
@@ -306,6 +313,10 @@ fn queue_popup_keeps_the_mix_submenu_interactive_in_a_small_window() {
         }
     }
     assert_eq!(app.player.mix["djProfile"], "club");
+    assert_eq!(
+        app.player.mix["disabledDjStyles"],
+        serde_json::json!(["club-beatmatch-blend"])
+    );
     assert_eq!(app.player.repeat, crate::spotify::Repeat::One);
 }
 
