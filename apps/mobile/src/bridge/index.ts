@@ -20,8 +20,24 @@ interface Pending {
 const pending = new Map<number, Pending>();
 const rpcAborts = new Map<number, AbortController>();
 
-let readyResolve!: () => void;
-const ready = new Promise<void>((r) => (readyResolve = r));
+let boot: 'ready' | Error | undefined;
+const waiting = new Set<() => void>();
+
+function finishBoot(result: 'ready' | Error) {
+  if (boot) return;
+  boot = result;
+  for (const resume of waiting) resume();
+  waiting.clear();
+}
+
+function waitForBoot(signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const resume = () => { signal?.removeEventListener('abort', abort); resolve(); };
+    const abort = () => { waiting.delete(resume); reject(signal?.reason); };
+    waiting.add(resume);
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
 
 // Until the server is chosen (and, once, the library moved), messages wait in order.
 let port: ServerPort | null = null;
@@ -33,7 +49,7 @@ void secretKey().then((key) => send({ t: 'secret-key', key }));
 
 const handle = (m: FromWorker) => {
   switch (m.t) {
-    case 'ready': readyResolve(); break;
+    case 'ready': finishBoot('ready'); break;
     case 'boot-error': showBootError(m.error); break;
     case 'head': pending.get(m.id)?.head(m.status, m.headers); break;
     case 'chunk': pending.get(m.id)?.chunk(m.data); break;
@@ -78,11 +94,12 @@ if (__MORA_DEV__) {
 }
 
 function showBootError(text: string): void {
+  finishBoot(new Error(text));
   console.error('[mora] server', text);
   const el = document.createElement('pre');
   el.className = 'mora-boot-error';
   el.textContent = `Не удалось запустить медиатеку:\n${text}`;
-  document.body.append(el);
+  (document.body ?? document.documentElement).append(el);
 }
 
 // ---------------------------------------------------------------- /api requests
@@ -105,24 +122,29 @@ async function bodyOf(b: BodyInit | null | undefined): Promise<string | ArrayBuf
 
 /** One request to the worker, answered as a streaming Response. */
 async function apiFetch(url: string, init: RequestInit = {}, headersIn: Headers = new Headers(init.headers)): Promise<Response> {
-  await ready;
-  const id = nextId++;
   const signal = init.signal ?? undefined;
   signal?.throwIfAborted();
+  if (!boot) await waitForBoot(signal);
+  if (boot instanceof Error) throw boot;
+  const id = nextId++;
   const headers: Record<string, string> = {};
   headersIn.forEach((v, k) => (headers[k] = v));
   const body = await bodyOf(init.body);
+  signal?.throwIfAborted();
   return new Promise<Response>((resolve, reject) => {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     let settled = false;
     const enc = new TextEncoder();
+    const cancel = () => {
+      signal?.removeEventListener('abort', onAbort);
+      if (pending.delete(id)) send({ t: 'abort', id });
+    };
     const stream = new ReadableStream<Uint8Array>({
       start: (c) => { controller = c; },
-      cancel: () => { send({ t: 'abort', id }); pending.delete(id); },
+      cancel,
     });
     const onAbort = () => {
-      send({ t: 'abort', id });
-      pending.delete(id);
+      cancel();
       const err = signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
       if (!settled) { settled = true; reject(err); } else { try { controller.error(err); } catch { /* closed */ } }
     };
@@ -130,7 +152,7 @@ async function apiFetch(url: string, init: RequestInit = {}, headersIn: Headers 
     pending.set(id, {
       head: (status, h) => {
         settled = true;
-        const noBody = status === 204 || status === 304 || init.method === 'HEAD';
+        const noBody = status === 204 || status === 205 || status === 304 || init.method === 'HEAD';
         resolve(new Response(noBody ? null : stream, { status, headers: h }));
       },
       chunk: (d) => { try { controller.enqueue(typeof d === 'string' ? enc.encode(d) : new Uint8Array(d)); } catch { /* reader left */ } },
@@ -162,6 +184,7 @@ const xhrAbort = XMLHttpRequest.prototype.abort;
 type XhrState = { method: string; url: string; headers: Headers; abort?: AbortController; status: number; text: string; state: number };
 const xhrs = new WeakMap<XMLHttpRequest, XhrState>();
 XMLHttpRequest.prototype.open = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
+  xhrs.get(this)?.abort?.abort();
   if (isApi(String(url))) { xhrs.set(this, { method, url: String(url), headers: new Headers(), status: 0, text: '', state: 1 }); return; }
   xhrs.delete(this);
   return (xhrOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
@@ -190,20 +213,20 @@ for (const prop of ['status', 'responseText', 'readyState', 'response'] as const
 XMLHttpRequest.prototype.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
   const s = xhrs.get(this);
   if (!s) return xhrSend.call(this, body);
+  if (s.abort) throw new DOMException('Request already sent', 'InvalidStateError');
   s.abort = new AbortController();
+  const { signal } = s.abort;
   const fire = (type: string, target: EventTarget = this, init?: ProgressEventInit) => {
-    const ev = new ProgressEvent(type, init);
-    target.dispatchEvent(ev);
-    const h = (target as unknown as Record<string, unknown>)[`on${type}`];
-    if (typeof h === 'function') h.call(target, ev);
+    if (xhrs.get(this) === s) target.dispatchEvent(new ProgressEvent(type, init));
   };
   const size = body instanceof Blob ? body.size : 0;
-  void apiFetch(s.url, { method: s.method, body: body as BodyInit, signal: s.abort.signal }, s.headers)
+  void apiFetch(s.url, { method: s.method, body: body as BodyInit, signal }, s.headers)
     .then(async (res) => {
       // the copy into the worker is the upload: report it as complete
       if (size) fire('progress', this.upload, { lengthComputable: true, loaded: size, total: size });
-      s.status = res.status;
       s.text = await res.text();
+      signal.throwIfAborted();
+      s.status = res.status;
       s.state = 4;
       fire('readystatechange');
       fire('load');
@@ -321,11 +344,19 @@ for (const proto of [HTMLImageElement.prototype, HTMLMediaElement.prototype, HTM
 }
 const setAttr = Element.prototype.setAttribute;
 Element.prototype.setAttribute = function (this: Element, name: string, value: string) {
-  if (name.toLowerCase() === 'src' && (this instanceof HTMLImageElement || this instanceof HTMLMediaElement || this instanceof HTMLSourceElement) && isApi(String(value))) {
-    assignSrc(this, String(value), (u) => setAttr.call(this, 'src', u));
-    return;
+  if (name.toLowerCase() === 'src' && (this instanceof HTMLImageElement || this instanceof HTMLMediaElement || this instanceof HTMLSourceElement)) {
+    if (isApi(String(value))) {
+      assignSrc(this, String(value), (u) => setAttr.call(this, 'src', u));
+      return;
+    }
+    wanted.delete(this);
   }
   return setAttr.call(this, name, value);
+};
+const removeAttr = Element.prototype.removeAttribute;
+Element.prototype.removeAttribute = function (this: Element, name: string) {
+  if (name.toLowerCase() === 'src') wanted.delete(this);
+  removeAttr.call(this, name);
 };
 
 // ---------------------------------------------------------------- services for the worker
