@@ -4212,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "mora-native"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
