@@ -95,8 +95,14 @@ export function SearchPage() {
   const local = useMemo(() => {
     const parts = settled.toLocaleLowerCase('ru').replace(/ё/g, 'е').split(/\s+/).filter(Boolean);
     if (!parts.length || (filter !== 'all' && filter !== 'local')) return [] as Track[];
-    return order.map((id) => tracks.get(id)!).filter((t) => t && !hidden.has(t.id)
-      && parts.every((p) => `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase('ru').replace(/ё/g, 'е').includes(p)));
+    const matches: Track[] = [];
+    for (const id of order) {
+      const t = tracks.get(id);
+      if (!t || hidden.has(t.id)) continue;
+      const text = `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase('ru').replace(/ё/g, 'е');
+      if (parts.every(p => text.includes(p))) matches.push(t);
+    }
+    return matches;
   }, [settled, filter, order, tracks, hidden]);
 
   const limit = filter === 'all' ? 6 : 50;

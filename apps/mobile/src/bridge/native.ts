@@ -379,7 +379,8 @@ export function setupNative(apiFetch: ApiFetch, onPower: (saver: boolean) => voi
   const mix = createNativeMix(MoraAudio, {
     async sources(entries, previousId, signal) {
       const downloaded = await MoraAudio.nativeDownloadList();
-      const nativeFiles = downloaded.jobs.filter(job => job.state === 'done' && entries.some(entry => entry.trackId === job.trackId)).map(job => job.trackId);
+      const trackIds = new Set(entries.map(entry => entry.trackId));
+      const nativeFiles = downloaded.jobs.filter(job => job.state === 'done' && job.trackId !== null && trackIds.has(job.trackId)).map(job => job.trackId);
       const response = await apiFetch('/api/mobile/native-sources', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries, previousId, nativeFiles }), signal });
       if (!response.ok) throw Error('Не удалось передать источники очереди. Держите приложение открытым и повторите.');
       return response.json();
