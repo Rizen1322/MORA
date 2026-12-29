@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import fs from '../src/worker/opfs-fs.ts';
 import Fastify, { type MiniFastify } from '../src/worker/shims/fastify.ts';
-import { DatabaseSync, provideSqlite } from '../src/worker/shims/sqlite.ts';
+import { DatabaseSync, openDatabase, provideSqlite } from '../src/worker/shims/sqlite.ts';
 import type { FromWorker } from '../src/shared/protocol.ts';
 
 /** Collects one reply of the in-worker router as the page would receive it. */
@@ -66,6 +66,38 @@ describe('in-worker Fastify replacement', () => {
 });
 
 describe('node:sqlite on sql.js', () => {
+  it('does not replace an unreadable database with an empty library', async () => {
+    await initSqlJs();
+    const read = vi.spyOn(fs.promises, 'readFile').mockRejectedValue(new Error('I/O'));
+    try {
+      await expect(openDatabase('/unavailable.sqlite')).rejects.toThrow('I/O');
+      expect(read).toHaveBeenCalledOnce();
+      expect(() => new DatabaseSync('/unavailable.sqlite')).toThrow();
+    } finally { read.mockRestore(); }
+  });
+
+  it('includes edits made during an earlier write when flushing again', async () => {
+    const sql = await initSqlJs();
+    const writes = vi.spyOn(fs.promises, 'writeFile').mockResolvedValue(undefined);
+    vi.spyOn(fs.promises, 'rename').mockResolvedValue(undefined);
+    provideSqlite(sql, '/concurrent.sqlite', null);
+    const db = new DatabaseSync('/concurrent.sqlite');
+    try {
+      db.exec('CREATE TABLE kv (k TEXT)');
+      const first = db.save();
+      db.exec("INSERT INTO kv VALUES ('last edit')");
+      await Promise.all([first, db.save()]);
+      expect(writes).toHaveBeenCalledTimes(2);
+      const saved = new sql.Database(writes.mock.calls[1][1] as Uint8Array);
+      expect(saved.exec('SELECT k FROM kv')[0].values).toEqual([['last edit']]);
+      saved.close();
+    } finally {
+      await db.save();
+      db.close();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('runs the server schema style: pragmas, prepared statements, transactions', async () => {
     provideSqlite(await initSqlJs(), '/t.sqlite', null);
     const db = new DatabaseSync('/t.sqlite');

@@ -91,13 +91,13 @@ const open = new Map<string, Open>();
 const opening = new Map<string, Promise<Open>>();
 const MAX_IDLE_OPEN = 24;
 
-async function acquire(p: string): Promise<Open> {
+async function acquire(p: string, create: boolean): Promise<Open> {
   const hit = open.get(p);
   if (hit) { hit.refs++; hit.used = Date.now(); return hit; }
   let o = opening.get(p);
   if (!o) {
     o = enqueue(async () => {
-      const fh = await fileHandle(p, true);
+      const fh = await fileHandle(p, create);
       const h = await (fh as unknown as { createSyncAccessHandle(): Promise<SyncHandle> }).createSyncAccessHandle();
       const entry: Open = { h, refs: 0, used: Date.now(), dirty: false };
       open.set(p, entry);
@@ -257,13 +257,31 @@ function persistRm(p: string): Promise<void> {
   });
 }
 
+// A synchronous OPFS call returns the number of bytes actually transferred.
+// Never publish a short database image or silently pad it with zeroes.
+function transfer(h: SyncHandle, op: 'read' | 'write', bytes: Uint8Array, at = 0): void {
+  for (let done = 0; done < bytes.byteLength;) {
+    const n = h[op](done ? bytes.subarray(done) : bytes, { at: at + done });
+    if (!n) throw new Error(`OPFS ${op} stopped at byte ${at + done}`);
+    done += n;
+  }
+}
+
 async function copyBytes(from: string, to: string): Promise<void> {
   const src = await (await fileHandle(from, false)).getFile();
-  const dst = await (await fileHandle(to, true) as unknown as { createSyncAccessHandle(): Promise<SyncHandle> }).createSyncAccessHandle();
+  const file = await fileHandle(to, true);
+  if (typeof file.createWritable === 'function') {
+    // Commit the replacement on close, keeping the previous file on failure.
+    await src.stream().pipeTo(await file.createWritable());
+    return;
+  }
+  const dst = await (file as unknown as { createSyncAccessHandle(): Promise<SyncHandle> }).createSyncAccessHandle();
   try {
     dst.truncate(0);
     const CHUNK = 4 << 20;
-    for (let at = 0; at < src.size; at += CHUNK) dst.write(new Uint8Array(await src.slice(at, at + CHUNK).arrayBuffer()), { at });
+    for (let at = 0; at < src.size; at += CHUNK) {
+      transfer(dst, 'write', new Uint8Array(await src.slice(at, at + CHUNK).arrayBuffer()), at);
+    }
     dst.flush();
   } finally { dst.close(); }
 }
@@ -281,7 +299,6 @@ async function moveEntry(from: string, to: string, isDir: boolean): Promise<void
     if (typeof fh.move === 'function') {
       try {
         const dest = await dirHandle(path.posix.dirname(to), true);
-        try { await dest.removeEntry(path.posix.basename(to)); } catch { /* absent */ }
         await fh.move(dest, path.posix.basename(to));
         moved = true;
       } catch { /* fall back to copying */ }
@@ -299,6 +316,7 @@ async function moveEntry(from: string, to: string, isDir: boolean): Promise<void
 function renameSyncImpl(a: string, b: string): Promise<void> {
   const n = lookup(a);
   if (!n) throw err('ENOENT', 'rename', a);
+  if (a === b) return Promise.resolve();
   const dest = parentOf(b, 'rename');
   const existing = dest.children.get(path.posix.basename(b));
   if (existing?.kind === 'dir' && n.kind === 'file') throw err('EISDIR', 'rename', b);
@@ -330,7 +348,8 @@ class FileHandle {
     const bytes = typeof data === 'string' ? Buffer.from(data) : data;
     const view = typeof data === 'string' ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset + offset, length ?? bytes.byteLength - offset);
     const at = this.append ? this.node.size : position ?? this.pos;
-    const n = this.o.h.write(view, { at });
+    transfer(this.o.h, 'write', view, at);
+    const n = view.byteLength;
     this.o.dirty = true;
     if (position == null) this.pos = at + n;
     this.node.size = Math.max(this.node.size, at + n);
@@ -341,7 +360,7 @@ class FileHandle {
   async readFile(enc?: BufferEncoding | { encoding?: BufferEncoding }): Promise<Buffer | string> {
     const size = this.o.h.getSize();
     const buf = Buffer.alloc(size);
-    this.o.h.read(buf, { at: 0 });
+    transfer(this.o.h, 'read', buf);
     const e = typeof enc === 'string' ? enc : enc?.encoding;
     return e ? buf.toString(e) : buf;
   }
@@ -365,7 +384,7 @@ async function openFile(p0: string | URL, flags: string = 'r'): Promise<FileHand
     if (existing.kind === 'dir') throw err('EISDIR', 'open', p);
     node = existing;
   } else node = touchFile(p, flags.startsWith('w'), flags.includes('x'));
-  const o = await acquire(p);
+  const o = await acquire(p, !flags.startsWith('r'));
   if (flags.startsWith('w')) { o.h.truncate(0); o.dirty = true; }
   return new FileHandle(p, node, o, flags.startsWith('a'));
 }
@@ -385,15 +404,16 @@ function createReadStream(p0: string | URL, opts: { start?: number; end?: number
         if (!handle) {
           const n = lookup(p);
           if (!n || n.kind !== 'file') throw err('ENOENT', 'open', p);
-          handle = await acquire(p);
+          handle = await acquire(p, false);
         }
         const size = handle.h.getSize();
         const end = Math.min(size, o.end !== undefined ? o.end + 1 : size);
         if (pos >= end) { this.push(null); return; }
         const buf = Buffer.alloc(Math.min(CHUNK, end - pos));
         const n = handle.h.read(buf, { at: pos });
+        if (!n) throw err('EIO', 'read', p);
         pos += n;
-        this.push(n ? buf.subarray(0, n) : null);
+        this.push(buf.subarray(0, n));
       } catch (e) { this.destroy(e as Error); }
     },
     destroy(e: Error | null, cb: (e: Error | null) => void) {
@@ -527,7 +547,7 @@ const fs = {
     const h = open.get(p);
     if (!h) throw err('ENOSYS', 'open', p);
     const buf = Buffer.alloc(h.h.getSize());
-    h.h.read(buf, { at: 0 });
+    transfer(h.h, 'read', buf);
     const e = encOf(o);
     return e ? buf.toString(e) : buf;
   },

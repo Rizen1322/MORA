@@ -18,12 +18,15 @@ export function provideSqlite(sql: SqlJsStatic, file: string, bytes: Uint8Array 
 /** Loads sql.js and the saved image of `file` from OPFS (the JavaScriptCore build opens a real file instead). */
 export async function openDatabase(file: string): Promise<void> {
   const sql = await initSqlJs({ locateFile: (f: string) => new URL(f, self.location.href).href });
-  let image: Uint8Array | null = null;
-  try { image = await fs.promises.readFile(file) as Uint8Array; } catch { image = null; }
-  if (!image) {
-    // a save interrupted between write and rename leaves only the temp image
-    try { image = await fs.promises.readFile(`${file}.saving`) as Uint8Array; } catch { image = null; }
-  }
+  const read = async (name: string) => {
+    try { return await fs.promises.readFile(name) as Uint8Array; }
+    catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  // Only an absent file can mean a new library or an interrupted rename.
+  const image = await read(file) ?? await read(`${file}.saving`);
   provideSqlite(sql, file, image);
 }
 
@@ -146,7 +149,11 @@ export class DatabaseSync {
   /** Writes the image atomically (temp file, then rename). Waits for open transactions.
    *  On failure the image stays dirty, a retry is scheduled and the error is rethrown. */
   async save(): Promise<void> {
-    if (this.saving) return this.saving;
+    if (this.saving) {
+      await this.saving;
+      if (this.dirty) return this.save();
+      return;
+    }
     if (!this.dirty) return;
     if (this.depth) { this.changed(); return; }
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
