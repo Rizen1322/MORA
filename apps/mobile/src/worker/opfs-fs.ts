@@ -11,7 +11,7 @@ import { Readable, Writable } from 'readable-stream';
  */
 
 type FileNode = { kind: 'file'; size: number; mtime: number };
-type DirNode = { kind: 'dir'; mtime: number; children: Map<string, Node> };
+type DirNode = { kind: 'dir'; mtime: number; children: Map<string, Node>; creating?: Promise<void> };
 type Node = FileNode | DirNode;
 
 interface SyncHandle {
@@ -197,7 +197,7 @@ class Dirent {
   isSymbolicLink() { return false; }
 }
 
-function mkdirTree(p: string, recursive: boolean): string | undefined {
+function mkdirTree(p: string, recursive: boolean) {
   const segs = parts(p);
   let n: DirNode = tree, cur = '/', first: string | undefined;
   for (let i = 0; i < segs.length; i++) {
@@ -212,12 +212,21 @@ function mkdirTree(p: string, recursive: boolean): string | undefined {
     }
     if (!recursive && i < segs.length - 1) throw err('ENOENT', 'mkdir', p);
     const d: DirNode = { kind: 'dir', mtime: Date.now(), children: new Map() };
-    n.children.set(seg, d);
+    const parent = n, target = cur, pending = parent.creating;
+    parent.children.set(seg, d);
+    d.creating = enqueue(async () => {
+      try {
+        await pending;
+        await dirHandle(target, true);
+      } catch (error) {
+        if (parent.children.get(seg) === d) parent.children.delete(seg);
+        throw error;
+      } finally { delete d.creating; }
+    });
     first ??= cur;
     n = d;
   }
-  if (first) enqueue(() => dirHandle(p, true));
-  return first;
+  return { first, ready: n.creating };
 }
 
 function touchFile(p: string, truncate: boolean, exclusive = false): FileNode {
@@ -353,19 +362,28 @@ function renameSyncImpl(a: string, b: string): Promise<void> {
 class FileHandle {
   private pos = 0;
   private closed = false;
-  constructor(readonly p: string, private node: FileNode, private o: Open, private append: boolean) {
-    if (append) this.pos = node.size;
+  constructor(readonly p: string, private node: FileNode, private o: Open, private flags: string) {
+    if (flags.startsWith('a')) this.pos = node.size;
+  }
+  // OPFS shares one read/write handle. Each caller still has its own mode and lifetime.
+  private check(op: string, access?: 'r' | 'w'): void {
+    const mode = this.flags.startsWith('r') ? 'r' : 'w';
+    if (this.closed || (access && access !== mode && !this.flags.includes('+'))) {
+      throw err('EBADF', op, this.p);
+    }
   }
   async read(buffer: Uint8Array, offset = 0, length = buffer.byteLength - offset, position: number | null = null): Promise<{ bytesRead: number; buffer: Uint8Array }> {
+    this.check('read', 'r');
     const at = position ?? this.pos;
     const n = this.o.h.read(new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length), { at });
     if (position == null) this.pos += n;
     return { bytesRead: n, buffer };
   }
   async write(data: Uint8Array | string, offset = 0, length?: number, position: number | null = null): Promise<{ bytesWritten: number; buffer: Uint8Array | string }> {
+    this.check('write', 'w');
     const bytes = typeof data === 'string' ? Buffer.from(data) : data;
     const view = typeof data === 'string' ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset + offset, length ?? bytes.byteLength - offset);
-    const at = this.append ? this.node.size : position ?? this.pos;
+    const at = this.flags.startsWith('a') ? this.node.size : position ?? this.pos;
     transfer(this.o.h, 'write', view, at);
     const n = view.byteLength;
     this.o.dirty = true;
@@ -376,15 +394,16 @@ class FileHandle {
   }
   async writeFile(data: Uint8Array | string): Promise<void> { await this.write(data); }
   async readFile(enc?: BufferEncoding | { encoding?: BufferEncoding }): Promise<Buffer | string> {
+    this.check('read', 'r');
     const size = this.o.h.getSize();
     const buf = Buffer.alloc(size);
     transfer(this.o.h, 'read', buf);
     const e = typeof enc === 'string' ? enc : enc?.encoding;
     return e ? buf.toString(e) : buf;
   }
-  async truncate(len = 0): Promise<void> { this.o.h.truncate(len); this.o.dirty = true; this.node.size = len; }
-  async stat(): Promise<Stats> { return new Stats(this.node); }
-  async sync(): Promise<void> { this.o.h.flush(); this.o.dirty = false; }
+  async truncate(len = 0): Promise<void> { this.check('truncate', 'w'); this.o.h.truncate(len); this.o.dirty = true; this.node.size = len; }
+  async stat(): Promise<Stats> { this.check('stat'); return new Stats(this.node); }
+  async sync(): Promise<void> { this.check('sync'); this.o.h.flush(); this.o.dirty = false; }
   async datasync(): Promise<void> { await this.sync(); }
   async close(): Promise<void> {
     if (this.closed) return;
@@ -415,7 +434,7 @@ async function openFile(p0: string | URL, flags: string = 'r'): Promise<FileHand
     node.size = 0;
     node.mtime = Date.now();
   }
-  return new FileHandle(p, node, o, flags.startsWith('a'));
+  return new FileHandle(p, node, o, flags);
 }
 
 // ---------- streams ----------
@@ -519,7 +538,11 @@ export const promises = {
   readFile,
   writeFile,
   async appendFile(p: string, data: string | Uint8Array) { await writeFile(p, data, { flag: 'a' }); },
-  async mkdir(p: string | URL, o?: { recursive?: boolean }) { return mkdirTree(norm(p), !!o?.recursive); },
+  async mkdir(p: string | URL, o?: { recursive?: boolean }) {
+    const { first, ready } = mkdirTree(norm(p), !!o?.recursive);
+    await ready;
+    return first;
+  },
   async readdir(p: string | URL, o?: { withFileTypes?: boolean }) { return readdirImpl(p, o); },
   async stat(p: string | URL) { return statImpl(p); },
   async lstat(p: string | URL) { return statImpl(p); },
@@ -564,7 +587,7 @@ const fs = {
   },
   lstatSync(p: string | URL) { return statImpl(p); },
   readdirSync: readdirImpl,
-  mkdirSync(p: string | URL, o?: { recursive?: boolean } | number) { return mkdirTree(norm(p), typeof o === 'object' && !!o?.recursive); },
+  mkdirSync(p: string | URL, o?: { recursive?: boolean } | number) { return mkdirTree(norm(p), typeof o === 'object' && !!o?.recursive).first; },
   rmSync(p: string | URL, o?: { recursive?: boolean; force?: boolean }) { void rmTree(norm(p), o); },
   unlinkSync(p: string | URL) { void rmTree(norm(p)); },
   renameSync(a: string | URL, b: string | URL) { void renameSyncImpl(norm(a), norm(b)); },

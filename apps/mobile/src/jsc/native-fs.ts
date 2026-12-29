@@ -63,8 +63,11 @@ class FileHandle {
   private pos = 0;
   private closed = false;
   constructor(readonly p: string, readonly fd: number, private append: boolean) {}
+  // Darwin may already have reused this descriptor for another file.
+  private check(op: string): void { if (this.closed) throw err('EBADF', op, this.p); }
   private readAt(length: number, at: number): Uint8Array { return fsh.read(this.fd, length, at); }
   async read(buffer: Uint8Array, offset = 0, length = buffer.byteLength - offset, position: number | null = null): Promise<{ bytesRead: number; buffer: Uint8Array }> {
+    this.check('read');
     const at = position ?? this.pos;
     const got = this.readAt(length, at);
     buffer.set(got, offset);
@@ -72,6 +75,7 @@ class FileHandle {
     return { bytesRead: got.byteLength, buffer };
   }
   async write(data: Uint8Array | string, offset = 0, length?: number, position: number | null = null): Promise<{ bytesWritten: number; buffer: Uint8Array | string }> {
+    this.check('write');
     const bytes = typeof data === 'string' ? Buffer.from(data) : data.subarray(offset, offset + (length ?? data.byteLength - offset));
     const at = this.append ? fsh.size(this.fd) : position ?? this.pos;
     const n = fsh.write(this.fd, bytes, at);
@@ -80,15 +84,16 @@ class FileHandle {
   }
   async writeFile(data: Uint8Array | string): Promise<void> { await this.write(data); }
   async readFile(enc?: BufferEncoding | { encoding?: BufferEncoding }): Promise<Buffer | string> {
+    this.check('read');
     const got = this.readAt(fsh.size(this.fd), 0);
     const buf = Buffer.from(got.buffer as ArrayBuffer, got.byteOffset, got.byteLength);
     const e = typeof enc === 'string' ? enc : enc?.encoding;
     return e ? buf.toString(e) : buf;
   }
-  async truncate(len = 0): Promise<void> { fsh.truncate(this.fd, len); }
-  async stat(): Promise<Stats> { return statImpl(this.p); }
-  async sync(): Promise<void> { fsh.sync(this.fd); }
-  async datasync(): Promise<void> { fsh.sync(this.fd); }
+  async truncate(len = 0): Promise<void> { this.check('truncate'); fsh.truncate(this.fd, len); }
+  async stat(): Promise<Stats> { this.check('stat'); return statImpl(this.p); }
+  async sync(): Promise<void> { this.check('sync'); fsh.sync(this.fd); }
+  async datasync(): Promise<void> { await this.sync(); }
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;

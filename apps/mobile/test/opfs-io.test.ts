@@ -149,8 +149,71 @@ it('allows an explicit recursive directory removal', async () => {
   expect(fs.existsSync('/folder')).toBe(false);
 });
 
+it('does not publish a rejected OPFS directory or its descendants', async () => {
+  const store = await disk('refused-dir');
+  store.root.getDirectoryHandle.mockRejectedValueOnce(Error('full'));
+  await expect(fs.promises.mkdir('/missing/sub', { recursive: true })).rejects.toThrow('full');
+  expect(fs.existsSync('/missing')).toBe(false);
+  expect(await fs.promises.mkdir('/missing')).toBe('/missing');
+});
+
+it('shares a pending mkdir error and keeps the successfully created parent', async () => {
+  const store = await disk('refused-child');
+  const parent = { kind: 'directory', getDirectoryHandle: vi.fn().mockRejectedValue(Error('quota')) };
+  store.root.getDirectoryHandle.mockResolvedValueOnce(parent);
+  const mkdir = () => fs.promises.mkdir('/parent/child', { recursive: true });
+  await Promise.all([expect(mkdir()).rejects.toThrow('quota'), expect(mkdir()).rejects.toThrow('quota')]);
+  expect(parent.getDirectoryHandle).toHaveBeenCalledTimes(1);
+  expect(fs.statSync('/parent').isDirectory()).toBe(true);
+  expect(fs.existsSync('/parent/child')).toBe(false);
+});
+
+it('enforces access mode even on a shared writable OPFS handle', async () => {
+  const store = await disk('mode', 'keep');
+  const reader = await fs.promises.open('/mode', 'r');
+  const writer = await fs.promises.open('/mode', 'r+');
+  await expect(reader.write('lost')).rejects.toMatchObject({ code: 'EBADF' });
+  await expect(reader.truncate()).rejects.toMatchObject({ code: 'EBADF' });
+  expect(store.data()).toBe('keep');
+  await writer.write('test');
+  expect(await reader.readFile('utf8')).toBe('test');
+  await reader.close();
+  await writer.close();
+  const append = await fs.promises.open('/mode', 'a');
+  await expect(append.readFile()).rejects.toMatchObject({ code: 'EBADF' });
+  await append.close();
+});
+
+it('cannot change a new OPFS file through a closed handle', async () => {
+  const store = await disk('stale', 'old');
+  const stale = await fs.promises.open('/stale', 'r+');
+  await stale.close();
+  await fs.promises.writeFile('/stale', 'new');
+  await expect(stale.writeFile('bad')).rejects.toMatchObject({ code: 'EBADF' });
+  await expect(stale.truncate()).rejects.toMatchObject({ code: 'EBADF' });
+  await expect(stale.readFile()).rejects.toMatchObject({ code: 'EBADF' });
+  expect(store.data()).toBe('new');
+});
+
+it('cannot change another native file when its descriptor number is reused', async () => {
+  const host = { fs: { open: () => 7, write: vi.fn(() => 3), close: vi.fn(), truncate: vi.fn() } };
+  vi.resetModules();
+  vi.stubGlobal('moraHost', host);
+  const native = await import('../src/jsc/native-fs.ts');
+  const old = await native.promises.open('/old', 'r+');
+  await old.close();
+  const fresh = await native.promises.open('/new', 'w');
+  await expect(old.write('bad')).rejects.toMatchObject({ code: 'EBADF' });
+  await expect(old.truncate()).rejects.toMatchObject({ code: 'EBADF' });
+  await fresh.write('new');
+  await fresh.close();
+  expect(host.fs.write).toHaveBeenCalledTimes(1);
+  expect(host.fs.truncate).not.toHaveBeenCalled();
+});
+
 it('keeps rmdir non-recursive across the JavaScriptCore bridge', async () => {
   const host = { fs: { stat: () => ({ dir: true }), readdir: () => [], rm: vi.fn() } };
+  vi.resetModules();
   vi.stubGlobal('moraHost', host);
   const native = await import('../src/jsc/native-fs.ts');
   await native.promises.rmdir('/folder');
