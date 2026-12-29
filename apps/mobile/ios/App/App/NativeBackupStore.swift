@@ -7,9 +7,17 @@ enum NativeBackupStore {
     static var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("backup", isDirectory: true) }
 
     static func files(in root: URL = folder) throws -> [URL] {
-        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix("auto-") && $0.pathExtension == "json" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+        let directory: URLResourceValues
+        do { directory = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
+        guard directory.isDirectory == true, directory.isSymbolicLink != true else { throw CocoaError(.fileReadInvalidFileName) }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys))
+            .filter { file in
+                guard file.lastPathComponent.hasPrefix("auto-"), file.pathExtension == "json" else { return false }
+                let values = try file.resourceValues(forKeys: keys)
+                return values.isRegularFile == true && values.isSymbolicLink != true
+            }.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
     private static func validated(_ text: String) throws -> (Data, Data) {
         let data = Data(text.utf8)
@@ -41,14 +49,21 @@ enum NativeBackupStore {
         #if os(iOS)
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
         #endif
-        for old in try files(in: root).dropFirst(5) { try FileManager.default.removeItem(at: old) }
+        // Keep the new snapshot even after a clock change. Only rotate names we generate.
+        let previous = try files(in: root).filter { url in
+            let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+            return url.lastPathComponent != file.lastPathComponent && parts.count == 3 && parts[0] == "auto"
+                && parts[1].count == 16 && parts[1].allSatisfy { $0.isASCII && $0.isNumber }
+                && UUID(uuidString: String(parts[2])) != nil
+        }
+        for old in previous.dropFirst(4) { try FileManager.default.removeItem(at: old) }
         return file
     }
     static func read(_ name: String, in root: URL = folder) throws -> String {
         guard name == URL(fileURLWithPath: name).lastPathComponent, name.hasPrefix("auto-"), name.hasSuffix(".json"),
               !name.contains("/"), !name.contains("\\") else { throw CocoaError(.fileReadInvalidFileName) }
         let file = root.appendingPathComponent(name).resolvingSymlinksInPath()
-        guard file.deletingLastPathComponent() == root.resolvingSymlinksInPath() else { throw CocoaError(.fileReadInvalidFileName) }
+        guard file.deletingLastPathComponent().path == root.resolvingSymlinksInPath().path else { throw CocoaError(.fileReadInvalidFileName) }
         let data = try readData(file)
         guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
         _ = try validated(text)
