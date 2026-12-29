@@ -187,8 +187,28 @@ function prepareMidSide(
   L: Float32Array,
   R: Float32Array,
   sampleRate: number,
-): { M: Float32Array; S: Float32Array; sr: number } {
+): { M: Float32Array; S: Float32Array; sr: number; hasSide: boolean } {
   const len = Math.min(L.length, R.length);
+  // Decoded mono tracks need only one set of filters. Check the entire recording.
+  let hasSide = false;
+  if (L !== R) {
+    for (let i = 0; i < len; i++) {
+      if (L[i] !== R[i]) {
+        hasSide = true;
+        break;
+      }
+    }
+  }
+  if (!hasSide) {
+    let M = L.subarray(0, len);
+    let sr = sampleRate;
+    while (sr > 28000 && M.length >= 8) {
+      M = decimate2Single(M);
+      sr /= 2;
+    }
+    if (sr === sampleRate) M = M.slice();
+    return { M, S: new Float32Array(M.length), sr, hasSide };
+  }
   if (sampleRate > 28000 && len >= 8) {
     let { M, S } = decimate2MidSide(L, R, len);
     let sr = sampleRate / 2;
@@ -197,7 +217,7 @@ function prepareMidSide(
       S = decimate2Single(S);
       sr /= 2;
     }
-    return { M, S, sr };
+    return { M, S, sr, hasSide };
   }
   const M = new Float32Array(len);
   const S = new Float32Array(len);
@@ -205,7 +225,7 @@ function prepareMidSide(
     M[i] = (L[i] + R[i]) * 0.5;
     S[i] = (L[i] - R[i]) * 0.5;
   }
-  return { M, S, sr: sampleRate };
+  return { M, S, sr: sampleRate, hasSide };
 }
 
 function downsampleBox(x: Float32Array, factor: number): Float32Array {
@@ -242,6 +262,20 @@ function emptyFeatures(nCurve: number): DjTrackFeatures {
   };
 }
 
+// Keep filter state across windows, without allocating a second copy of both channels.
+function vocalBand(samples: Float32Array, sr: number) {
+  const hp = new Biquad(highpass(sr, Math.min(300, sr * 0.4), BUTTERWORTH_Q));
+  const lp = new Biquad(lowpass(sr, Math.min(3500, sr * 0.45), BUTTERWORTH_Q));
+  const out = new Float32Array(Math.ceil(sr / (2 * CURVE_RATE)));
+  return (a: number, b: number) => {
+    const n = b - a;
+    for (let i = 0; i < n; i++) out[i] = samples[a + i];
+    hp.processBuffer(out, 0, n);
+    lp.processBuffer(out, 0, n);
+    return out;
+  };
+}
+
 /**
  * Extracts deterministic, ML-free stemless MIR 2.0 DJ features from stereo PCM and TrackAnalysis.
  */
@@ -252,35 +286,24 @@ export function extractDjFeatures(pcm: StereoPcm, analysis: TrackAnalysis): DjTr
     return emptyFeatures(nCurve);
   }
 
-  const { M, S, sr } = prepareMidSide(pcm.L, pcm.R, pcm.sampleRate);
+  const { M, S, sr, hasSide } = prepareMidSide(pcm.L, pcm.R, pcm.sampleRate);
   const nSamples = M.length;
   if (nSamples === 0) return emptyFeatures(nCurve);
-
-  // Reusable scratch buffers for time-domain bandpassing
-  const workM = new Float32Array(nSamples);
-  const workS = new Float32Array(nSamples);
 
   // ---- 1. Sub (30-75 Hz) and Kick (75-160 Hz) at decimated low rate (~2756 Hz)
   const lowFactor = Math.max(1, Math.floor(sr / 2756));
   const srLow = sr / lowFactor;
-  const mLow = lowFactor > 1 ? downsampleBox(M, lowFactor) : Float32Array.from(M);
-  const sLow = lowFactor > 1 ? downsampleBox(S, lowFactor) : Float32Array.from(S);
-  const mLowKick = Float32Array.from(mLow);
-  const sLowKick = Float32Array.from(sLow);
-
-  const subHpCoefs = highpass(srLow, Math.min(30, srLow * 0.4), BUTTERWORTH_Q);
-  const subLpCoefs = lowpass(srLow, Math.min(75, srLow * 0.45), BUTTERWORTH_Q);
-  new Biquad(subHpCoefs).processBuffer(mLow);
-  new Biquad(subLpCoefs).processBuffer(mLow);
-  new Biquad(subHpCoefs).processBuffer(sLow);
-  new Biquad(subLpCoefs).processBuffer(sLow);
-
-  const kickHpCoefs = highpass(srLow, Math.min(75, srLow * 0.4), BUTTERWORTH_Q);
-  const kickLpCoefs = lowpass(srLow, Math.min(160, srLow * 0.45), BUTTERWORTH_Q);
-  new Biquad(kickHpCoefs).processBuffer(mLowKick);
-  new Biquad(kickLpCoefs).processBuffer(mLowKick);
-  new Biquad(kickHpCoefs).processBuffer(sLowKick);
-  new Biquad(kickLpCoefs).processBuffer(sLowKick);
+  const lowBands = (samples: Float32Array) => {
+    const sub = lowFactor > 1 ? downsampleBox(samples, lowFactor) : Float32Array.from(samples);
+    const kick = Float32Array.from(sub);
+    new Biquad(highpass(srLow, Math.min(30, srLow * 0.4), BUTTERWORTH_Q)).processBuffer(sub);
+    new Biquad(lowpass(srLow, Math.min(75, srLow * 0.45), BUTTERWORTH_Q)).processBuffer(sub);
+    new Biquad(highpass(srLow, Math.min(75, srLow * 0.4), BUTTERWORTH_Q)).processBuffer(kick);
+    new Biquad(lowpass(srLow, Math.min(160, srLow * 0.45), BUTTERWORTH_Q)).processBuffer(kick);
+    return { sub, kick };
+  };
+  const { sub: mLow, kick: mLowKick } = lowBands(M);
+  const { sub: sLow, kick: sLowKick } = hasSide ? lowBands(S) : { sub: S, kick: S };
 
   const subDb = new Array<number>(nCurve);
   const kickDb = new Array<number>(nCurve);
@@ -305,42 +328,28 @@ export function extractDjFeatures(pcm: StereoPcm, analysis: TrackAnalysis): DjTr
   }
 
   // ---- 2. Center Mid Ratio (300-3500 Hz) & Syllable Modulation (4-8 Hz)
-  workM.set(M);
-  workS.set(S);
-  const vocHp = highpass(sr, Math.min(300, sr * 0.4), BUTTERWORTH_Q);
-  const vocLp = lowpass(sr, Math.min(3500, sr * 0.45), BUTTERWORTH_Q);
-  new Biquad(vocHp).processBuffer(workM);
-  new Biquad(vocLp).processBuffer(workM);
-  new Biquad(vocHp).processBuffer(workS);
-  new Biquad(vocLp).processBuffer(workS);
-
+  const vocalM = vocalBand(M, sr);
+  const vocalS = hasSide ? vocalBand(S, sr) : () => S;
   const centerMidRatio = new Array<number>(nCurve);
-  const envRate = 40;
+  const envRate = 2 * CURVE_RATE;
   const nEnv = nCurve * 2;
   const env40 = new Float64Array(nEnv);
-  for (let k = 0; k < nEnv; k++) {
-    const a = Math.min(nSamples, Math.floor((k * sr) / envRate));
-    const b = Math.min(nSamples, Math.floor(((k + 1) * sr) / envRate));
-    if (b > a) {
-      let s = 0;
-      for (let i = a; i < b; i++) s += workM[i] * workM[i];
-      env40[k] = Math.sqrt(s / (b - a));
-    }
-  }
   for (let c = 0; c < nCurve; c++) {
-    const a = Math.min(nSamples, Math.floor((c * sr) / CURVE_RATE));
-    const b = Math.min(nSamples, Math.floor(((c + 1) * sr) / CURVE_RATE));
-    if (b <= a) {
-      centerMidRatio[c] = 0;
-      continue;
-    }
     let m2 = 0;
     let s2 = 0;
-    for (let i = a; i < b; i++) {
-      const mv = workM[i];
-      const sv = workS[i];
-      m2 += mv * mv;
-      s2 += sv * sv;
+    for (let k = c * 2; k < c * 2 + 2; k++) {
+      const a = Math.min(nSamples, Math.floor((k * sr) / envRate));
+      const b = Math.min(nSamples, Math.floor(((k + 1) * sr) / envRate));
+      let power = 0;
+      const m = vocalM(a, b), side = vocalS(a, b);
+      for (let i = 0; i < b - a; i++) {
+        const mv = m[i];
+        const sv = side[i];
+        power += mv * mv;
+        m2 += mv * mv;
+        s2 += sv * sv;
+      }
+      if (b > a) env40[k] = Math.sqrt(power / (b - a));
     }
     const denom = m2 + s2;
     centerMidRatio[c] = denom > 1e-18 ? round3(clamp(m2 / denom)) : 0;
@@ -413,16 +422,22 @@ export function extractDjFeatures(pcm: StereoPcm, analysis: TrackAnalysis): DjTr
   for (let c = 0; c < nCurve; c++) {
     const midIdx = Math.floor(((c + 0.5) * sr) / CURVE_RATE);
     const startIdx = midIdx - (N >> 1);
+    let nonzero = false;
     for (let i = 0; i < N; i++) {
       const idx = startIdx + i;
       if (idx >= 0 && idx < nSamples) {
         const w = win[i];
         re[i] = M[idx] * w;
         im[i] = S[idx] * w;
+        if (!nonzero && (re[i] || im[i])) nonzero = true;
       } else {
         re[i] = 0;
         im[i] = 0;
       }
+    }
+    if (!nonzero) {
+      prevMag.fill(0);
+      continue;
     }
     fft.forward(re, im);
 
@@ -570,18 +585,22 @@ export function extractDjFeatures(pcm: StereoPcm, analysis: TrackAnalysis): DjTr
   }
   const tension = smoothMovingAvg(tensionRaw, 4).map((v) => round3(clamp(v)));
 
-  // ---- 6. 1-6 kHz high-rate envelope (200 Hz) for Fills & Swing Ratio
-  workM.set(M);
-  workS.set(S);
-  const fillHp = highpass(sr, Math.min(1000, sr * 0.4), BUTTERWORTH_Q);
-  const fillLp = lowpass(sr, Math.min(6000, sr * 0.45), BUTTERWORTH_Q);
-  new Biquad(fillHp).processBuffer(workM);
-  new Biquad(fillLp).processBuffer(workM);
-  new Biquad(fillHp).processBuffer(workS);
-  new Biquad(fillLp).processBuffer(workS);
+  // ---- 6. Bar chroma. Read mid/side before reusing both buffers for percussion.
+  const barChroma = computeBarChroma(M, S, sr, analysis);
 
+  // ---- 7. 1-6 kHz high-rate envelope (200 Hz) for Fills & Swing Ratio
+  if (analysis.beat) {
+    const fillHp = highpass(sr, Math.min(1000, sr * 0.4), BUTTERWORTH_Q);
+    const fillLp = lowpass(sr, Math.min(6000, sr * 0.45), BUTTERWORTH_Q);
+    new Biquad(fillHp).processBuffer(M);
+    new Biquad(fillLp).processBuffer(M);
+    if (hasSide) {
+      new Biquad(fillHp).processBuffer(S);
+      new Biquad(fillLp).processBuffer(S);
+    }
+  }
   const env200Rate = 200;
-  const n200 = Math.max(1, Math.ceil((nSamples * env200Rate) / sr));
+  const n200 = analysis.beat ? Math.ceil((nSamples * env200Rate) / sr) : 0;
   const e200 = new Float32Array(n200);
   for (let k = 0; k < n200; k++) {
     const a = Math.min(nSamples, Math.floor((k * sr) / env200Rate));
@@ -589,22 +608,19 @@ export function extractDjFeatures(pcm: StereoPcm, analysis: TrackAnalysis): DjTr
     if (b > a) {
       let s = 0;
       for (let i = a; i < b; i++) {
-        const mv = workM[i];
-        const sv = workS[i];
+        const mv = M[i];
+        const sv = S[i];
         s += mv * mv + sv * sv;
       }
       e200[k] = Math.sqrt(s / (b - a));
     }
   }
 
-  // ---- 7. Drops
+  // ---- 8. Drops
   const drops = detectDrops(subDb, analysis);
 
-  // ---- 8. Buildups
+  // ---- 9. Buildups
   const buildups = detectBuildups(tension, drops, analysis.audibleStart, analysis.audibleEnd);
-
-  // ---- 9. Bar Chroma (12-bin normalized per bar aligned with beat.downbeats)
-  const barChroma = computeBarChroma(M, S, sr, analysis);
 
   // ---- 10. Fills
   const fills = detectFills(e200, env200Rate, analysis);

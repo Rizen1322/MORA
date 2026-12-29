@@ -389,4 +389,26 @@ describe('extractDjFeatures (MIR 2.0)', () => {
     expect(dj3m.subDb).toHaveLength(nCurve3m);
     expect(elapsedMs).toBeLessThan(process.env.CI ? 2000 : 750);
   });
+
+  it('keeps the original channels intact when a late stereo section follows a mono intro', () => {
+    const sampleRate = 22050;
+    const L = new Float32Array(2 * sampleRate + 7);
+    for (let i = 0; i < L.length; i++) L[i] = 0.3 * Math.sin((2 * Math.PI * 500 * i) / sampleRate);
+    const R = L.slice();
+    for (let i = sampleRate; i < R.length; i++) R[i] = -R[i];
+    const origL = L.slice(), origR = R.slice();
+    const analysis = analyzePcm(new Float32Array(2 * SR), new Float32Array(2 * SR));
+    analysis.beat = {
+      stable: true, bpm: 120, period: 0.5, jitterMs: 0, confidence: 1, alternatives: [],
+      beats: [0, 0.5, 1, 1.5], downbeats: [0, 2], downbeatPhase: 0, downbeatConfidence: 1,
+    };
+    const dj = extractDjFeatures({ L, R, sampleRate }, analysis);
+    expect(dj.centerMidRatio[10]).toBe(1);
+    expect(dj.centerMidRatio[30]).toBe(0);
+    expect(L.every((v, i) => v === origL[i])).toBe(true);
+    expect(R.every((v, i) => v === origR[i])).toBe(true);
+    const mono = extractDjFeatures({ L, R: L, sampleRate }, analysis);
+    expect(mono.centerMidRatio[30]).toBe(1);
+    expect(L.every((v, i) => v === origL[i])).toBe(true);
+  });
 });
