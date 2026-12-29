@@ -859,13 +859,38 @@ export class PlayerController {
     return this.engineStarting;
   }
 
+  private async readyToPlay(intent: number): Promise<boolean> {
+    try {
+      await this.ensureEngine();
+      return true;
+    } catch (error) {
+      if (intent === this.previewRevision) {
+        this.notify(`Не удалось запустить звук: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      }
+      return false;
+    }
+  }
+
+  private async resumeContext(ctx: AudioContext | DesktopAudioContext): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // WebKit can leave resume pending during an interruption or without a user gesture.
+      await Promise.race([ctx.resume(), new Promise<void>((resolve, reject) => {
+        timer = setTimeout(() => {
+          if (ctx.state === 'suspended') reject(new Error('Для запуска звука нажмите Play ещё раз'));
+          else resolve();
+        }, 1500);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
   private async createEngine(): Promise<void> {
     if (this.ctx && this.node) {
       // Safari also has 'interrupted' (call, Siri, another app's audio)
       // WebKit settles resume() from 'interrupted' only when the interruption ends: never block Play on it.
       if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
         tracePlayback('context.explicitResume.request', { id: this.diagnosticId, context: this.ctx.state });
-        await Promise.race([this.ctx.resume(), new Promise((r) => setTimeout(r, 1500))]);
+        await this.resumeContext(this.ctx);
         tracePlayback('context.explicitResume.returned', { id: this.diagnosticId, context: this.ctx.state });
       }
       return;
@@ -917,6 +942,7 @@ export class PlayerController {
       analyser.smoothingTimeConstant = 0.45;
       node.connect(analyser);
       analyser.connect(ctx.destination);
+      if (ctx.state === 'suspended') await this.resumeContext(ctx);
     } catch (error) {
       await ctx.close().catch(() => {});
       throw error;
@@ -977,7 +1003,6 @@ export class PlayerController {
     this.postVolume();
     if (this.tone) this.setTone(this.tone);
     this.setPlayback(this.playback);
-    if (ctx.state === 'suspended') await ctx.resume();
     this.set({ engineReady: true, sampleRate: ctx.sampleRate });
     this.setupMediaSession();
   }
@@ -1375,7 +1400,8 @@ export class PlayerController {
     const revision = ++this.previewRevision;
     this.resetWaveBuffer();
     const epoch = this.waveEpoch;
-    await this.ensureEngine();
+    if (radio) await this.ensureEngine();
+    else if (!await this.readyToPlay(revision)) return;
     if (revision !== this.previewRevision) return;
     this.set({ waveLoading: true, waveLoadingSource: kind, waveRefillError: null, error: null });
     try {
@@ -1433,7 +1459,7 @@ export class PlayerController {
     const intent = ++this.previewRevision;
     const entry = this.state.queue[index];
     if (!entry) return;
-    await this.ensureEngine();
+    if (!await this.readyToPlay(intent)) return;
     if (intent !== this.previewRevision || this.state.queue[index]?.entryId !== entry.entryId) return;
     const gen = ++this.generation;
     this.startingGeneration = gen;
@@ -1538,8 +1564,7 @@ export class PlayerController {
       if (this.state.index >= 0 && this.state.queue[this.state.index]) await this.startAt(this.state.index, this.restoredPosition || 0);
       return;
     }
-    await this.ensureEngine();
-    if (intent !== this.previewRevision) return;
+    if (!await this.readyToPlay(intent) || intent !== this.previewRevision) return;
     this.post({ cmd: 'pause', paused: false });
     this.set({ status: 'playing' });
   }

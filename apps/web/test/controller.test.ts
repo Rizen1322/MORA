@@ -327,6 +327,29 @@ describe('playback preparation and queue changes', () => {
     expect(postMessage.mock.calls.map(([command]) => command)).toEqual([{ cmd: 'pause', paused: true }]);
   });
 
+  it('reports engine failures from playback controls and ignores a failure superseded by Pause', async () => {
+    const { controller, h, postMessage } = setup();
+    const notify = (controller as unknown as { notify: ReturnType<typeof vi.fn> }).notify;
+    const unlocking = deferred<void>();
+    vi.spyOn(h, 'ensureEngine').mockReturnValueOnce(unlocking.promise.then(() => {
+      throw Error('obsolete');
+    })).mockRejectedValue(Error('output denied'));
+    cleanups.push(() => { if (h.saveTimer) clearTimeout(h.saveTimer); });
+    const resuming = controller.resume();
+    controller.pause();
+    unlocking.resolve();
+    await resuming;
+    expect(notify).not.toHaveBeenCalled();
+    await controller.resume();
+    await controller.startAt(1, 0);
+    await controller.startWave();
+    expect(notify).toHaveBeenCalledTimes(3);
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('output denied'), 'error');
+    expect(controller.state).toMatchObject({ status: 'paused', index: 0, waveLoading: false });
+    expect(postMessage.mock.calls.map(([command]) => command)).toEqual([{ cmd: 'pause', paused: true }]);
+    await expect(controller.unlockAudio()).rejects.toThrow('output denied');
+  });
+
   it('does not let an older paused tick override a newer Play command', async () => {
     const { controller, h, slot } = setup();
     vi.spyOn(h, 'ensureEngine').mockResolvedValue(undefined);
@@ -366,6 +389,34 @@ describe('playback preparation and queue changes', () => {
     expect(close).toHaveBeenCalledOnce();
     await expect(h.ensureEngine()).rejects.toThrow('worklet unavailable');
     expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases a blocked initial AudioContext and permits a new user gesture to retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, h } = setup();
+      const close = vi.fn(async () => {});
+      const ctx = { state: 'suspended', sampleRate: 48000, destination: {}, close,
+        resume: vi.fn().mockReturnValueOnce(new Promise<void>(() => {})).mockResolvedValue(undefined),
+        audioWorklet: { addModule: async () => {} }, createAnalyser: () => ({ connect: vi.fn() }) };
+      const addEventListener = vi.fn();
+      vi.stubGlobal('AudioContext', vi.fn(function () { return ctx; }));
+      vi.stubGlobal('AudioWorkletNode', vi.fn(function () { return { connect: vi.fn(), port: { postMessage: vi.fn() } }; }));
+      vi.stubGlobal('document', { addEventListener });
+      (h as unknown as { ctx: null }).ctx = null;
+      const blocked = h.ensureEngine().then(() => 'ready', () => 'rejected');
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(close).toHaveBeenCalledOnce();
+      expect(await blocked).toBe('rejected');
+      expect(addEventListener).not.toHaveBeenCalled();
+      ctx.state = 'running';
+      await h.ensureEngine();
+      expect(controller.state.engineReady).toBe(true);
+      expect(AudioContext).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it('resumes an AudioContext the system interrupted while playing, never one the listener paused', async () => {
