@@ -354,6 +354,20 @@ describe('playback preparation and queue changes', () => {
     expect(controller.state.status).toBe('paused');
   });
 
+  it('closes the unused context when worklet startup fails and permits a retry', async () => {
+    const { h } = setup();
+    const close = vi.fn(async () => {});
+    const addModule = vi.fn(async () => { throw Error('worklet unavailable'); });
+    vi.stubGlobal('AudioContext', vi.fn(function () {
+      return { state: 'running', close, audioWorklet: { addModule } };
+    }));
+    (h as unknown as { ctx: null }).ctx = null;
+    await expect(h.ensureEngine()).rejects.toThrow('worklet unavailable');
+    expect(close).toHaveBeenCalledOnce();
+    await expect(h.ensureEngine()).rejects.toThrow('worklet unavailable');
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
   it('resumes an AudioContext the system interrupted while playing, never one the listener paused', async () => {
     const { controller, h } = setup();
     const resume = vi.fn(async () => {});

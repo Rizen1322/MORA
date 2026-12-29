@@ -908,13 +908,19 @@ export class PlayerController {
     }
     const ctx = new AudioContext({ latencyHint: 'interactive' });
     tracePlayback('context.created', { id: this.diagnosticId, context: ctx.state });
-    await ctx.audioWorklet.addModule(workletUrl);
-    const node = new AudioWorkletNode(ctx, 'automix-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.45;
-    node.connect(analyser);
-    analyser.connect(ctx.destination);
+    let node: AudioWorkletNode, analyser: AnalyserNode;
+    try {
+      await ctx.audioWorklet.addModule(workletUrl);
+      node = new AudioWorkletNode(ctx, 'automix-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.45;
+      node.connect(analyser);
+      analyser.connect(ctx.destination);
+    } catch (error) {
+      await ctx.close().catch(() => {});
+      throw error;
+    }
     node.port.onmessage = (ev: MessageEvent<EngineEvent>) => this.onEngine(ev.data);
     // A WebKit remote Pause may stop only the context. Report its actual state to
     // the native clock bridge without inventing a new user Play/Pause intent.

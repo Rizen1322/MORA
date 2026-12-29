@@ -980,24 +980,29 @@ export interface SpotifyPlaylist { id: string; title: string; cover: string | nu
 interface SpotifyPage<T> { items: T[]; more: boolean }
 
 /** Uploads one file into the managed library (raw body, streamed). */
-export function uploadFile(file: File, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<{ trackId: string; duplicate: boolean; title: string }> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/import/upload?name=${encodeURIComponent(file.name)}`);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
-    xhr.onload = () => {
-      let data: { error?: string } & Record<string, unknown> = {};
-      try {
-        data = JSON.parse(xhr.responseText);
-      } catch {
-        data = {};
-      }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data as never);
-      else reject(new ApiError(data.error ?? `Ошибка загрузки (${xhr.status})`, xhr.status));
-    };
-    xhr.onerror = () => reject(new ApiError('Нет связи с сервером', 0));
-    signal?.addEventListener('abort', () => xhr.abort());
-    xhr.send(file);
-  });
+export async function uploadFile(file: File, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<{ trackId: string; duplicate: boolean; title: string }> {
+  signal?.throwIfAborted();
+  const xhr = new XMLHttpRequest();
+  const cancel = () => xhr.abort();
+  try {
+    return await new Promise((resolve, reject) => {
+      xhr.open('POST', `/api/import/upload?name=${encodeURIComponent(file.name)}`);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = e => e.lengthComputable && e.total > 0 && onProgress?.(e.loaded / e.total);
+      xhr.onload = () => {
+        let data: Record<string, unknown> = {};
+        try { data = JSON.parse(xhr.responseText) ?? {}; } catch { /* Invalid acknowledgement. */ }
+        const { trackId, duplicate, title, error } = data;
+        if (xhr.status < 200 || xhr.status >= 300) {
+          reject(new ApiError(typeof error === 'string' ? error : `Ошибка загрузки (${xhr.status})`, xhr.status));
+        } else if (typeof trackId !== 'string' || !trackId || typeof duplicate !== 'boolean' || typeof title !== 'string') {
+          reject(new ApiError('Сервер не подтвердил импорт файла', xhr.status));
+        } else resolve({ trackId, duplicate, title });
+      };
+      xhr.onerror = () => reject(new ApiError('Нет связи с сервером', 0));
+      xhr.onabort = () => reject(signal?.reason ?? new DOMException('Загрузка отменена', 'AbortError'));
+      signal?.addEventListener('abort', cancel, { once: true });
+      xhr.send(file);
+    });
+  } finally { signal?.removeEventListener('abort', cancel); }
 }
