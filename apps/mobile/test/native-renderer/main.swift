@@ -21,6 +21,36 @@ func pcm(_ file: Int, frames: Int, rate: Int, append: Bool = false) throws {
 var failures = 0
 for rate in [44100, 48000] {
     let sr = Double(rate)
+    // Switch effects at the peak of a 50 Hz tone and keep processing in real quanta.
+    let pocket = MidSideVocalPocket(sr), limiter = Limiter(sr)
+    let l = FBuf(128, 0), r = FBuf(128, 0)
+    var lastSide: Float = 0, lastClip: Float = 0, sideJump: Float = 0, clipJump: Float = 0
+    let n = rate / 10
+    for pass in 0..<3 {
+        pocket.setMonoBassBelowHz(pass == 1 ? 120 : 0)
+        limiter.setSoftClip(pass == 1)
+        for start in stride(from: 0, to: n, by: 128) {
+            let count = min(128, n - start)
+            for i in 0..<count {
+                l[i] = Float(0.3 * cos(100 * .pi * Double(start + i) / sr))
+                r[i] = -l[i]
+            }
+            pocket.processBlock(l, r, count, 0, 0)
+            for i in 0..<count {
+                if pass > 0 { sideJump = max(sideJump, abs(l[i] - lastSide)) }
+                lastSide = l[i]
+                l[i] = Float(1.3 * cos(100 * .pi * Double(start + i) / sr))
+                r[i] = l[i]
+            }
+            limiter.processBlock(l, r, 0, count)
+            for i in 0..<count {
+                if pass > 0 { clipJump = max(clipJump, abs(l[i] - lastClip)) }
+                lastClip = l[i]
+            }
+        }
+    }
+    print("rate=\(rate) sideJump=\(sideJump) clipJump=\(clipJump)")
+    if sideJump >= 0.01 || clipJump >= 0.01 || abs(lastSide - 0.3) > 0.001 { failures += 1 }
     let frames = 3 * rate
     try pcm(0, frames: frames, rate: rate)
     try pcm(1, frames: frames, rate: rate)
@@ -96,4 +126,4 @@ for rate in [44100, 48000] {
         if !passed { failures += 1 }
     }
 }
-if failures > 0 { throw NativeRenderError.invalid("Lost prepared transition after rejected PCM") }
+if failures > 0 { throw NativeRenderError.invalid("Native renderer regression") }

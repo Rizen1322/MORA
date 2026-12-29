@@ -412,6 +412,7 @@ final class Limiter {
     private var ma1Sum: Double, envSum: Double, env = 1.0, slowEnv = 1.0
     private let relCoef: Double, fastRelCoef: Double, slowAtkCoef: Double, threshold: Double
     private var softClipMaster = false
+    private var clipMix = 0.0
     private let dq: DBuf, dqVal: FBuf
     private var dqHead = 0, dqTail = 0, counter = 0
     private let foldP = DBuf(12, 0), foldM = DBuf(12, 0), foldH = DBuf(12, 0)
@@ -434,14 +435,23 @@ final class Limiter {
     func processBlock(_ L: FBuf, _ R: FBuf, _ start: Int, _ end: Int) {
         let la = lookahead, dqN = dq.count, n2 = ma1Ring.count
         let soft = softClipMaster, clipKnee = threshold * 0.708, clipHead = threshold * 0.5
+        let target = soft ? 1.0 : 0.0, step = (soft ? 1.0 : -1.0) / Double(win)
+        if counter == 0 { clipMix = target }
         for i in start..<end {
             var xl = L[i], xr = R[i]
-            if soft {
+            if clipMix != target { clipMix = min(1, max(0, clipMix + step)) }
+            if clipMix > 0 {
                 let dxl = Double(xl), dxr = Double(xr)
                 let al = abs(dxl)
-                if al > clipKnee { xl = Float((dxl < 0 ? -1.0 : 1.0) * (clipKnee + clipHead * tanh((al - clipKnee) / clipHead))) }
+                if al > clipKnee {
+                    let clipped = copysign(clipKnee + clipHead * tanh((al - clipKnee) / clipHead), dxl)
+                    xl = Float((1 - clipMix) * dxl + clipMix * clipped)
+                }
                 let ar = abs(dxr)
-                if ar > clipKnee { xr = Float((dxr < 0 ? -1.0 : 1.0) * (clipKnee + clipHead * tanh((ar - clipKnee) / clipHead))) }
+                if ar > clipKnee {
+                    let clipped = copysign(clipKnee + clipHead * tanh((ar - clipKnee) / clipHead), dxr)
+                    xr = Float((1 - clipMix) * dxr + clipMix * clipped)
+                }
             }
             let tp = histPos == 0 ? TP_TAPS - 1 : histPos - 1
             histPos = tp
@@ -524,7 +534,7 @@ final class Limiter {
         histPos = 0; prevSeg = 0; prevCL = 0; prevCR = 0
         envRing.fill(1); envSum = Double(half); envPos = 0
         ma1Ring.fill(1); ma1Sum = Double(ma1Ring.count); ma1Pos = 0
-        env = 1; slowEnv = 1; softClipMaster = false; dqHead = 0; dqTail = 0; counter = 0; pos = 0
+        env = 1; slowEnv = 1; softClipMaster = false; clipMix = 0; dqHead = 0; dqTail = 0; counter = 0; pos = 0
     }
 }
 
@@ -1430,8 +1440,8 @@ final class TransitionReverb {
 final class MidSideVocalPocket {
     private let sampleRate: Double
     private let midEq: Biquad
-    private var lpS = 0.0, lpSA = 0.0
-    private(set) var monoBassBelowHz = 0.0
+    private var lpS = 0.0, lpSA = 0.0, monoMix = 0.0
+    private var monoBassBelowHz = 0.0
     init(_ sampleRate: Double) {
         self.sampleRate = sampleRate
         midEq = Biquad(peaking(sampleRate, 1200, -10, 0.65))
@@ -1441,10 +1451,10 @@ final class MidSideVocalPocket {
             monoBassBelowHz = min(hz, sampleRate * 0.4)
             lpSA = 1 - exp((-2 * Double.pi * monoBassBelowHz) / sampleRate)
         } else {
-            monoBassBelowHz = 0; lpSA = 0; lpS = 0
+            monoBassBelowHz = 0
         }
     }
-    func reset() { midEq.reset(); lpS = 0; lpSA = 0; monoBassBelowHz = 0 }
+    func reset() { midEq.reset(); lpS = 0; lpSA = 0; monoBassBelowHz = 0; monoMix = 0 }
     func processBlock(_ L: FBuf, _ R: FBuf, _ n: Int, _ fromPocket: Double, _ toPocket: Double) {
         if n <= 0 { return }
         let f = fromPocket.isFinite ? max(0, min(1, fromPocket)) : 0
@@ -1452,6 +1462,8 @@ final class MidSideVocalPocket {
         let usePocket = f > 0 || t > 0
         if !usePocket && lpSA == 0 { return }
         let step = (t - f) / Double(n)
+        // Keep the side filter alive while stereo bass fades back in.
+        let monoStep = (monoBassBelowHz > 0 ? 1.0 : -1.0) / max(1, (sampleRate * 0.015).rounded())
         var depth = f
         for i in 0..<n {
             var m = 0.5 * (Double(L[i]) + Double(R[i]))
@@ -1463,10 +1475,12 @@ final class MidSideVocalPocket {
             }
             if lpSA > 0 {
                 lpS += lpSA * (s - lpS)
-                s -= lpS
+                monoMix = min(1, max(0, monoMix + monoStep))
+                s -= monoMix * lpS
             }
             L[i] = Float(m + s); R[i] = Float(m - s)
         }
+        if monoMix == 0 { lpS = 0; lpSA = 0 }
     }
 }
 
@@ -2283,9 +2297,7 @@ final class MixerCore {
             d.clubIsoBlend = blend
         }
         d.filter.processBlock(bl, br, len, from[6], to[6])
-        if from[8] > 0 || to[8] > 0 || d.midPocket.monoBassBelowHz > 0 {
-            d.midPocket.processBlock(bl, br, len, from[8], to[8])
-        }
+        d.midPocket.processBlock(bl, br, len, from[8], to[8])
         if role == true && gaterActive {
             d.gater.processBlock(bl, br, len, from[9], to[9])
         }
