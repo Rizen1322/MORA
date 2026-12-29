@@ -7,6 +7,7 @@ use std::{
 };
 pub use symphonia::core::io::MediaSource;
 use symphonia::core::{
+    audio::{ChannelLabel, Channels, Position, layouts},
     codecs::{audio::AudioDecoderOptions, registry::CodecRegistry},
     formats::{FormatOptions, TrackType, probe::Hint},
     io::MediaSourceStream,
@@ -79,11 +80,12 @@ pub fn decode(
         .and_then(|p| p.audio())
         .ok_or("missing audio parameters")?;
     let input_rate = params.sample_rate.ok_or("missing sample rate")?;
-    let input_channels = params.channels.as_ref().ok_or("missing channels")?.count();
+    let layout = params.channels.clone().ok_or("missing channels")?;
+    let input_channels = layout.count();
     let mut decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
     let track_id = track.id;
     render(
-        (input_rate, input_channels),
+        (input_rate, layout),
         (rate, channels, output_format),
         writer,
         |samples| {
@@ -119,53 +121,72 @@ pub fn decode(
     )
 }
 
-fn downmix_stereo(frame: &[f32]) -> [f32; 2] {
+// A count alone cannot distinguish e.g. quad from 4.0, or 6.1 from 7.0.
+fn stereo_matrix(layout: Channels) -> Vec<[f32; 2]> {
+    use Position as P;
     const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
-    match frame.len() {
-        0 => [0.0, 0.0],
-        1 => [frame[0] * K, frame[0] * K],
-        2 => [frame[0], frame[1]],
-        3 => {
-            let c = frame[2] * K;
-            let scale = 1.0 / (1.0 + K);
-            [(frame[0] + c) * scale, (frame[1] + c) * scale]
+    let gain = |position| match position {
+        P::FRONT_LEFT => [1., 0.],
+        P::FRONT_RIGHT => [0., 1.],
+        P::LFE1 | P::LFE2 => [0., 0.],
+        P::FRONT_CENTER => [K, K],
+        P::REAR_LEFT
+        | P::SIDE_LEFT
+        | P::FRONT_LEFT_CENTER
+        | P::TOP_FRONT_LEFT
+        | P::TOP_REAR_LEFT
+        | P::TOP_SIDE_LEFT
+        | P::BOTTOM_FRONT_LEFT
+        | P::FRONT_LEFT_WIDE => [K, 0.],
+        P::REAR_RIGHT
+        | P::SIDE_RIGHT
+        | P::FRONT_RIGHT_CENTER
+        | P::TOP_FRONT_RIGHT
+        | P::TOP_REAR_RIGHT
+        | P::TOP_SIDE_RIGHT
+        | P::BOTTOM_FRONT_RIGHT
+        | P::FRONT_RIGHT_WIDE => [0., K],
+        _ => [0.5, 0.5],
+    };
+    let mut matrix: Vec<_> = match layout {
+        Channels::Positioned(positions) => positions.iter().map(gain).collect(),
+        Channels::Custom(labels)
+            if labels
+                .iter()
+                .all(|l| matches!(l, ChannelLabel::Positioned(_))) =>
+        {
+            labels
+                .iter()
+                .filter_map(|label| match label {
+                    ChannelLabel::Positioned(p) => Some(gain(*p)),
+                    _ => None,
+                })
+                .collect()
         }
-        4 => {
-            let scale = 1.0 / (1.0 + K);
-            [
-                (frame[0] + frame[2] * K) * scale,
-                (frame[1] + frame[3] * K) * scale,
-            ]
-        }
-        5 => {
-            let c = frame[2] * K;
-            let scale = 1.0 / (1.0 + K + K);
-            [
-                (frame[0] + c + frame[3] * K) * scale,
-                (frame[1] + c + frame[4] * K) * scale,
-            ]
-        }
-        6 | 7 => {
-            let c = frame[2] * K;
-            let scale = 1.0 / (1.0 + K + K);
-            [
-                (frame[0] + c + frame[4] * K) * scale,
-                (frame[1] + c + frame[5] * K) * scale,
-            ]
-        }
+        // Preserve the usual ordering when the container supplies no speaker labels.
         _ => {
-            let c = frame[2] * K;
-            let scale = 1.0 / (1.0 + 3.0 * K);
-            [
-                (frame[0] + c + (frame[4] + frame[6]) * K) * scale,
-                (frame[1] + c + (frame[5] + frame[7]) * K) * scale,
-            ]
+            return stereo_matrix(match layout.count() {
+                3 => layouts::CHANNEL_LAYOUT_3P0,
+                4 => layouts::CHANNEL_LAYOUT_4P0_QUAD,
+                5 => layouts::CHANNEL_LAYOUT_5P0,
+                6 => layouts::CHANNEL_LAYOUT_5P1,
+                7 => layouts::CHANNEL_LAYOUT_6P1,
+                _ => layouts::CHANNEL_LAYOUT_7P1,
+            });
         }
+    };
+    let left = matrix.iter().map(|g| g[0]).sum::<f32>();
+    let right = matrix.iter().map(|g| g[1]).sum::<f32>();
+    let scale = 1. / left.max(right).max(1.);
+    for [l, r] in &mut matrix {
+        *l *= scale;
+        *r *= scale;
     }
+    matrix
 }
 
 fn render(
-    (input_rate, input_channels): (u32, usize),
+    (input_rate, layout): (u32, Channels),
     (rate, channels, output_format): (u32, usize, &str),
     mut writer: impl Write,
     mut next_packet: impl FnMut(&mut Vec<f32>) -> Result<bool, Box<dyn std::error::Error>>,
@@ -173,9 +194,15 @@ fn render(
     if !(8000..=192000).contains(&input_rate) {
         return Err("unsupported sample rate".into());
     }
+    let input_channels = layout.count();
     if input_channels == 0 {
         return Err("unsupported channel count".into());
     }
+    let matrix = if input_channels > 2 {
+        stereo_matrix(layout)
+    } else {
+        Vec::new()
+    };
     let mut samples = Vec::<f32>::new();
     let mut queue = Vec::<f32>::new();
     let mut resampler = if input_rate != rate {
@@ -217,7 +244,11 @@ fn render(
             }
         } else {
             for frame in samples.chunks_exact(input_channels) {
-                let [l, r] = downmix_stereo(frame);
+                let (mut l, mut r) = (0., 0.);
+                for (s, [left, right]) in frame.iter().zip(&matrix) {
+                    l += s * left;
+                    r += s * right;
+                }
                 if channels == 2 {
                     queue.extend_from_slice(&[l, r]);
                 } else {

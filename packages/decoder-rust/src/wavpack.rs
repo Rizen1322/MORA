@@ -46,7 +46,10 @@ pub(super) fn decode(
     let info = StreamInfo::scan(&buf)?;
     let mut frame = 0;
     super::render(
-        (info.sample_rate, info.channels as usize),
+        (
+            info.sample_rate,
+            super::Channels::Discrete(info.channels.try_into()?),
+        ),
         output,
         writer,
         |samples| {
