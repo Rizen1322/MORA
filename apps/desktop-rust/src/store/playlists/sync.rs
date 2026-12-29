@@ -35,13 +35,21 @@ impl Store {
         )
     }
 
-    pub(crate) fn playlist_entries(&self, id: &str) -> Result<Vec<i64>> {
+    fn playlist_rows(&self, id: &str) -> Result<Vec<(i64, usize)>> {
         let mut query = self
             .db
-            .prepare("SELECT id FROM playlist_tracks WHERE playlist_id=? ORDER BY position,id")?;
+            .prepare("SELECT id,position FROM playlist_tracks WHERE playlist_id=? ORDER BY position,id")?;
         Ok(query
-            .query_map([id], |r| r.get(0))?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn playlist_entries(&self, id: &str) -> Result<Vec<i64>> {
+        Ok(self
+            .playlist_rows(id)?
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect())
     }
 
     /// Commit the preview and source snapshot together. Only new native lists
@@ -59,8 +67,9 @@ impl Store {
             "Плейлист изменился. Обновите список.",
             "Playlist changed. Refresh the list.",
         );
+        let rows = self.playlist_rows(id)?;
         ensure!(
-            self.native_list(id)? && self.playlist_entries(id)? == before,
+            self.native_list(id)? && rows.iter().map(|r| &r.0).eq(before),
             "{changed}"
         );
         ensure!(
@@ -74,10 +83,13 @@ impl Store {
             )?;
             let mut update =
                 tx.prepare("UPDATE playlist_tracks SET position=? WHERE playlist_id=? AND id=?")?;
-            let mut removed: HashSet<_> = before.iter().copied().collect();
+            // Removing a local entry leaves a gap in the stored positions.
+            let mut removed: HashMap<_, _> = rows.into_iter().collect();
             for (position, &entry) in order.iter().enumerate() {
                 if entry < 0 {
-                    let track = additions.get((-entry - 1) as usize).context(changed)?;
+                    let track = additions
+                        .get((entry.unsigned_abs() - 1) as usize)
+                        .context(changed)?;
                     insert.execute(params![
                         id,
                         track.id,
@@ -86,13 +98,12 @@ impl Store {
                     ])?;
                     pending.insert(entry, tx.last_insert_rowid());
                 } else {
-                    ensure!(removed.remove(&entry), "{changed}");
-                    if before.get(position) != Some(&entry) {
+                    if removed.remove(&entry).context(changed)? != position {
                         update.execute(params![position, id, entry])?;
                     }
                 }
             }
-            for entry in removed {
+            for entry in removed.into_keys() {
                 tx.execute(
                     "DELETE FROM playlist_tracks WHERE playlist_id=? AND id=?",
                     params![id, entry],

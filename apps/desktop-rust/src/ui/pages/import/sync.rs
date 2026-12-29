@@ -537,6 +537,27 @@ mod tests {
     }
 
     #[test]
+    fn sync_appends_after_surviving_tracks_even_after_two_local_deletions() {
+        let (db, list, link) = initial(false);
+        let id = &list.id;
+        let ids = db.playlist_entries(id).unwrap();
+        for &entry in &ids[..2] {
+            db.change_playlist(&list, Change::Remove(entry)).unwrap();
+        }
+        let p = Refresh::new(&link, report(&["a", "b", "a", "c", "d"]))
+            .unwrap()
+            .preview(&link, db.playlist_entries(id).unwrap(), &Library::new())
+            .unwrap();
+        let next = db
+            .sync_playlist(id, &p.before, &p.order, &p.added, p.next)
+            .unwrap();
+        assert_eq!(
+            db.playlist_entries(id).unwrap(),
+            [ids[2], ids[3], next.entries[4].1]
+        );
+    }
+
+    #[test]
     fn full_preview_is_atomic_and_rejects_stale_or_partial_read() {
         let (db, list, link) = initial(true);
         let id = &list.id;
