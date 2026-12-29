@@ -212,6 +212,30 @@ fn slam_needs_stable_grids_even_with_confident_downbeats() {
     }
 }
 
+#[test]
+fn avoid_back_to_back_filter_styles_on_unstable_grids() {
+    let mut input = json!({
+        "from": track("u9", 172.),
+        "to": track("u10", 102.),
+        "settings": fixture("drop")["settings"],
+        "history": ["submerge-emerge", "club-vinyl-brake", "beat-gate-cut",
+                    "submerge-emerge", "space-reverb-wash", "filter-stutter-drop"]
+    });
+    for deck in ["from", "to"] {
+        let beat = &mut input[deck]["analysis"]["beat"];
+        beat["stable"] = json!(false);
+        beat["confidence"] = json!(0.72);
+        beat["downbeatConfidence"] = json!(0.08);
+        beat["jitterMs"] = json!(19);
+    }
+    let plan = choose(&input).expect("a non-filter alternative is available");
+    let style = plan["debug"]["djLab"]["style"].as_str().unwrap();
+    assert!(
+        !matches!(style, "submerge-emerge" | "filter-stutter-drop"),
+        "{style}"
+    );
+}
+
 fn lane_at(p: &Value, deck: &str, name: &str, time: f64) -> f64 {
     let line = arr(&p["automation"])
         .iter()

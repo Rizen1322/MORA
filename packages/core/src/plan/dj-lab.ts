@@ -2445,7 +2445,7 @@ function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number
         penalty += dist === 1 ? 0.55 : 0.25;
       }
       if (FILTER_FAMILY.has(styleId) && FILTER_FAMILY.has(prev) && dist <= 3) {
-        penalty += dist === 1 ? 0.52 : dist === 2 ? 0.25 : 0.10;
+        penalty += dist === 1 ? 0.95 : dist === 2 ? 0.25 : 0.10;
       }
       if (BLEND_FAMILY.has(styleId) && BLEND_FAMILY.has(prev) && dist <= 2) {
         penalty += dist === 1 ? 0.24 : 0.10;
@@ -2640,6 +2640,7 @@ export function chooseDjLabTransition(
       }
     } else {
       // Use the same tempo groups and rotation weights as the native director.
+      if (spec.id === 'dry-phrase-cut' || spec.id === 'pickup-answer-cut') score += 0.20;
       if (bpmRatio >= 0.5 && bpmRatio <= 0.88) {
         if (spec.id === 'submerge-emerge') { score += 0.26; why.push('сброс темпа вниз → подводный фильтр'); }
         if (spec.id === 'slam-on-the-one') { score += 0.26; why.push('сброс темпа вниз → слэм в сильную долю'); }
@@ -2654,6 +2655,7 @@ export function chooseDjLabTransition(
         if (spec.id === 'beat-gate-cut') score += 0.26;
         if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.26 : 0.20;
         if (spec.id === 'filter-stutter-drop') score += 0.24;
+        if (spec.id === 'club-vinyl-brake') score += 0.21;
         if (spec.id === 'space-reverb-wash') score += 0.17;
       } else {
         if (spec.id === 'slam-on-the-one') score += 0.26;
@@ -2661,7 +2663,6 @@ export function chooseDjLabTransition(
         if (spec.id === 'beat-gate-cut') score += 0.23;
         if (spec.id === 'filter-stutter-drop') score += 0.22;
         if (spec.id === 'club-vinyl-brake') score += 0.21;
-        if (spec.id === 'dry-phrase-cut' || spec.id === 'pickup-answer-cut') score += 0.20;
         if (spec.id === 'space-reverb-wash') score += 0.17;
       }
     }

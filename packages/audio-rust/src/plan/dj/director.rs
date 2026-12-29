@@ -96,7 +96,7 @@ fn cooldown(id: &str, history: &[Value]) -> f64 {
                 penalty += [0.55, 0.25][i]
             }
             if filter && i < 3 && FILTER_FAMILY.contains(&old) {
-                penalty += [0.52, 0.25, 0.10][i]
+                penalty += [0.95, 0.25, 0.10][i]
             }
             if i < 2 && BLEND_FAMILY.contains(&id) && BLEND_FAMILY.contains(&old) {
                 penalty += [0.24, 0.10][i]

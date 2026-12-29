@@ -798,6 +798,16 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
     }
   });
 
+  it('keeps dry phrase cuts competitive after filters on a tempo jump in either direction', () => {
+    const history: DjLabStyleId[] = ['submerge-emerge', 'beat-gate-cut', 'submerge-emerge'];
+    for (const [from, to] of [[144, 100], [100, 143]]) {
+      const a = creativeTrack('a', from), b = creativeTrack('b', to);
+      for (const track of [a, b]) Object.assign(track.analysis!.key, { camelot: '6A', confidence: 0.95 });
+      const plan = chooseDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, history)!;
+      expect(plan.debug.djLab).toMatchObject({ style: 'dry-phrase-cut' });
+    }
+  });
+
   it('rotates effects on the same unstable tempo sequence as the native director', () => {
     const history: DjLabStyleId[] = [];
     const bpms = [100, 132, 96, 128, 88, 118, 145, 102, 136];
