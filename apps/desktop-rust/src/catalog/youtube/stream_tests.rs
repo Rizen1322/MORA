@@ -228,6 +228,36 @@ async fn a_failed_transport_does_not_cancel_an_inflight_success() {
 }
 
 #[tokio::test]
+async fn a_one_byte_range_cannot_win_the_race_for_a_large_stream() {
+    let cdn = Cdn::new().await;
+    let stop = Arc::<AtomicBool>::default();
+    let serve = async {
+        let (mut socket, _) = cdn.accept().await;
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Range: bytes 0-0/65536\r\nContent-Length: 1\r\n\r\na").await.unwrap();
+        let (mut socket, headers) = cdn.accept().await;
+        assert!(headers.contains("range: bytes=1-65535\r\n"));
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-65535/65536\r\nContent-Length: 65535\r\n\r\n").await.unwrap();
+        socket.write_all(&[b'b'; 65535]).await.unwrap();
+    };
+    let read = async {
+        let mut media = cdn.open(stop.clone()).await.unwrap();
+        // Primed bytes are readable immediately, even after stopping network IO.
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        tokio::task::spawn_blocking(move || {
+            let mut out = [0; 32768];
+            media.read_exact(&mut out).unwrap();
+            assert_eq!(out[0], b'a');
+            assert!(out[1..].iter().all(|b| *b == b'b'));
+        })
+        .await
+        .unwrap();
+    };
+    timeout(Duration::from_secs(3), async { tokio::join!(serve, read) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn truncated_first_part_allows_another_transport() {
     let cdn = Cdn::new().await;
     let serve = async {

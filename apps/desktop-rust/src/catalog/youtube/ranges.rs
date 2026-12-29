@@ -3,7 +3,7 @@
 use super::*;
 use hyper::body::Bytes;
 use reqwest::{StatusCode, header::CONTENT_RANGE};
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
 const FIRST_PART: u64 = 64 * 1024;
 const PART: u64 = 256 * 1024;
@@ -146,11 +146,8 @@ impl Ranges {
         }
         loop {
             if response.is_none() {
-                match timeout(IDLE, self.fetch(offset)).await {
-                    Ok(Ok(new)) => {
-                        *response = Some(new);
-                        self.deadline = Instant::now() + IDLE;
-                    }
+                match timeout_at(self.deadline, self.fetch(offset)).await {
+                    Ok(Ok(new)) => *response = Some(new),
                     Ok(Err(err)) => {
                         trace(format_args!("offset={offset} {}", failure(&err)));
                         if !retry_transport(&err) {
@@ -182,6 +179,7 @@ impl Ranges {
                 self.failures
             ));
             ensure!(self.failures <= 2, "audio transfer stalled");
+            self.deadline = Instant::now() + IDLE;
             if self.failures == 2 {
                 if let Some(alt) = alternate_cdn_url(&self.url, self.kind) {
                     self.url = alt;

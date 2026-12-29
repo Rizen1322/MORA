@@ -65,12 +65,13 @@ impl Media {
     }
     pub(super) async fn ranged(
         response: Response,
-        ranges: youtube::Ranges,
+        mut ranges: youtube::Ranges,
         stop: Arc<AtomicBool>,
     ) -> Result<Self> {
         // An early TLS record or a container header need not contain any
         // playable frames. Require sustained progress before choosing a CDN.
-        let target = ranges.end.min(32 * 1024) as usize;
+        const PRIME: usize = 32 * 1024;
+        let target = ranges.end.min(PRIME as u64) as usize;
         let mut source = Self::new(response, stop)?.prime_bytes(target).await?;
         ensure!(
             ranges.total.is_none() || source.prefix.len() >= target,
@@ -83,6 +84,19 @@ impl Media {
             source.prefix.len() as u64 <= ranges.end,
             crate::i18n::tr("Неверный размер аудиоданных", "Invalid audio data length")
         );
+        // A valid 206 may contain less than requested, even just one byte.
+        // Count actual body bytes across responses before this transport wins.
+        if ranges.total.is_some_and(|len| len >= PRIME as u64) {
+            while source.prefix.len() < PRIME {
+                ensure!(!source.stop.load(Ordering::Relaxed), "cancelled");
+                let offset = source.prefix.len() as u64;
+                let chunk = ranges
+                    .next(&mut source.response, offset)
+                    .await?
+                    .context(crate::i18n::tr("Неполный трек", "Incomplete track"))?;
+                source.prefix.extend_from_slice(&chunk);
+            }
+        }
         source.length = ranges.total;
         source.ranges = Some(Box::new(ranges));
         Ok(source)
