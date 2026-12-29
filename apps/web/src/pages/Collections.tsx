@@ -250,8 +250,9 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
   const [polled, setPolled] = useState<MixExportStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const closed = useRef(false);
   const liveEvent = useApp((s) => (jobId ? s.mixExports[jobId] : undefined));
-  const status = liveEvent ?? polled;
+  const status = polled?.jobId === jobId && polled.status !== 'running' ? polled : liveEvent ?? polled;
 
   useEffect(() => {
     if (!jobId) return;
@@ -281,6 +282,10 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
     setPolled(null);
     try {
       const res = await api.exportMix(playlistId, format);
+      if (closed.current) {
+        await api.deleteMixExport(res.jobId).catch(() => {});
+        return;
+      }
       setJobId(res.jobId);
     } catch (e) {
       setError((e as Error).message);
@@ -290,7 +295,9 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
   };
 
   const cancelOrClose = async () => {
-    if (jobId && status?.status === 'running') {
+    if (closed.current) return;
+    closed.current = true;
+    if (jobId && status?.status !== 'done') {
       await api.deleteMixExport(jobId).catch(() => {});
     }
     onClose();

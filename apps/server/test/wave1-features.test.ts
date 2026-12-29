@@ -3,10 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ANALYZER_VERSION, DEFAULT_AUTOMIX_SETTINGS, PLANNER_VERSION } from '@automix/core';
 import { createApp } from '../src/app.ts';
 import { q } from '../src/db.ts';
+import { MixExportManager } from '../src/routes/mix-export.ts';
 import type { LanSyncBundle } from '../src/routes/lan-sync.ts';
 import { creativeTrack } from '../../../packages/core/test/creative-fixtures.ts';
 
@@ -249,6 +250,59 @@ describe('Wave 1 server features', () => {
     expect(batchRes.json().ok).toBe(true);
   });
 
+  it('cancels the pending PCM read and removes its output when closing the exporter', async () => {
+    const file = path.join(rootDir, 'cancel.wav');
+    writeStereoSineWav(file, 1, 150);
+    const row = await app.services.lib.importFile(file, path.basename(file), 'linked');
+    const exporter = new MixExportManager(app.services);
+    let active = false;
+    const read = vi.spyOn(app.services.pcm, 'read').mockImplementation(async (...args) => {
+      active = true;
+      const signal: AbortSignal | undefined = args[4];
+      await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
+      active = false;
+      throw new Error('cancelled');
+    });
+    try {
+      const job = exporter.start('test', 'cancel', [{ trackId: row.track.id, entryId: 1 }], 'wav');
+      expect(active).toBe(true);
+      await exporter.close();
+      expect(active).toBe(false);
+      expect(fs.existsSync(job.dir)).toBe(false);
+    } finally { read.mockRestore(); }
+  });
+
+  it('exports the next track after an inaccurate end cue and keeps a Cyrillic filename', async () => {
+    const ids: string[] = [];
+    for (const hz of [220, 330]) {
+      const file = path.join(rootDir, `tone-${hz}.wav`);
+      writeStereoSineWav(file, 1, hz);
+      ids.push((await app.services.lib.importFile(file, path.basename(file), 'linked')).track.id);
+    }
+    const playlist = await app.app.inject({ method: 'POST', url: '/api/playlists', payload: { name: 'Микс', trackIds: ids } });
+    const pair = app.services.automix.plan(ids[0], ids[1]);
+    const plan = vi.spyOn(app.services.automix, 'plan').mockReturnValue({ ...pair, plan: { ...pair.plan, aExit: 30 } });
+    const start = await app.app.inject({ method: 'POST', url: `/api/playlists/${playlist.json().id}/export-mix`, payload: { format: 'wav' } });
+    const url = `/api/mix-exports/${start.json().jobId}`;
+    try {
+      const state = await vi.waitFor(async () => {
+        const job = (await app.app.inject(url)).json();
+        expect(job.status).not.toBe('running');
+        return job;
+      }, { timeout: 30000 });
+      expect(state.status, state.error).toBe('done');
+      expect(state.chapters[1].startSec).toBeCloseTo(1, 1);
+      expect(state.chapters[1].endSec).toBeCloseTo(2, 1);
+      const dl = await app.app.inject(url + '/download');
+      expect(dl.statusCode).toBe(200);
+      expect(dl.headers['content-disposition']).toContain("filename*=UTF-8''" + encodeURIComponent('Микс.wav'));
+      expect(dl.rawPayload.subarray(44 + 44100 * 6).some(b => b !== 0)).toBe(true);
+    } finally {
+      plan.mockRestore();
+      await app.app.inject({ method: 'DELETE', url });
+    }
+  });
+
   it('watches folders, exports offline mix WAV + TXT/CUE tracklists, and handles LAN sync/handoff/remote auth', async () => {
     const wav1 = path.join(watchDir, 'Artist A - Track One.wav');
     const wav2 = path.join(watchDir, 'Artist B - Track Two.wav');
@@ -290,6 +344,8 @@ describe('Wave 1 server features', () => {
     expect(dl.statusCode).toBe(200);
     expect(dl.headers['content-disposition']).toContain('attachment');
     expect(dl.rawPayload.subarray(0, 4).toString('ascii')).toBe('RIFF');
+    expect(dl.rawPayload.readUInt32LE(4) + 8).toBe(dl.rawPayload.length);
+    expect(dl.rawPayload.readUInt32LE(40) + 44).toBe(dl.rawPayload.length);
 
     const txt = await app.app.inject(`/api/mix-exports/${jobId}/tracklist?format=txt`);
     expect(txt.statusCode).toBe(200);

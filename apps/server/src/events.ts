@@ -23,7 +23,7 @@ export type ServerEvent =
   | { type: 'settings' }
   | { type: 'playlists'; playlistId?: string }
   | { type: 'transition-recipe'; playlistId: string }
-  | { type: 'mix-export'; jobId: string; status: 'running' | 'done' | 'error'; progress: number; trackIndex: number; totalTracks: number; error?: string }
+  | { type: 'mix-export'; jobId: string; format: 'wav' | 'mp3' | 'm4a'; status: 'running' | 'done' | 'error'; progress: number; trackIndex: number; totalTracks: number; error?: string }
   | { type: 'handoff'; snapshot: HandoffSnapshot }
   | { type: 'room'; code: string }
   | { type: 'remote'; command: string; value?: unknown }

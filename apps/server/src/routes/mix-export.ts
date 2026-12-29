@@ -39,13 +39,22 @@ export interface MixExportJob {
   audioPath: string | null;
   txtPath: string | null;
   cuePath: string | null;
-  cancelled: boolean;
+  abort: AbortController;
+  task?: Promise<void>;
 }
 
 const SAMPLE_RATE = 44100;
 
 function sanitizeFilename(name: string): string {
-  return (name || 'mix').replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').trim().slice(0, 120) || 'mix';
+  return Array.from(name.replace(/[\u0000-\u001f\u007f\ud800-\udfff<>:"/\\|?*]+/gu, '_').trim()).slice(0, 120).join('') || 'mix';
+}
+
+async function writeAt(fh: fsp.FileHandle, bytes: Buffer, position: number): Promise<void> {
+  for (let offset = 0; offset < bytes.length;) {
+    const { bytesWritten } = await fh.write(bytes, offset, bytes.length - offset, position + offset);
+    if (!bytesWritten) throw new Error('Не удалось записать аудио микса');
+    offset += bytesWritten;
+  }
 }
 
 function writeWavHeader(buf: Buffer, sampleRate: number, channels: number, dataBytes: number): void {
@@ -75,12 +84,12 @@ function splitStereoF32(raw: Buffer, maxFrames: number): { L: Float32Array; R: F
   return { L, R, frames };
 }
 
-function transcodeWithFfmpeg(ffmpegBin: string, wavPath: string, outPath: string, format: 'mp3' | 'm4a'): Promise<void> {
+function transcodeWithFfmpeg(ffmpegBin: string, wavPath: string, outPath: string, format: 'mp3' | 'm4a', signal: AbortSignal): Promise<void> {
   const args = format === 'mp3'
     ? ['-v', 'error', '-y', '-i', wavPath, '-c:a', 'libmp3lame', '-b:a', '320k', outPath]
     : ['-v', 'error', '-y', '-i', wavPath, '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', outPath];
   return new Promise((resolve, reject) => {
-    execFile(ffmpegBin, args, { timeout: 600_000, windowsHide: true }, (err, _out, stderr) => {
+    execFile(ffmpegBin, args, { timeout: 600_000, windowsHide: true, signal }, (err, _out, stderr) => {
       if (!err) return resolve();
       const msg = String(stderr || err.message || '');
       const missingEncoder = (err as NodeJS.ErrnoException).code === 'ENOENT'
@@ -119,9 +128,11 @@ export class MixExportManager {
   }
 
   private emitProgress(job: MixExportJob): void {
+    if (job.abort.signal.aborted) return;
     this.s.events.emit({
       type: 'mix-export',
       jobId: job.jobId,
+      format: job.format,
       status: job.status,
       progress: job.progress,
       trackIndex: job.trackIndex,
@@ -148,30 +159,31 @@ export class MixExportManager {
       audioPath: null,
       txtPath: null,
       cuePath: null,
-      cancelled: false,
+      abort: new AbortController(),
     };
     this.jobs.set(jobId, job);
     this.emitProgress(job);
-    void this.run(job, entries);
+    job.task = this.run(job, entries);
     return job;
   }
 
   async cancel(jobId: string): Promise<boolean> {
     const job = this.jobs.get(jobId);
     if (!job) return false;
-    job.cancelled = true;
     this.jobs.delete(jobId);
+    job.abort.abort();
+    await job.task;
     await fsp.rm(job.dir, { recursive: true, force: true }).catch(() => {});
     return true;
   }
 
   async close(): Promise<void> {
-    for (const job of this.jobs.values()) job.cancelled = true;
-    this.jobs.clear();
+    await Promise.all([...this.jobs.keys()].map(id => this.cancel(id)));
   }
 
   private async run(job: MixExportJob, entries: { entryId: number; trackId: string }[]): Promise<void> {
     const { lib, pcm, automix, analysis, providers, stems, db, cfg } = this.s;
+    const { signal } = job.abort;
     const sr = SAMPLE_RATE;
     const wavPath = path.join(job.dir, 'mix.wav');
     let fh: fsp.FileHandle | null = null;
@@ -180,7 +192,7 @@ export class MixExportManager {
       const pcmEntries: { key: string; entry: ReturnType<typeof pcm.open>; totalFrames: number; track: TrackRow }[] = [];
 
       for (const e of entries) {
-        if (job.cancelled) return;
+        if (signal.aborted) return;
         const t = lib.media(e.trackId);
         if (!t) throw new Error(`Трек ${e.trackId} не найден`);
         if (t.status === 'missing') throw new Error(`Файл трека «${t.title}» отсутствует`);
@@ -189,7 +201,8 @@ export class MixExportManager {
         let inputPath: string | undefined;
         const existing = pcm.status(t.content_hash, sr);
         if (t.provider === 'yandex' && (!existing || existing.error)) {
-          inputPath = await lib.resolveMediaPath(t.id);
+          inputPath = await lib.resolveMediaPath(t.id, signal);
+          if (signal.aborted) return;
         }
         const refreshed = lib.get(t.id) ?? t;
         const key = this.s.publicMusic.pcmKey(refreshed.id, refreshed.content_hash);
@@ -201,13 +214,13 @@ export class MixExportManager {
           caps.caching !== 'persistent',
         );
         pcm.pin(key, sr, 15 * 60_000);
-        const head = await pcm.read(pcmEntry, 0, Math.min(CHUNK_FRAMES, Math.max(1, Math.round(refreshed.duration * sr))), 60_000);
+        const head = await pcm.read(pcmEntry, 0, Math.min(CHUNK_FRAMES, Math.max(1, Math.round(refreshed.duration * sr))), 60_000, signal);
         const totalFrames = Math.max(1, Math.round(head.totalFrames || refreshed.duration * sr));
         mediaTracks.push(refreshed);
         pcmEntries.push({ key, entry: pcmEntry, totalFrames, track: refreshed });
       }
 
-      if (job.cancelled) return;
+      if (signal.aborted) return;
 
       const stemsReady = (track: TrackRow) =>
         stems.supports(track) && stems.status(track.content_hash)?.quality?.status === 'ready';
@@ -274,8 +287,6 @@ export class MixExportManager {
 
       fh = await fsp.open(wavPath, 'w');
       const header = Buffer.alloc(44);
-      writeWavHeader(header, sr, 2, 0);
-      await fh.write(header, 0, 44, 0);
 
       const blockFrames = 512;
       const bl = new Float32Array(blockFrames);
@@ -296,12 +307,13 @@ export class MixExportManager {
 
       const flushAudio = async () => {
         if (pcmOutFrames <= 0 || !fh) return;
-        await fh.write(pcmOut, 0, pcmOutFrames * 4);
+        if ((totalFramesWritten + pcmOutFrames) * 4 + 36 > 0xffffffff) throw new Error('Размер WAV превышает 4 ГБ. Разделите плейлист на части.');
+        await writeAt(fh, pcmOut.subarray(0, pcmOutFrames * 4), header.length + totalFramesWritten * 4);
         totalFramesWritten += pcmOutFrames;
         pcmOutFrames = 0;
       };
 
-      while (!finished && !job.cancelled && totalFramesWritten + pcmOutFrames < maxSafetyFrames) {
+      while (!finished && !signal.aborted && totalFramesWritten + pcmOutFrames < maxSafetyFrames) {
         if (pendingNeeds.length) {
           for (const req of pendingNeeds.splice(0)) {
             const idx = tokenToIndex.get(req.token);
@@ -316,7 +328,7 @@ export class MixExportManager {
                   mixer.feedVocal(req.deck, req.token, c, L, R);
                 }
               } else {
-                const r = await pcm.read(info.entry, from, CHUNK_FRAMES, 60_000);
+                const r = await pcm.read(info.entry, from, CHUNK_FRAMES, 60_000, signal);
                 if (r.complete && Math.round(r.totalFrames) > 0 && Math.round(r.totalFrames) !== info.totalFrames) {
                   info.totalFrames = Math.round(r.totalFrames);
                   mixer.setLength(req.deck, req.token, info.totalFrames);
@@ -365,7 +377,10 @@ export class MixExportManager {
               }
               if (idx + 1 < mediaTracks.length) armNext(idx, mainDeck);
             }
-          } else if (ev.type === 'transitionAborted') {
+          } else if (ev.type === 'underrun') {
+            throw new Error('Не удалось свести треки без пропусков');
+          } else if (ev.type === 'transitionAborted' || ev.type === 'disarmed'
+            || (ev.type === 'fallback' && (ev.reason === 'a_ended_before_transition' || ev.reason === 'deck_missing'))) {
             transitionInFlight = false;
           } else if (ev.type === 'ended') {
             const idx = tokenToIndex.get(ev.token);
@@ -401,16 +416,16 @@ export class MixExportManager {
         }
       }
 
-      if (job.cancelled) {
+      if (signal.aborted) {
         await fh.close().catch(() => {});
         return;
       }
 
+      if (!finished) throw new Error('Не удалось завершить воспроизведение микса');
       await flushAudio();
       const dataBytes = totalFramesWritten * 4;
-      const finalHeader = Buffer.alloc(44);
-      writeWavHeader(finalHeader, sr, 2, dataBytes);
-      await fh.write(finalHeader, 0, 44, 0);
+      writeWavHeader(header, sr, 2, dataBytes);
+      await writeAt(fh, header, 0);
       await fh.close();
       fh = null;
 
@@ -435,7 +450,7 @@ export class MixExportManager {
       } else {
         const outPath = path.join(job.dir, `mix.${job.format}`);
         try {
-          await transcodeWithFfmpeg(cfg.ffmpeg, wavPath, outPath, job.format);
+          await transcodeWithFfmpeg(cfg.ffmpeg, wavPath, outPath, job.format, signal);
           job.audioPath = outPath;
           await fsp.rm(wavPath, { force: true }).catch(() => {});
         } catch (err) {
@@ -449,13 +464,14 @@ export class MixExportManager {
         }
       }
 
+      if (signal.aborted) return;
       job.progress = 1;
       job.trackIndex = mediaTracks.length;
       job.status = 'done';
       this.emitProgress(job);
     } catch (err) {
       if (fh) await fh.close().catch(() => {});
-      if (job.cancelled) return;
+      if (signal.aborted) return;
       job.status = 'error';
       job.error = (err as Error).message || 'Ошибка экспорта микса';
       this.emitProgress(job);
@@ -494,8 +510,10 @@ export function registerMixExportRoutes(app: FastifyInstance, s: Services): MixE
     }
     const mime = job.format === 'mp3' ? 'audio/mpeg' : job.format === 'm4a' ? 'audio/mp4' : 'audio/wav';
     const filename = `${sanitizeFilename(job.title)}.${job.format}`;
+    const ascii = /[^\x20-\x7e]/.test(filename) ? `mix.${job.format}` : filename;
+    const encoded = encodeURIComponent(filename).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
     reply.header('Content-Type', mime);
-    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    reply.header('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`);
     return reply.send(fs.createReadStream(job.audioPath));
   });
 

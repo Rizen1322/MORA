@@ -708,7 +708,7 @@ export function connectEvents(): () => void {
               jobId: e.jobId,
               playlistId: prev?.playlistId ?? e.playlistId ?? '',
               title: prev?.title ?? e.title ?? '',
-              format: prev?.format ?? e.format ?? 'm4a',
+              format: e.format ?? prev?.format ?? 'm4a',
               status: e.status ?? prev?.status ?? 'running',
               progress: typeof e.progress === 'number' ? e.progress : (prev?.progress ?? 0),
               trackIndex: typeof e.trackIndex === 'number' ? e.trackIndex : (prev?.trackIndex ?? 0),

@@ -305,10 +305,10 @@ export class PcmCache {
   }
 
   /** Reads frames [start, start+frames). Waits for the decoder when needed. */
-  async read(e: Entry, startFrame: number, frames: number, timeoutMs = 30000): Promise<{ data: Buffer; totalFrames: number; complete: boolean }> {
+  async read(e: Entry, startFrame: number, frames: number, timeoutMs = 30000, signal?: AbortSignal): Promise<{ data: Buffer; totalFrames: number; complete: boolean }> {
     if (this.pins.has(e.key)) this.pins.set(e.key, Math.max(this.pins.get(e.key)!, Date.now() + 30_000));
     e.readers++;
-    try { return await this.readEntry(e, startFrame, frames, timeoutMs); }
+    try { return await this.readEntry(e, startFrame, frames, timeoutMs, signal); }
     finally { e.readers--; }
   }
 
@@ -353,8 +353,8 @@ export class PcmCache {
     } finally { e.readers--; }
   }
 
-  private async readEntry(e: Entry, startFrame: number, frames: number, timeoutMs: number): Promise<{ data: Buffer; totalFrames: number; complete: boolean }> {
-    await this.waitForFrames(e, startFrame, frames, timeoutMs);
+  private async readEntry(e: Entry, startFrame: number, frames: number, timeoutMs: number, signal?: AbortSignal): Promise<{ data: Buffer; totalFrames: number; complete: boolean }> {
+    await this.waitForFrames(e, startFrame, frames, timeoutMs, signal);
     const want = (startFrame + frames) * this.width;
     const readFrom = e.done ? e.file : e.part;
     const available = Math.max(0, Math.min(want, e.bytes) - startFrame * this.width);
