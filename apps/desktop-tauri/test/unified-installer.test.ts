@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -79,7 +80,28 @@ it('publishes the installer and update manifest only after all build artifacts e
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-it('preserves Windows TEMP and SystemRoot when WineVmManager runs a command with custom env', async () => {
+it('merges the Windows environment without mutating caller options or wrapping the manager twice', () => {
+  const file = new URL('../../../tools/electron-builder-win-env.cjs', import.meta.url);
+  class Manager { execWine(params: unknown) { return params; } }
+  const context = {
+    __dirname: '/tools',
+    process: { platform: 'win32', env: { TEMP: 'tmp', SystemRoot: 'Windows', custom: 'old' } },
+    require: (id: string) => id === 'node:path' ? path : { WineVmManager: Manager },
+  };
+  const load = () => runInNewContext(fs.readFileSync(file, 'utf8'), { ...context });
+  load();
+  const patched = Manager.prototype.execWine;
+  load();
+  expect(Manager.prototype.execWine).toBe(patched);
+  const params = { file: 'setup.exe', options: { env: { custom: 'new' } } };
+  expect(new Manager().execWine(params)).toEqual({
+    file: 'setup.exe', options: { env: { TEMP: 'tmp', SystemRoot: 'Windows', custom: 'new' } },
+  });
+  expect(params.options.env).toEqual({ custom: 'new' });
+});
+
+// Wine cannot execute a Linux or macOS Node binary. Exercise the real child process on Windows.
+it.runIf(process.platform === 'win32')('preserves Windows TEMP and SystemRoot when WineVmManager runs a command with custom env', async () => {
   const require = createRequire(import.meta.url);
   require('../../../tools/electron-builder-win-env.cjs');
   const { WineVmManager } = require('app-builder-lib/out/vm/WineVm');
@@ -90,8 +112,6 @@ it('preserves Windows TEMP and SystemRoot when WineVmManager runs a command with
   ], { env: { __COMPAT_LAYER: 'RunAsInvoker' } });
   const parsed = JSON.parse(String(output).trim());
   expect(parsed.compat).toBe('RunAsInvoker');
-  if (process.platform === 'win32') {
-    expect(parsed.hasTemp).toBe(true);
-    expect(parsed.hasSystemRoot).toBe(true);
-  }
+  expect(parsed.hasTemp).toBe(true);
+  expect(parsed.hasSystemRoot).toBe(true);
 });

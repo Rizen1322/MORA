@@ -48,6 +48,8 @@ it('uses the real NSIS updater to reject older versions and corrupt downloads, a
     return { updater, updates };
   };
   try {
+    // NodeHttpExecutor ignores NO_PROXY. The synthetic feed only exists on loopback.
+    vi.stubEnv('http_proxy', undefined);
     const first = make();
     expect((await first.updates.check()).phase).toBe('current'); // Older than installed.
     expect(downloads).toBe(0);
@@ -70,6 +72,7 @@ it('uses the real NSIS updater to reject older versions and corrupt downloads, a
     expect(quit).not.toHaveBeenCalled();
     first.updates.dispose(); second.updates.dispose();
   } finally {
+    vi.unstubAllEnvs();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(dir, { recursive: true, force: true });
