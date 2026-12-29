@@ -518,6 +518,23 @@ describe('DJ Lab Planner', () => {
     expect(plain.automation.map(l => l.lane)).toEqual(['gain', 'gain']);
   });
 
+  it('uses the overlap of both mid bands for the classic handoff', () => {
+    const a = creativeTrack('classic-a'), b = creativeTrack('classic-b');
+    for (const [outgoing, incoming, voice, start, end] of [
+      [0.3, 0.3, 0, 0.18, 0.2],
+      [0.05, 0.45, 0, 0.4, 0.45],
+      [0.05, 0.45, 0.7, 0.18, 0.2],
+    ]) {
+      a.analysis!.curves.midDensity.fill(outgoing);
+      b.analysis!.curves.midDensity.fill(incoming);
+      a.analysis!.vocalActivity = { rate: 1, values: Array(128).fill(voice), source: 'demucs', model: 'test' };
+      b.analysis!.vocalActivity = { rate: 1, values: Array(128).fill(0.7), source: 'demucs', model: 'test' };
+      const p = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-beatmatch-blend')!;
+      expect(p.automation.find(l => l.deck === 'B' && l.lane === 'mid')!.points[0][1]).toBe(start);
+      expect(p.automation.find(l => l.deck === 'A' && l.lane === 'mid')!.points.at(-1)![1]).toBe(end);
+    }
+  });
+
   it('keeps the pickup and brings the incoming bass to full gain on the shared downbeat', () => {
     const a = creativeTrack('pickup-a'), b = creativeTrack('pickup-b');
     b.analysis!.audibleStart = 1.783;

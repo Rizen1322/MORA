@@ -240,6 +240,26 @@ fn classic_beatmatch_keeps_saved_id_and_original_handoff() {
 }
 
 #[test]
+fn classic_blend_ducks_overlapping_mids() {
+    let mut input = fixture("pickup-answer");
+    input["to"] = track("B", 120.);
+    input["preferredStyle"] = json!("club-beatmatch-blend");
+    for (a, b, voice, start, end) in [
+        (0.3, 0.3, 0., 0.18, 0.2),
+        (0.05, 0.45, 0., 0.4, 0.45),
+        (0.05, 0.45, 0.7, 0.18, 0.2),
+    ] {
+        input["from"]["analysis"]["curves"]["midDensity"] = json!(vec![a; 2560]);
+        input["to"]["analysis"]["curves"]["midDensity"] = json!(vec![b; 2560]);
+        input["from"]["analysis"]["vocalActivity"] = json!({"rate":1,"values":vec![voice; 128]});
+        input["to"]["analysis"]["vocalActivity"] = json!({"rate":1,"values":vec![0.7; 128]});
+        let p = choose(&input).unwrap();
+        assert_eq!(lane_at(&p, "B", "mid", 0.), start);
+        assert_eq!(lane_at(&p, "A", "mid", n(&p, "duration")), end);
+    }
+}
+
+#[test]
 fn fast_swaps_keep_the_incoming_kick_and_pump_level() {
     for &(id, case, _, _) in EXPECTED {
         if !matches!(

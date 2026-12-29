@@ -43,9 +43,8 @@ impl Pair<'_> {
             self.align(&mut p, &g, bars * 4., t);
             p["entrySelection"] = self.cue(c);
             let mut l = Lanes::new(d, 0.);
-            let dense = b.vocal(c.entry, c.entry + len) >= 0.35
-                || b.measure("midDensity", c.entry, c.entry + len) >= 0.35
-                || key < 0.5;
+            let vocal = b.vocal(c.entry, c.entry + len);
+            let mid_density = b.measure("midDensity", c.entry, c.entry + len);
             // The original beatmatch recipe keeps the treble and mids moving
             // independently, with a one-beat bass exchange and a two-bar exit.
             if id == "club-beatmatch-blend" {
@@ -65,7 +64,11 @@ impl Pair<'_> {
                         smooth(0., swap, |u| 0.25 + 0.75 * smoothstep(u)),
                     );
                     l.set("A", "high", smooth(swap, d, |u| 1. - 0.75 * smoothstep(u)));
-                    let mid = if dense { 0.18 } else { 0.4 };
+                    let overlap = a.measure("midDensity", t - native, t) * mid_density * 6.;
+                    let duck_mids = key < 0.5
+                        || overlap > 0.35
+                        || (vocal >= 0.35 && a.vocal(t - native, t) >= 0.35);
+                    let mid = if duck_mids { 0.18 } else { 0.4 };
                     let end = g.time((bars / 2. + 2.) * bar);
                     if key < 0.5 {
                         let start = swap - beat;
@@ -81,7 +84,7 @@ impl Pair<'_> {
                             "mid",
                             smooth(0., swap, |u| mid + (1. - mid) * smoothstep(u)),
                         );
-                        let duck = if dense { 0.8 } else { 0.55 };
+                        let duck = if duck_mids { 0.8 } else { 0.55 };
                         l.set("A", "mid", smooth(swap, end, |u| 1. - duck * smoothstep(u)));
                     }
                 }
@@ -119,6 +122,7 @@ impl Pair<'_> {
                 _ => (0.25, 95),
             };
             p["djDsp"]["sidechainDuckA"] = json!({"depth":depth,"releaseMs":release});
+            let dense = vocal >= 0.35 || mid_density >= 0.35 || key < 0.5;
             let pocket = |l: &mut Lanes| {
                 if dense {
                     l.set(

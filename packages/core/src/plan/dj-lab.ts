@@ -1034,7 +1034,11 @@ function planBeatmatchStyle(
           lb.set('B', 'low', [[lo, 0], [hi, 1]]);
           lb.set('B', 'high', smoothCurve(0, swap, u => 0.25 + 0.75 * smoothstep(u)));
           lb.set('A', 'high', smoothCurve(swap, D, u => 1 - 0.75 * smoothstep(u)));
-          const mid = vocalDense ? 0.18 : 0.4;
+          // The classic EQ responds to overlap between the two mid bands.
+          const overlap = measured(A, 'midDensity', aExit, handoff) * midMean * 6;
+          const duckMids = keyCompat < 0.5 || overlap > 0.35
+            || (vocalMean >= 0.35 && vocalLikelihoodMean(a, aExit, handoff) >= 0.35);
+          const mid = duckMids ? 0.18 : 0.4;
           const end = tg.tOfA((bars / 2 + 2) * barA);
           if (keyCompat < 0.5) {
             const start = swap - beat;
@@ -1042,7 +1046,7 @@ function planBeatmatchStyle(
             lb.set('A', 'mid', smoothCurve(start, end, u => 0.2 + 0.8 * cosDown(u)));
           } else {
             lb.set('B', 'mid', smoothCurve(0, swap, u => mid + (1 - mid) * smoothstep(u)));
-            const duck = vocalDense ? 0.8 : 0.55;
+            const duck = duckMids ? 0.8 : 0.55;
             lb.set('A', 'mid', smoothCurve(swap, end, u => 1 - duck * smoothstep(u)));
           }
         }
