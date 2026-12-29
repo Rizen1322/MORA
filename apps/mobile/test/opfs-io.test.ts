@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import fs, { initFs } from '../src/worker/opfs-fs.ts';
 
 // Model WebKit returning only a prefix of each requested read or write.
-async function disk(name: string, initial = '', limit = 2) {
+function diskFile(name: string, initial = '', limit = 2) {
   let bytes = Buffer.from(initial);
   const handle = {
     getSize: () => bytes.length, flush() {}, close() {},
@@ -19,13 +19,17 @@ async function disk(name: string, initial = '', limit = 2) {
     },
   };
   const file = { kind: 'file', getFile: async () => new File([bytes], name), createSyncAccessHandle: async () => handle };
+  return { file, handle, data: () => bytes.toString() };
+}
+async function disk(name: string, initial = '', limit = 2) {
+  const { file, handle, data } = diskFile(name, initial, limit);
   const root = {
     async *[Symbol.asyncIterator]() { yield [name, file]; },
     getFileHandle: vi.fn(async () => file), removeEntry: vi.fn(),
   };
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => root }) } });
   await initFs();
-  return { root, handle, data: () => bytes.toString() };
+  return { root, file, handle, data };
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -54,6 +58,78 @@ it('renaming a file to itself keeps the original', async () => {
   await fs.promises.rename('/same', '/same');
   expect(store.root.removeEntry).not.toHaveBeenCalled();
   expect(store.data()).toBe('data');
+});
+
+it('copying a file onto itself leaves its bytes and size alone', async () => {
+  const store = await disk('original', 'audio');
+  await fs.promises.copyFile('/original', '/./original');
+  expect(fs.statSync('/original').size).toBe(5);
+  expect(store.root.getFileHandle).not.toHaveBeenCalled();
+});
+
+it('does not publish nonexistent files when storage refuses a new handle', async () => {
+  const store = await disk('library', 'good');
+  store.root.getFileHandle.mockRejectedValueOnce(Error('full'));
+  await expect(fs.promises.open('/tmp', 'wx')).rejects.toThrow('full');
+  expect(fs.existsSync('/tmp')).toBe(false);
+  expect(fs.statSync('/library').size).toBe(4);
+});
+
+it('keeps the original and the recovery copy visible when replacement fails', async () => {
+  const store = await disk('library.db', 'old');
+  const tmp = diskFile('library.db.saving');
+  store.root.getFileHandle.mockResolvedValueOnce(tmp.file);
+  await fs.promises.writeFile('/library.db.saving', 'new image');
+  store.root.getFileHandle.mockRejectedValueOnce(Error('read failed'));
+  await expect(fs.promises.rename('/library.db.saving', '/library.db')).rejects.toThrow('read failed');
+  expect(fs.statSync('/library.db').size).toBe(3);
+  expect(fs.statSync('/library.db.saving').size).toBe(9);
+  expect(store.data()).toBe('old');
+  expect(tmp.data()).toBe('new image');
+  expect(store.root.removeEntry).not.toHaveBeenCalled();
+});
+
+it('does not unlink the source path again after a successful native move', async () => {
+  const store = await disk('active', 'bytes');
+  Object.assign(store.file, { move: vi.fn().mockResolvedValue(undefined) });
+  await fs.promises.rename('/active', '/saved');
+  expect(store.root.removeEntry).not.toHaveBeenCalled();
+  expect(fs.statSync('/saved').size).toBe(5);
+  expect(fs.existsSync('/active')).toBe(false);
+});
+
+it('does not publish a copy if opening the source fails', async () => {
+  const store = await disk('source', 'old');
+  store.root.getFileHandle.mockRejectedValueOnce(Error('busy'));
+  await expect(fs.promises.copyFile('/source', '/copy')).rejects.toThrow('busy');
+  expect(fs.existsSync('/copy')).toBe(false);
+});
+
+it('publishes the full copy after short storage writes', async () => {
+  const store = await disk('source2', 'abcdefg');
+  const target = diskFile('target');
+  store.root.getFileHandle.mockResolvedValueOnce(store.file).mockResolvedValueOnce(target.file);
+  await fs.promises.copyFile('/source2', '/target');
+  expect(fs.statSync('/target').size).toBe(7);
+  expect(target.data()).toBe('abcdefg');
+  expect(store.data()).toBe('abcdefg');
+});
+
+it('leaves the directory entry visible when deleting a file fails', async () => {
+  const store = await disk('retained', 'keep');
+  store.root.removeEntry.mockRejectedValueOnce(Error('busy'));
+  await expect(fs.promises.unlink('/retained')).rejects.toThrow('busy');
+  expect(fs.statSync('/retained').size).toBe(4);
+});
+
+it('keeps a newer file at the same path when an older deletion fails', async () => {
+  const store = await disk('replaced', 'old');
+  store.root.removeEntry.mockRejectedValueOnce(Error('busy'));
+  const removing = expect(fs.promises.unlink('/replaced')).rejects.toThrow('busy');
+  await fs.promises.writeFile('/replaced', 'new data');
+  await removing;
+  expect(fs.statSync('/replaced').size).toBe(8);
+  expect(store.data()).toBe('new data');
 });
 
 it('releases a stream destroyed while its file is opening', async () => {

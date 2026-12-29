@@ -232,27 +232,26 @@ function touchFile(p: string, truncate: boolean, exclusive = false): FileNode {
   return f;
 }
 
-function rmTree(p: string, opts: { recursive?: boolean; force?: boolean } = {}): boolean {
+function rmTree(p: string, opts: { recursive?: boolean; force?: boolean } = {}): Promise<void> {
   const n = lookup(p);
-  if (!n) { if (opts.force) return false; throw err('ENOENT', 'rm', p); }
+  if (!n) { if (opts.force) return Promise.resolve(); throw err('ENOENT', 'rm', p); }
   if (n.kind === 'dir' && n.children.size && !opts.recursive) throw err('ENOTEMPTY', 'rm', p);
   if (p === '/') throw err('EBUSY', 'rm', p);
-  parentOf(p, 'rm').children.delete(path.posix.basename(p));
+  const parent = parentOf(p, 'rm'), name = path.posix.basename(p);
+  parent.children.delete(name);
   const prefix = `${p}/`;
   for (const k of [...dirHandles.keys()]) if (k === p || k.startsWith(prefix)) dirHandles.delete(k);
-  return true;
-}
-
-function persistRm(p: string): Promise<void> {
   const detached = detachUnder(p);
   return enqueue(async () => {
     // also handles whose open was queued before this removal
     await closeDetached([...detached, ...detachUnder(p)]);
     try {
       const d = await dirHandle(path.posix.dirname(p), false);
-      await d.removeEntry(path.posix.basename(p), { recursive: true });
+      await d.removeEntry(name, { recursive: true });
     } catch (e) {
-      if ((e as DOMException).name !== 'NotFoundError') throw e;
+      if ((e as DOMException).name === 'NotFoundError') return;
+      if (!parent.children.has(name)) parent.children.set(name, n);
+      throw e;
     }
   });
 }
@@ -295,15 +294,14 @@ async function moveEntry(from: string, to: string, isDir: boolean): Promise<void
     }
   } else {
     const fh = await fileHandle(from, false) as FileSystemFileHandle & { move?: (dir: FileSystemDirectoryHandle, name: string) => Promise<void> };
-    let moved = false;
     if (typeof fh.move === 'function') {
       try {
         const dest = await dirHandle(path.posix.dirname(to), true);
         await fh.move(dest, path.posix.basename(to));
-        moved = true;
+        return;
       } catch { /* fall back to copying */ }
     }
-    if (!moved) await copyBytes(from, to);
+    await copyBytes(from, to);
   }
   if (!isDir) {
     try { await (await dirHandle(path.posix.dirname(from), false)).removeEntry(path.posix.basename(from)); } catch { /* moved */ }
@@ -317,16 +315,28 @@ function renameSyncImpl(a: string, b: string): Promise<void> {
   const n = lookup(a);
   if (!n) throw err('ENOENT', 'rename', a);
   if (a === b) return Promise.resolve();
-  const dest = parentOf(b, 'rename');
-  const existing = dest.children.get(path.posix.basename(b));
+  const source = parentOf(a, 'rename'), from = path.posix.basename(a);
+  const dest = parentOf(b, 'rename'), to = path.posix.basename(b);
+  const existing = dest.children.get(to);
   if (existing?.kind === 'dir' && n.kind === 'file') throw err('EISDIR', 'rename', b);
-  parentOf(a, 'rename').children.delete(path.posix.basename(a));
-  dest.children.set(path.posix.basename(b), n);
+  const mtime = n.mtime;
+  source.children.delete(from);
+  dest.children.set(to, n);
   n.mtime = Date.now();
   const detached = [...detachUnder(a), ...detachUnder(b)];
   return enqueue(async () => {
     await closeDetached([...detached, ...detachUnder(a), ...detachUnder(b)]);
-    await moveEntry(a, b, n.kind === 'dir');
+    try { await moveEntry(a, b, n.kind === 'dir'); }
+    catch (error) {
+      // Only undo this rename. A later queued operation may already own either path.
+      if (dest.children.get(to) === n) {
+        if (existing) dest.children.set(to, existing);
+        else dest.children.delete(to);
+        n.mtime = mtime;
+        if (!source.children.has(from)) source.children.set(from, n);
+      }
+      throw error;
+    }
   });
 }
 
@@ -384,7 +394,12 @@ async function openFile(p0: string | URL, flags: string = 'r'): Promise<FileHand
     if (existing.kind === 'dir') throw err('EISDIR', 'open', p);
     node = existing;
   } else node = touchFile(p, false, flags.includes('x'));
-  const o = await acquire(p, !flags.startsWith('r'));
+  let o: Open;
+  try { o = await acquire(p, !flags.startsWith('r')); }
+  catch (error) {
+    if (!existing && lookup(p) === node) parentOf(p, 'open').children.delete(path.posix.basename(p));
+    throw error;
+  }
   if (flags.startsWith('w')) {
     try { o.h.truncate(0); }
     catch (error) { release(p, o); throw error; }
@@ -501,21 +516,21 @@ export const promises = {
   async stat(p: string | URL) { return statImpl(p); },
   async lstat(p: string | URL) { return statImpl(p); },
   async access(p: string | URL) { statImpl(p); },
-  async rm(p0: string | URL, o?: { recursive?: boolean; force?: boolean }) {
-    const p = norm(p0);
-    if (rmTree(p, o)) await persistRm(p);
-  },
-  async unlink(p0: string | URL) { const p = norm(p0); if (rmTree(p)) await persistRm(p); },
-  async rmdir(p0: string | URL, o?: { recursive?: boolean }) { const p = norm(p0); if (rmTree(p, o)) await persistRm(p); },
+  async rm(p: string | URL, o?: { recursive?: boolean; force?: boolean }) { await rmTree(norm(p), o); },
+  async unlink(p: string | URL) { await rmTree(norm(p)); },
+  async rmdir(p: string | URL, o?: { recursive?: boolean }) { await rmTree(norm(p), o); },
   async rename(a: string | URL, b: string | URL) { await renameSyncImpl(norm(a), norm(b)); },
   async copyFile(a0: string | URL, b0: string | URL) {
     const a = norm(a0), b = norm(b0);
     const n = lookup(a);
     if (!n || n.kind !== 'file') throw err('ENOENT', 'copyfile', a);
-    const f = touchFile(b, true);
-    f.size = n.size;
+    if (a === b) return;
+    const dest = parentOf(b, 'copyfile'), name = path.posix.basename(b);
+    const existing = dest.children.get(name);
+    if (existing?.kind === 'dir') throw err('EISDIR', 'copyfile', b);
     const detached = [...detachUnder(a), ...detachUnder(b)];
     await enqueue(async () => { await closeDetached(detached); await copyBytes(a, b); });
+    if (dest.children.get(name) === existing) dest.children.set(name, { ...n, mtime: Date.now() });
   },
   async statfs(): Promise<never> { throw err('ENOSYS', 'statfs', '/'); },
   async utimes(p: string | URL, _a: unknown, m: number | Date) {
@@ -542,8 +557,8 @@ const fs = {
   lstatSync(p: string | URL) { return statImpl(p); },
   readdirSync: readdirImpl,
   mkdirSync(p: string | URL, o?: { recursive?: boolean } | number) { return mkdirTree(norm(p), typeof o === 'object' && !!o?.recursive); },
-  rmSync(p0: string | URL, o?: { recursive?: boolean; force?: boolean }) { const p = norm(p0); if (rmTree(p, o)) void persistRm(p); },
-  unlinkSync(p0: string | URL) { const p = norm(p0); if (rmTree(p)) void persistRm(p); },
+  rmSync(p: string | URL, o?: { recursive?: boolean; force?: boolean }) { void rmTree(norm(p), o); },
+  unlinkSync(p: string | URL) { void rmTree(norm(p)); },
   renameSync(a: string | URL, b: string | URL) { void renameSyncImpl(norm(a), norm(b)); },
   realpathSync(p: string | URL) { if (!lookup(norm(p))) throw err('ENOENT', 'realpath', norm(p)); return norm(p); },
   accessSync(p: string | URL) { statImpl(p); },
