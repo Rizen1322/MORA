@@ -12,6 +12,7 @@ import { Innertube, Platform, Constants } from 'youtubei.js/web';
 import path from 'path-browserify';
 import { promises as fsp } from '../opfs-fs.ts';
 import { outboundFetch } from '../rpc.ts';
+import { setTimeout as delay } from '../shims/timers-promises.ts';
 import { ResolverError, classifyError, checkedMediaUrl, type Priority, type YtDlpConfig } from 'orig-ytdlp';
 import { parseSoundCloudSearch } from 'orig-soundcloud';
 
@@ -271,13 +272,14 @@ function concat(parts: Uint8Array[]): Uint8Array {
 
 async function fetchBytes(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<Uint8Array> {
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       const r = await outboundFetch(url, { headers, signal });
       if (!r.ok) throw new ResolverError(`HTTP ${r.status}`, r.status === 403 || r.status === 410 ? 'unavailable' : 'failed');
       return new Uint8Array(await r.arrayBuffer());
     } catch (e) {
       if (signal?.aborted || attempt >= 2) throw e;
-      await new Promise((res) => setTimeout(res, 400 * (attempt + 1)));
+      await delay(400 * (attempt + 1), undefined, { signal });
     }
   }
 }
@@ -295,35 +297,46 @@ async function downloadHls(a: Audio, maxBytes: number, signal?: AbortSignal, onP
   if (!urls.length) throw new ResolverError('Пустой поток', 'failed');
   const map = /#EXT-X-MAP:[^\n]*URI="([^"]+)"/.exec(list)?.[1];
   const frames = (seg: Uint8Array) => (seg[0] === 0x47 ? ts2aac(seg) : stripId3(seg));
+  const stop = new AbortController();
+  const cancel = () => stop.abort(signal?.reason);
   const file = !map && out ? await fsp.open(out, 'w') : null;
-  const parts: (Uint8Array | undefined)[] = new Array(urls.length);
-  let done = 0, bytes = 0, next = 0, written = 0, writing = Promise.resolve();
-  // segments finish out of order (4 at a time): write each run that became contiguous
-  const flush = () => {
-    writing = writing.then(async () => {
-      while (file && written < urls.length && parts[written]) {
-        await file.write(frames(parts[written]!));
-        parts[written++] = undefined;
-      }
-    });
-    return writing;
-  };
-  const worker = async () => {
-    while (next < urls.length) {
-      const i = next++;
-      parts[i] = await fetchBytes(urls[i], a.headers, signal);
-      bytes += parts[i]!.byteLength;
-      if (bytes > maxBytes) throw new ResolverError('Файл слишком большой', 'too-large');
-      onProgress?.(++done / urls.length);
-      if (file) await flush();
-    }
+  const parts: Uint8Array[] = [];
+  const pending: Promise<Uint8Array>[] = [];
+  let bytes = 0, next = 0;
+  const segment = async (url: string) => {
+    const data = await fetchBytes(url, a.headers, stop.signal);
+    stop.signal.throwIfAborted();
+    bytes += data.byteLength;
+    if (bytes > maxBytes) throw new ResolverError('Файл слишком большой', 'too-large');
+    return data;
   };
   try {
-    await Promise.all(Array.from({ length: Math.min(4, urls.length) }, worker));
-    if (file) { await flush(); await file.sync(); return null; }
-  } finally { await writing.catch(() => {}); await file?.close(); }
-  if (map) return concat([await fetchBytes(new URL(map, base).href, a.headers, signal), ...parts as Uint8Array[]]);
-  return concat((parts as Uint8Array[]).map(frames));
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (map) parts.push(await segment(new URL(map, base).href));
+    for (let i = 0; i < urls.length; i++) {
+      // Bound the window by the first unwritten segment, even if it stalls.
+      while (next < urls.length && pending.length < 4) {
+        const request = segment(urls[next++]);
+        // A later failure must also stop the earlier request we are awaiting.
+        request.catch(e => stop.abort(e));
+        pending.push(request);
+      }
+      const data = await pending.shift()!;
+      stop.signal.throwIfAborted();
+      if (file) await file.write(frames(data));
+      else parts.push(map ? data : frames(data));
+      onProgress?.((i + 1) / urls.length);
+    }
+    if (file) { await file.sync(); return null; }
+    return concat(parts);
+  } catch (e) {
+    stop.abort(e);
+    throw e;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    await file?.close();
+  }
 }
 
 const SAFE_ID = /^[\w-]{1,64}$/;
@@ -340,10 +353,17 @@ export class YtDlp {
   private schedule<T>(priority: Priority, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
     signal?.throwIfAborted();
     return new Promise<T>((resolve, reject) => {
+      const cancel = () => {
+        const index = this.queue.findIndex(job => job.start === start);
+        if (index >= 0) this.queue.splice(index, 1);
+        reject(new ResolverError('Отменено', 'cancelled'));
+      };
       const start = () => {
+        signal?.removeEventListener('abort', cancel);
         this.running++;
         work().then(resolve, reject).finally(() => { this.running--; this.pump(); });
       };
+      signal?.addEventListener('abort', cancel, { once: true });
       this.queue.push({ priority, start });
       this.queue.sort((a, b) => a.priority - b.priority);
       this.pump();
@@ -410,7 +430,7 @@ export class YtDlp {
     await fsp.mkdir(stagingDir, { recursive: true });
     return this.schedule(opts.priority, opts.signal, async () => {
       const signal = opts.signal;
-      const maxBytes = (opts.maxMb ?? 200) << 20;
+      const maxBytes = (opts.maxMb ?? 200) * 1024 * 1024;
       let audio: Audio, id: string, extra: Info = {};
       if (/soundcloud\.com/.test(target)) {
         const sc = await soundcloudAudio(target, signal);

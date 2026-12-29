@@ -1,9 +1,14 @@
 /** node:timers/promises */
 function delay<T>(ms = 0, value?: T, opts?: { signal?: AbortSignal }): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
-    opts?.signal?.throwIfAborted();
-    const t = globalThis.setTimeout(() => resolve(value), ms);
-    opts?.signal?.addEventListener('abort', () => { globalThis.clearTimeout(t); reject(opts.signal!.reason); }, { once: true });
+    const signal = opts?.signal;
+    signal?.throwIfAborted();
+    const cancel = () => { globalThis.clearTimeout(t); reject(signal?.reason); };
+    const t = globalThis.setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve(value);
+    }, ms);
+    signal?.addEventListener('abort', cancel, { once: true });
   });
 }
 export { delay as setTimeout };
