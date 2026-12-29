@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../app.ts';
+import type { TrackRow } from '../library.ts';
 import { kvGet, kvSet, q, tx } from '../db.ts';
 import { canonicalUrl, validExternalId } from '../public/provider.ts';
 import { isYandexTrackId } from '../providers/yandex-audio.ts';
@@ -32,7 +33,7 @@ function validate(value: unknown): Backup {
   return b;
 }
 
-/** Metadata only: never exports provider secrets, machine paths, history or media bytes. */
+/** Playlist metadata by default. Only a full library export includes play history. */
 export function registerBackupRoutes(app: FastifyInstance, { db, lib, events }: Services): void {
   app.get<{ Querystring: { playlist?: string; library?: string } }>('/api/backup/playlists', async (req, reply) => {
     let origin = kvGet<string | null>(db, 'backup.origin', null);
@@ -40,25 +41,32 @@ export function registerBackupRoutes(app: FastifyInstance, { db, lib, events }: 
     const rows = q(db, 'SELECT id, name, description FROM playlists ORDER BY created_at').all() as { id: string; name: string; description: string }[];
     const selected = req.query.playlist ? rows.filter((p) => p.id === req.query.playlist) : rows;
     if (req.query.playlist && !selected.length) return reply.code(404).send({ error: 'Плейлист не найден' });
-    const tracks = new Map<string, BackupTrack>();
-    const addTrack = (id: string) => {
-      if (tracks.has(id)) return;
-      const t = lib.get(id);
-      if (!t) return;
-      const s = lib.sources(t.id).find(s => s.kind === 'remote' && ['youtube', 'soundcloud', 'yandex'].includes(s.provider));
-      tracks.set(t.id, { key: t.id, title: t.title, artist: t.artist, album: t.album, duration: t.duration, hash: /^[a-f0-9]{64}$/.test(t.content_hash) ? t.content_hash : null,
-        ...(req.query.library === '1' ? { playCount: t.play_count, skipCount: t.skip_count, lastPlayedAt: t.last_played_at } : {}),
-        ...(s?.external_id ? { source: { provider: s.provider as 'youtube' | 'soundcloud' | 'yandex', externalId: s.external_id } } : {}) });
-    };
-    const playlists = selected.map((p) => {
-      const entries = q(db, 'SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position, id').all(p.id) as { track_id: string }[];
-      for (const { track_id } of entries) {
-        addTrack(track_id);
-      }
-      return { key: p.id, name: p.name, description: p.description, tracks: entries.map((e) => e.track_id) };
-    });
-    if (req.query.library === '1') for (const row of q(db, 'SELECT id FROM tracks').all() as { id: string }[]) addTrack(row.id);
-    const backup: Backup = { format: 'mora-playlists', version: 1, origin, createdAt: new Date().toISOString(), tracks: [...tracks.values()], playlists };
+    const playlists = selected.map(p => ({ key: p.id, name: p.name, description: p.description, tracks: [] as string[] }));
+    const byId = new Map(playlists.map(p => [p.key, p.tracks]));
+    const filter = req.query.playlist ? ' WHERE playlist_id = ?' : '';
+    const entries = q(db, `SELECT playlist_id, track_id FROM playlist_tracks${filter} ORDER BY playlist_id, position, id`)
+      .all(...(req.query.playlist ? [req.query.playlist] : [])) as { playlist_id: string; track_id: string }[];
+    for (const entry of entries) byId.get(entry.playlist_id)?.push(entry.track_id);
+    // Keep first-appearance order and intentional repeats without fetching source metadata per track.
+    const ids = new Set<string>();
+    for (const p of playlists) for (const id of p.tracks) ids.add(id);
+    if (req.query.library === '1') for (const row of q(db, 'SELECT id FROM tracks').all() as { id: string }[]) ids.add(row.id);
+    type ExportRow = Pick<TrackRow, 'id' | 'title' | 'artist' | 'album' | 'duration' | 'content_hash' | 'play_count' | 'skip_count' | 'last_played_at'>
+      & { provider: 'youtube' | 'soundcloud' | 'yandex' | null; external_id: string | null };
+    const records = q(db, `SELECT t.id, t.title, t.artist, t.album, t.duration, t.content_hash,
+        t.play_count, t.skip_count, t.last_played_at, s.provider, s.external_id
+      FROM json_each(?) keys JOIN tracks t ON t.id = keys.value
+      LEFT JOIN track_sources s ON s.id = (
+        SELECT id FROM track_sources WHERE track_id = t.id AND kind = 'remote'
+          AND provider IN ('youtube','soundcloud','yandex') AND external_id <> '' ORDER BY id LIMIT 1
+      ) ORDER BY keys.key`).all(JSON.stringify([...ids])) as ExportRow[];
+    const tracks = records.map(t => ({
+      key: t.id, title: t.title, artist: t.artist, album: t.album, duration: t.duration,
+      hash: /^[a-f0-9]{64}$/.test(t.content_hash) ? t.content_hash : null,
+      ...(req.query.library === '1' ? { playCount: t.play_count, skipCount: t.skip_count, lastPlayedAt: t.last_played_at } : {}),
+      ...(t.provider && t.external_id ? { source: { provider: t.provider, externalId: t.external_id } } : {}),
+    }));
+    const backup: Backup = { format: 'mora-playlists', version: 1, origin, createdAt: new Date().toISOString(), tracks, playlists };
     if (req.query.library === '1') {
       backup.library = {
         settings: backupSettings(getSettings(db)),

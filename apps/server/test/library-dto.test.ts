@@ -44,6 +44,17 @@ it('returns a batch of changed tracks, their binding dependents and deleted IDs'
   expect(tooLarge.statusCode).toBe(400);
 });
 
+it('keeps ordered subsets, reactions and bindings beyond the SQLite variable limit', () => {
+  const { lib } = a.services;
+  const row = lib.get('r1')!;
+  const rows = Array.from({ length: 32767 }, (_, i) => ({ ...row, id: 'item-' + i }));
+  rows.push(lib.get('w1')!);
+  const result = lib.listDTO(rows);
+  expect(result).toHaveLength(rows.length);
+  expect(result[0].id).toBe('item-0');
+  expect(result.at(-1)).toMatchObject({ id: 'w1', reaction: 1, binding: { assetId: 'r1' } });
+});
+
 it('keeps an edited managed file when the original audio bytes are imported again', async () => {
   const { lib, ff } = a.services;
   const rate = 8000, length = rate * 2;

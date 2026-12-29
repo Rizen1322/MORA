@@ -45,4 +45,22 @@ describe('playlist backup and restore', () => {
     expect((await post('/api/backup/playlists/restore', invalid)).statusCode).toBe(400);
     expect((await a.app.inject('/api/playlists')).json().playlists).toHaveLength(before);
   });
+
+  it('exports only the requested playlist and keeps its first usable remote source', async () => {
+    const { db } = a.services;
+    db.exec(`
+      INSERT INTO tracks(id,content_hash,title,provider,added_at,updated_at) VALUES ('multi','','Title','youtube',1,1);
+      INSERT INTO track_sources(track_id,provider,kind,external_id) VALUES
+        ('multi','youtube','remote',NULL), ('multi','soundcloud','remote','1234'), ('multi','youtube','remote','BackupTest2');
+      INSERT INTO playlists(id,name,created_at,updated_at) VALUES ('multi-list','Test',1,1);
+      INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES
+        ('multi-list','multi',1,1), ('multi-list','multi',2,1);
+    `);
+    const result = await a.app.inject('/api/backup/playlists?playlist=multi-list');
+    expect(result.statusCode).toBe(200);
+    expect(result.json().playlists).toEqual([{ key: 'multi-list', name: 'Test', description: '', tracks: ['multi', 'multi'] }]);
+    expect(result.json().tracks).toEqual([
+      expect.objectContaining({ key: 'multi', source: { provider: 'soundcloud', externalId: '1234' } }),
+    ]);
+  });
 });

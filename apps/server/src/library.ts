@@ -653,9 +653,9 @@ export class Library {
 
   /** Include logical tracks whose playback metadata follows a changed recording. */
   changedDTO(ids: string[]): TrackDTO[] {
-    const placeholders = ids.map(() => '?').join(',');
-    const rows = q(this.db, `SELECT * FROM tracks WHERE id IN (${placeholders})
-      OR id IN (SELECT track_id FROM track_bindings WHERE asset_id IN (${placeholders}))`).all(...ids, ...ids) as unknown as TrackRow[];
+    const rows = q(this.db, `WITH changed AS (SELECT value FROM json_each(?))
+      SELECT * FROM tracks WHERE id IN (SELECT value FROM changed)
+      OR id IN (SELECT track_id FROM track_bindings WHERE asset_id IN (SELECT value FROM changed))`).all(JSON.stringify(ids)) as unknown as TrackRow[];
     return this.listDTO(rows);
   }
 
@@ -664,17 +664,18 @@ export class Library {
     const rows = only ?? this.all();
     if (!rows.length) return [];
     // A short list reads only its own rows; the whole library reads each table once.
-    const ids = only ? rows.map((t) => t.id) : null;
-    const where = (column: string) => (ids ? ` WHERE ${column} IN (${ids.map(() => '?').join(',')})` : '');
+    // A single bound list avoids SQLite's variable limit and a cached statement per list length.
+    const ids = only ? [JSON.stringify(rows.map(t => t.id))] : [];
+    const where = only ? ' WHERE track_id IN (SELECT value FROM json_each(?))' : '';
     const reactions = new Map(
-      (q(this.db, `SELECT track_id, value, updated_at FROM reactions${where('track_id')}`).all(...(ids ?? [])) as { track_id: string; value: number; updated_at: number }[]).map((r) => [r.track_id, r]),
+      (q(this.db, `SELECT track_id, value, updated_at FROM reactions${where}`).all(...ids) as { track_id: string; value: number; updated_at: number }[]).map((r) => [r.track_id, r]),
     );
     const byId = new Map(rows.map((t) => [t.id, t]));
-    const bindings = new Map((q(this.db, `SELECT track_id, asset_id FROM track_bindings${where('track_id')}`).all(...(ids ?? [])) as { track_id: string; asset_id: string }[]).map((r) => [r.track_id, r.asset_id]));
-    if (ids) {
+    const bindings = new Map((q(this.db, `SELECT track_id, asset_id FROM track_bindings${where}`).all(...ids) as { track_id: string; asset_id: string }[]).map((r) => [r.track_id, r.asset_id]));
+    if (only) {
       const missing = [...new Set(bindings.values())].filter(id => !byId.has(id));
       if (missing.length) {
-        const assets = q(this.db, `SELECT * FROM tracks WHERE id IN (${missing.map(() => '?').join(',')})`).all(...missing) as unknown as TrackRow[];
+        const assets = q(this.db, 'SELECT * FROM tracks WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(missing)) as unknown as TrackRow[];
         for (const asset of assets) byId.set(asset.id, asset);
       }
     }
@@ -682,8 +683,8 @@ export class Library {
     const localSourceCounts = new Map<string, number>();
     const yandexIds = new Map<string, string[]>();
     const snapshot = (!only || rows.length >= 32) && [...byId.values()].some(t => t.provider === 'yandex') ? this.yandexReactionSnapshot?.() : undefined;
-    const sourceIds = ids ? [...byId.keys()] : null;
-    for (const s of q(this.db, `SELECT * FROM track_sources${sourceIds ? ` WHERE track_id IN (${sourceIds.map(() => '?').join(',')})` : ''} ORDER BY id`).all(...(sourceIds ?? [])) as unknown as SourceRow[]) {
+    const sourceIds = only ? [JSON.stringify([...byId.keys()])] : [];
+    for (const s of q(this.db, `SELECT * FROM track_sources${where} ORDER BY id`).all(...sourceIds) as unknown as SourceRow[]) {
       if (!sources.has(s.track_id)) sources.set(s.track_id, s);
       if (s.kind !== 'remote' && s.path) localSourceCounts.set(s.track_id, (localSourceCounts.get(s.track_id) ?? 0) + 1);
       if (snapshot && s.provider === 'yandex' && s.kind === 'remote' && s.external_id) {
@@ -692,10 +693,10 @@ export class Library {
         else yandexIds.set(s.track_id, [s.external_id]);
       }
     }
-    const hashes = ids ? [...new Set([...byId.values()].map((t) => t.content_hash))] : null;
+    const hashes = only ? [JSON.stringify([...new Set([...byId.values()].map(t => t.content_hash))])] : [];
     const an = new Map(
       (
-        q(this.db, `SELECT content_hash, status, summary, error FROM analysis WHERE version = ?${hashes ? ` AND content_hash IN (${hashes.map(() => '?').join(',')})` : ''}`).all(ANALYZER_VERSION, ...(hashes ?? [])) as {
+        q(this.db, `SELECT content_hash, status, summary, error FROM analysis WHERE version = ?${only ? ' AND content_hash IN (SELECT value FROM json_each(?))' : ''}`).all(ANALYZER_VERSION, ...hashes) as {
           content_hash: string;
           status: string;
           summary: string | null;
