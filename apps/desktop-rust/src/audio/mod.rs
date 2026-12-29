@@ -10,7 +10,7 @@ pub mod sound;
 pub(crate) mod spectrum;
 pub mod spotify;
 use crate::{
-    library::{Source, Track},
+    library::{Occurrence, Source, Track},
     store::Store,
 };
 use engine::Engine;
@@ -41,10 +41,13 @@ pub fn mix_settings(saved: &Value) -> Value {
 struct Deck {
     index: usize,
     track_id: String,
+    entry: Option<Occurrence>,
+    exact_source: bool,
     version_hash: Option<String>,
     alternative: Option<Box<Track>>,
     token: String,
     pcm: Option<Pcm>,
+    resume_pcm: Option<Pcm>,
     analysis: Arc<Value>,
     job: Preparation,
     #[cfg(feature = "discord-voice")]
@@ -75,11 +78,14 @@ impl Deck {
         Self {
             index,
             track_id: t.id.clone(),
+            entry: t.entry.clone(),
+            exact_source: t.exact_source,
             #[cfg(feature = "discord-voice")]
             local_file: file_only(t, media),
             // Stale PCM reads for a removed queue entry must never feed its replacement.
             token: format!("deck-{}", uuid::Uuid::new_v4()),
             pcm: None,
+            resume_pcm: None,
             job: Preparation::start(
                 media,
                 analyze && media.source.mixable() && cached.is_none(),
@@ -92,6 +98,9 @@ impl Deck {
             alternative: None,
             analysis: Arc::new(cached.unwrap_or_default()),
         }
+    }
+    fn matches(&self, t: &Track) -> bool {
+        self.track_id == t.id && self.entry == t.entry && self.exact_source == t.exact_source
     }
     fn gain(&self, settings: &Value) -> f64 {
         normalization_gain(&self.analysis, settings["loudnessTarget"].as_f64())
@@ -338,6 +347,12 @@ impl Session {
         }
     }
     pub fn rebase(&mut self, count: usize) {
+        if self.decks[1 - self.front]
+            .as_ref()
+            .is_some_and(|deck| deck.index < count)
+        {
+            self.discard_preload();
+        }
         self.index -= count;
         for deck in self.decks.iter_mut().flatten() {
             deck.index -= count
@@ -379,7 +394,7 @@ impl Session {
     fn matches_next(&self, index: usize, track: &Track) -> bool {
         self.main == self.front && self.decks[1 - self.front]
             .as_ref()
-            .is_some_and(|deck| deck.index == index && deck.track_id == track.id)
+            .is_some_and(|deck| deck.index == index && deck.matches(track))
     }
 
     // A hard skip or natural end can arrive before the first PCM update.
@@ -588,7 +603,7 @@ impl Session {
         if !self.transitioning
             && self.decks[1 - self.front].as_ref().is_some_and(|deck| {
                 crate::player::next_index(queue, self.index, repeat, false) != Some(deck.index)
-                    || queue[deck.index].id != deck.track_id
+                    || !deck.matches(&queue[deck.index])
             })
         {
             self.discard_preload();
@@ -716,13 +731,22 @@ impl Session {
         for (slot, deck) in self.decks.iter_mut().enumerate() {
             let Some(d) = deck else { continue };
             let t = &mut queue[d.index];
-            while let Some(update) = d.job.poll() {
+            // The decoder sends Primed only once. Its committed frame count
+            // keeps growing while we wait for a saved cursor or a seek.
+            let mut resume = d.resume_pcm.take().map(Update::Primed);
+            while let Some(update) = resume.take().or_else(|| d.job.poll()) {
                 match update {
                     Update::Alternative(replacement) => d.alternative = Some(replacement),
                     Update::Primed(pcm) | Update::Decoded(pcm) => {
-                        if pcm.growing() && slot == self.front && position > 0. {
+                        if pcm.growing()
+                            && slot == self.front
+                            && position > 0.
+                            && pcm.buffered_seconds() < f64::from(position) + 2.
+                        {
+                            d.resume_pcm = Some(pcm);
                             continue;
                         }
+                        d.resume_pcm = None;
                         // Wait for playable PCM before offering to remember an alternate.
                         // Never write its analysis under the original recording hash.
                         if let Some(replacement) = d.alternative.take() {
@@ -914,6 +938,70 @@ async fn early_preload_survives_a_hard_skip_and_rejects_replaced_entries() {
     let session = player.local.as_ref().unwrap();
     assert_eq!(session.decks[session.main].as_ref().unwrap().token, token);
     assert!(session.loading());
+}
+
+#[tokio::test]
+async fn preload_is_specific_to_the_playlist_occurrence_and_version_choice() {
+    let store = Store::open(None).unwrap();
+    let mut queue =
+        ["a", "b"].map(|id| Track::new(id.into(), Source::File("fixture.wav".into()), id.into()));
+    queue[1].entry = Some(crate::library::Occurrence {
+        playlist: "p".into(),
+        id: 2,
+    });
+    let player = crate::player::Playback::new(&Value::Null);
+    let mut session = Session::new(0, &queue, &store, 0., &player.mix, &player.sound, false);
+    session.decks[1] = Some(Deck::new(
+        1,
+        &queue[1],
+        None,
+        &store,
+        player.sound.quality,
+        false,
+        false,
+    ));
+    assert!(session.matches_next(1, &queue[1]));
+    queue[1].exact_source = true;
+    assert!(!session.matches_next(1, &queue[1]));
+    queue[1].exact_source = false;
+    queue[1].entry.as_mut().unwrap().id = 3;
+    assert!(!session.use_preload(1, &queue[1]));
+    session
+        .tick(&mut queue, &store, true, 0., Default::default(), false)
+        .unwrap();
+    assert!(session.decks[1].is_none());
+}
+
+#[tokio::test]
+async fn trimming_history_drops_a_preload_that_wrapped_to_the_start() {
+    let store = Store::open(None).unwrap();
+    let t = Track::new(
+        "x".into(),
+        Source::File("fixture.wav".into()),
+        "test".into(),
+    );
+    let player = crate::player::Playback::new(&Value::Null);
+    let mut session = Session::new(
+        2,
+        &vec![t.clone(); 3],
+        &store,
+        0.,
+        &player.mix,
+        &player.sound,
+        false,
+    );
+    session.decks[1] = Some(Deck::new(
+        0,
+        &t,
+        None,
+        &store,
+        player.sound.quality,
+        false,
+        false,
+    ));
+    session.rebase(1);
+    assert_eq!(session.index, 1);
+    assert!(session.decks[1].is_none());
 }
 
 #[tokio::test]

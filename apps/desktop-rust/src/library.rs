@@ -103,7 +103,7 @@ pub struct Track {
     pub duration: f32,
     pub cover: Option<String>,
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Occurrence {
     pub playlist: String,
     pub id: i64,

@@ -142,9 +142,8 @@ impl Scan {
             && let Some(i) = queue.iter().position(|hash| !reserved(hash))
             && let Some(hash) = queue.remove(i)
         {
-            if !self.pending.contains(&hash) {
-                self.pending.push_front(hash.clone());
-            }
+            self.pending.retain(|pending| pending != &hash);
+            self.pending.push_front(hash.clone());
             self.requested.insert(hash);
         }
         if !allow_new && self.requested.is_empty() {
@@ -159,7 +158,7 @@ impl Scan {
             let manual = self.requested.remove(&hash);
             let Some(t) = tracks
                 .iter()
-                .find(|t| t.hash == hash && (manual || t.features.is_none()))
+                .find(|t| t.hash == hash && Self::eligible(t) && (manual || t.features.is_none()))
             else {
                 continue;
             };
@@ -214,6 +213,29 @@ mod tests {
         assert!(scan.preparing("B"));
         assert_eq!(scan.requested.len(), 1);
     }
+    #[tokio::test]
+    async fn preparing_a_playlist_promotes_its_file_ahead_of_idle_work() {
+        let store = Store::open(None).unwrap();
+        let mut tracks = ["other", "wanted"].map(|id| {
+            let mut t = Track::new(
+                id.into(),
+                crate::library::Source::File("fixture.wav".into()),
+                id.into(),
+            );
+            t.hash = id.into();
+            t
+        });
+        let mut scan = Scan::default();
+        for t in &tracks {
+            scan.enqueue(t);
+        }
+        scan.prepare_playlist("A", &tracks[1..], false);
+        scan.tick(&mut tracks, &[], &store, true).unwrap();
+        assert_eq!(scan.active.as_ref().unwrap().hash, "wanted");
+        assert_eq!(scan.pending.len(), 1);
+        assert_eq!(scan.pending[0], "other");
+    }
+
     #[tokio::test]
     async fn background_scan_yields_to_playback_and_reuses_persisted_analysis() {
         // A two-second mono WAV containing digital silence.

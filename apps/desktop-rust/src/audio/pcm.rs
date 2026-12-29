@@ -427,6 +427,43 @@ async fn cached_provider_track_decodes_without_an_account() {
 }
 
 #[tokio::test]
+async fn resumed_stream_starts_when_the_saved_position_is_buffered() {
+    use super::{Session, sound::Sound};
+    let store = crate::store::Store::open(None).unwrap();
+    let mut queue = [Track::new(
+        "x".into(),
+        Source::File("fixture.wav".into()),
+        "test".into(),
+    )];
+    let sound = Sound::read(&Value::Null);
+    let mut session = Session::new(0, &queue, &store, 0., &Value::Null, &sound, false);
+    let (tx, rx) = mpsc::channel();
+    session.decks[0].as_mut().unwrap().job.rx = rx;
+    let committed = Arc::new(AtomicUsize::new(PRIME));
+    let mut pcm = Pcm::empty(u32::MAX as usize);
+    pcm.committed = Some(committed.clone());
+    tx.send(Update::Primed(pcm)).ok().unwrap();
+    session
+        .tick(&mut queue, &store, false, 8., Default::default(), false)
+        .unwrap();
+    assert!(session.loading(), "resume point is not decoded yet");
+    committed.store(16, Ordering::Release);
+    session
+        .tick(&mut queue, &store, false, 8., Default::default(), false)
+        .unwrap();
+    assert!(!session.loading(), "don't wait for the full file");
+    assert!(
+        session.decks[0]
+            .as_ref()
+            .unwrap()
+            .pcm
+            .as_ref()
+            .unwrap()
+            .growing()
+    );
+}
+
+#[tokio::test]
 async fn duration_only_transitions_keep_the_normalization_of_both_decks() {
     use super::{Deck, Session, mix_settings, sound::Sound};
     let store = crate::store::Store::open(None).unwrap();
