@@ -78,11 +78,25 @@ final class PlayerTouches: XCTestCase {
             hittable(home)
             XCTAssertTrue(card.waitForExistence(timeout: 20))
             let idleTop = hero.frame.minY
+            // A vertical pass must not be obtained by disabling source changes.
+            let source = app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier BEGINSWITH %@", "mora.home.source.")).firstMatch
+            hittable(source)
+            let original = source.identifier
+            drag(point(0.76, 0.38), point(0.23, 0.38))
+            requireState("Horizontal drag selects a different source") {
+                source.exists && source.identifier != original
+            }
+            drag(point(0.23, 0.38), point(0.76, 0.38))
+            requireState("Return to the original source") {
+                source.exists && source.identifier == original && card.exists
+            }
             for quick in [false, false, true] {
                 drag(point(0.48, 0.65), point(0.48, 0.23))
                 XCTAssertFalse(mini.exists)
                 XCTAssertFalse(dock.exists)
                 XCTAssertLessThan(hero.frame.minY, idleTop - 10)
+                XCTAssertEqual(source.identifier, original)
                 if quick { home.doubleTap() } else { home.tap() }
                 requireState("Idle feed at top") { hero.exists && abs(hero.frame.minY - idleTop) <= 2 }
                 XCTAssertTrue(card.exists)

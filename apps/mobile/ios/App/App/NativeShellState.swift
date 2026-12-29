@@ -662,10 +662,15 @@ struct MoraFeedSwipe: Equatable {
     let direction: Double
     let commits: Bool
 
+    // Check direction before a recognizer can preempt the vertical feed.
+    static func horizontal(dx: Double, dy: Double) -> Bool {
+        abs(dx) > abs(dy) * 1.4
+    }
+
     init?(from source: MoraFeed, linked: Bool, dx: Double, dy: Double, projected: Double, width: Double) {
         let options = MoraFeed.choices(linked: linked)
         guard let index = options.firstIndex(of: source), width > 0,
-              abs(dx) > max(8, abs(dy) * 1.4) else { return nil }
+              abs(dx) > 8, Self.horizontal(dx: dx, dy: dy) else { return nil }
         let step = dx < 0 ? 1 : -1
         self.source = source
         target = options[(index + step + options.count) % options.count]

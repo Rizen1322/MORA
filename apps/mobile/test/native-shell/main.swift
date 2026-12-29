@@ -256,6 +256,11 @@ precondition(MoraFeed.artistPath(["artists":[["id":123]]], catalog:"yandex") == 
 precondition(MoraFeed.artistPath(["artist_id":"55"], catalog:"soundcloud") == "/soundcloud/artist/55")
 precondition(MoraFeed.artistPath(["artistId":"UCabcdefghijklmnopqrstuv"], catalog:"ytmusic") == "/public/artist/UCabcdefghijklmnopqrstuv")
 
+precondition(!MoraFeedSwipe.horizontal(dx: 0, dy: -367))
+precondition(!MoraFeedSwipe.horizontal(dx: 14, dy: 10))
+precondition(!MoraFeedSwipe.horizontal(dx: 0, dy: 0))
+precondition(MoraFeedSwipe.horizontal(dx: -15, dy: 10))
+precondition(MoraFeedSwipe.horizontal(dx: 15, dy: -10))
 let shortDrag = MoraFeedSwipe(from: .duo, linked: false, dx: -25, dy: 1, projected: -30, width: 360)!
 precondition(!shortDrag.commits && shortDrag.target == .soundcloud)
 precondition(shortDrag.weight(of: .yandex) == 0 && shortDrag.weight(of: .duo) + shortDrag.weight(of: .soundcloud) == 1)

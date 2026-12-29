@@ -1258,11 +1258,17 @@ struct NativeHomeView: View {
                 } action: { offset in
                     #if DEBUG && targetEnvironment(simulator)
                     if topFade > 0.5 && offset <= 0.5 { MoraTouchWindow.mark("homeTop") }
+                    if topFade == 0 && offset > 0.5 { MoraTouchWindow.mark("homeMoved") }
                     #endif
                     topFade = min(offset, 32)
                     let wasCompact = dockScroll.compact
                     dockScroll.update(offset)
-                    if wasCompact != dockScroll.compact { store.homeScrolled = dockScroll.compact }
+                    if wasCompact != dockScroll.compact {
+                        #if DEBUG && targetEnvironment(simulator)
+                        MoraTouchWindow.mark(dockScroll.compact ? "homeCompact" : "homeRegular")
+                        #endif
+                        store.homeScrolled = dockScroll.compact
+                    }
                 }
                 // Align the padded feed below the fixed masthead, independent of
                 // the first enabled block, horizontal rails and device safe areas.
@@ -2008,6 +2014,42 @@ private struct MoraTide: View {
 }
 #endif
 
+// Filtering SwiftUI DragGesture.Value after recognition is too late when the
+// hero and its parent scroll view both want the first vertical movement.
+@available(iOS 18.0, *)
+private struct MoraSourcePan: UIGestureRecognizerRepresentable {
+    let update: (CGSize, CGFloat, UIGestureRecognizer.State) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let delta = pan.translation(in: pan.view)
+            let vector = delta == .zero ? pan.velocity(in: pan.view) : delta
+            let horizontal = MoraFeedSwipe.horizontal(dx: Double(vector.x), dy: Double(vector.y))
+            #if DEBUG && targetEnvironment(simulator)
+            MoraTouchWindow.mark(horizontal ? "heroHorizontal" : "heroVertical")
+            #endif
+            return horizontal
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let delta = pan.translation(in: pan.view)
+        let rate = UIScrollView.DecelerationRate.normal.rawValue
+        let projected = delta.x + pan.velocity(in: pan.view).x / 1000 * rate / (1 - rate)
+        update(CGSize(width: delta.x, height: delta.y), projected, pan.state)
+    }
+}
+
 private struct NativeWaveHero: View {
     let feed: MoraFeed
     let playing: Bool
@@ -2017,7 +2059,9 @@ private struct NativeWaveHero: View {
     @EnvironmentObject private var store: NativeShellStore
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var skyScheme
-    @GestureState private var preview: MoraFeedSwipe?
+    @GestureState private var legacyPreview: MoraFeedSwipe?
+    @State private var panPreview: MoraFeedSwipe?
+    private var preview: MoraFeedSwipe? { panPreview ?? legacyPreview }
     @State private var heroWidth: CGFloat = 340
     private var displacement: CGFloat {
         CGFloat((preview?.progress ?? 0) * (preview?.direction ?? 0))
@@ -2081,9 +2125,10 @@ private struct NativeWaveHero: View {
                 Image(systemName: "chevron.down").font(.caption2)
             }.font(.footnote.weight(.medium)).frame(minHeight: 44)
         }.accessibilityLabel("Источник подборок").accessibilityValue(feed.title)
+        .accessibilityIdentifier("mora.home.source." + feed.rawValue)
     }
 
-    var body: some View {
+    private var hero: some View {
         VStack(spacing: 4) {
             GeometryReader { geo in
                 let travel = geo.size.width * displacement
@@ -2143,15 +2188,38 @@ private struct NativeWaveHero: View {
             }
         }
         .preference(key: MoraHomeGlowKey.self, value: .init(preview: preview))
-        .simultaneousGesture(DragGesture(minimumDistance: 14)
-            .updating($preview) { drag, state, transaction in
-                transaction.animation = nil
-                state = reduced ? nil : swipe(drag)
+    }
+
+    var body: some View {
+        Group {
+            if #available(iOS 18.0, *) {
+                hero.gesture(MoraSourcePan { delta, projected, phase in
+                    let change = MoraFeedSwipe(from: feed, linked: store.ui.wave.yandex,
+                        dx: Double(delta.width), dy: Double(delta.height),
+                        projected: Double(projected), width: Double(heroWidth))
+                    switch phase {
+                    case .began, .changed:
+                        panPreview = reduced ? nil : change
+                    case .ended:
+                        panPreview = nil
+                        if let change, change.commits { select(change.target) }
+                    default:
+                        panPreview = nil
+                    }
+                })
+                .onDisappear { panPreview = nil }
+            } else {
+                hero.simultaneousGesture(DragGesture(minimumDistance: 14)
+                    .updating($legacyPreview) { drag, state, transaction in
+                        transaction.animation = nil
+                        state = reduced ? nil : swipe(drag)
+                    }
+                    .onEnded { drag in
+                        guard let change = swipe(drag), change.commits else { return }
+                        select(change.target)
+                    })
             }
-            .onEnded { drag in
-                guard let change = swipe(drag), change.commits else { return }
-                select(change.target)
-            })
+        }
         .animation(reduced || preview != nil ? nil : .spring(response: 0.42, dampingFraction: 0.83), value: preview == nil)
         .animation(reduced ? nil : .spring(response: 0.44, dampingFraction: 0.84), value: playing)
     }
