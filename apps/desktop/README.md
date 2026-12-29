@@ -1,6 +1,6 @@
 # apps/desktop — упаковка и legacy-тесты
 
-Исходников Electron-приложения здесь больше нет: `src/` удалён, `main.mjs`/`preload.cjs`/`error.html` и legacy `backend.ts` тоже. Текущее приложение — Tauri 2 в [`apps/desktop-tauri`](../desktop-tauri/README.md); его runtime и общие модули живут в [`apps/desktop-tauri/lib`](../desktop-tauri/lib/).
+Исходники текущего приложения и инструкция по сборке находятся в [`apps/desktop-rust`](../desktop-rust/README.md). Исходники Electron удалены. Предыдущий клиент на Tauri 2 находится в [`apps/desktop-tauri`](../desktop-tauri/README.md), его общие модули — в [`apps/desktop-tauri/lib`](../desktop-tauri/lib/).
 
 Здесь остались:
 
@@ -11,4 +11,4 @@
 
 `build.mjs` больше не собирает `build/backend/backend.mjs` (legacy Electron backend): Tauri собирает свой `tauri-backend.mjs` в `apps/desktop-tauri/prepare.mjs`. Команды `desktop:dev`/`desktop:package` удалены; используйте [инструкцию Tauri](../desktop-tauri/README.md).
 
-Оставшийся план — вынести упаковочные ресурсы и удалить каталог: [`docs/legacy-electron-removal.md`](../../docs/legacy-electron-removal.md).
+Перед удалением этого каталога нужно перенести упаковочные ресурсы и тесты.
