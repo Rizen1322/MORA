@@ -103,6 +103,7 @@ export class PcmCache {
         continue;
       }
       const st = fs.statSync(full);
+      if (!st.isFile() || !st.size || st.size % this.width !== 0) continue;
       this.entries.set(`${m[1]}_${m[2]}`, {
         key: `${m[1]}_${m[2]}`,
         file: full,
@@ -199,20 +200,24 @@ export class PcmCache {
       await this.decodeToFile(e, src);
       return;
     }
-    const out = fs.createWriteStream(part);
     const proc = this.ff.decode(src, { sampleRate: e.sampleRate, channels: 2, format: 'f32le' });
     e.proc = proc;
+    const out = fs.createWriteStream(part);
     out.on('error', (error) => { proc.kill('SIGKILL'); this.fail(e, `Не удалось сохранить звук: ${error.message}`); });
     out.on('drain', () => proc.stdout.resume());
     let stderr = '';
     proc.stderr.on('data', (d: Buffer) => (stderr = (stderr + d.toString()).slice(-2000)));
     const store = this.s16 ? floatToS16() : (chunk: Buffer) => chunk;
+    let received = 0, flushed = 0;
     proc.stdout.on('data', (chunk: Buffer) => {
+      received += chunk.length;
       const data = store(chunk);
       if (!data.length) return;
       // count bytes only once they are flushed, so readers never see unwritten regions
-      const writable = out.write(data, () => {
-        e.bytes += data.length;
+      const writable = out.write(data, error => {
+        if (error || e.error) return;
+        flushed += data.length;
+        e.bytes = flushed - flushed % this.width;
         this.wake(e);
       });
       if (!writable) proc.stdout.pause();
@@ -221,18 +226,14 @@ export class PcmCache {
     proc.on('close', (code) => {
       out.end(() => {
         e.proc = null;
-        if (code === 0 && e.bytes > 0 && !e.cancelled) {
-          fs.rename(part, e.file, (err) => {
-            if (err) return this.fail(e, err.message);
-            e.done = true;
-            e.estimatedFrames = e.bytes / this.width;
-            this.wake(e);
-            void this.evict().catch(() => {});
-          });
-        } else {
-          fs.rm(part, { force: true }, () => {});
-          this.fail(e, code === null ? 'декодирование отменено' : `не удалось декодировать файл: ${stderr.split('\n').filter(Boolean).pop() ?? 'код ' + code}`);
+        if (!e.error && code === 0 && e.bytes > 0 && received === e.bytes / this.width * FLOAT_FRAME) {
+          try { this.publish(e); return; }
+          catch (error) { this.fail(e, (error as Error).message); }
         }
+        fs.rm(part, { force: true }, () => {});
+        if (e.error) return;
+        if (code === 0) return this.fail(e, 'некорректная длина декодированного файла');
+        this.fail(e, code === null ? 'декодирование отменено' : `не удалось декодировать файл: ${stderr.split('\n').filter(Boolean).pop() ?? 'код ' + code}`);
       });
     });
   }
@@ -274,17 +275,21 @@ export class PcmCache {
         if (size === 0 || size % this.width !== 0) throw new Error('некорректная длина декодированного файла');
         e.bytes = size;
       } finally { await output.close(); }
-      if (e.cancelled || this.stopped) return;
-      // No new generation can open the same key between the cancellation check and publication.
-      fs.renameSync(e.part, e.file);
+      if (e.error || e.cancelled || this.stopped) return;
+      this.publish(e);
       published = true;
-      e.done = true;
-      e.estimatedFrames = e.bytes / this.width;
-      this.wake(e);
-      void this.evict().catch(() => {});
     } finally {
       if (!published) await fsp.rm(e.part, { force: true }).catch(() => {});
     }
+  }
+
+  private publish(e: Entry): void {
+    // No new generation can open the same key between checking cancellation and publication.
+    fs.renameSync(e.part, e.file);
+    e.done = true;
+    e.estimatedFrames = e.bytes / this.width;
+    this.wake(e);
+    void this.evict().catch(() => {});
   }
 
   private fail(e: Entry, msg: string): void {
@@ -311,9 +316,10 @@ export class PcmCache {
     signal?.throwIfAborted();
     e.lastUse = Date.now();
     const want = (startFrame + frames) * this.width;
-    const t0 = Date.now();
+    const deadline = Date.now() + timeoutMs;
     while (!e.done && !e.error && e.bytes < want) {
-      if (Date.now() - t0 > timeoutMs) throw new Error('timeout');
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('timeout');
       await new Promise<void>((resolve) => {
         const wake = () => {
           clearTimeout(timer);
@@ -321,7 +327,7 @@ export class PcmCache {
           signal?.removeEventListener('abort', wake);
           resolve();
         };
-        const timer = setTimeout(wake, 500);
+        const timer = setTimeout(wake, remaining);
         e.waiters.add(wake);
         signal?.addEventListener('abort', wake, { once: true });
       });
@@ -357,11 +363,23 @@ export class PcmCache {
       const fh = await fsp.open(readFrom, 'r').catch(error => {
         // The progressive file can be atomically renamed between choosing its
         // name and opening it. Retry the published name, not the decode itself.
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && readFrom !== e.file) return fsp.open(e.file, 'r');
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && readFrom !== e.file && !e.error) return fsp.open(e.file, 'r');
+        throw error;
+      }).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !e.error) this.fail(e, 'Файл кэша PCM отсутствует');
         throw error;
       });
       try {
-        await fh.read(buf, 0, available, startFrame * this.width);
+        let offset = 0;
+        while (offset < available) {
+          const { bytesRead } = await fh.read(buf, offset, available - offset, startFrame * this.width + offset);
+          if (!bytesRead) {
+            const error = new Error('Неполные данные в кэше PCM');
+            this.fail(e, error.message);
+            throw error;
+          }
+          offset += bytesRead;
+        }
       } finally {
         await fh.close();
       }

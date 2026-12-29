@@ -106,6 +106,65 @@ it('reports progressive and renamed cache files, format and decoder errors', asy
   } finally { cache.shutdown(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+it.each(['f32le', 's16le'] as const)('rejects incomplete stereo frames from the pipe and disk (%s)', async pcmCacheFormat => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-pcm-frames-'));
+  const cfg = loadConfig({ dataDir: dir, pcmCacheFormat });
+  const ff = new FfmpegTools(cfg.ffmpeg, cfg.ffprobe);
+  const folder = path.join(dir, 'cache', 'pcm');
+  fs.mkdirSync(folder, { recursive: true });
+  const ext = pcmCacheFormat === 's16le' ? 's16h' : 'f32';
+  fs.writeFileSync(path.join(folder, 'empty_48000.' + ext), Buffer.alloc(0));
+  fs.writeFileSync(path.join(folder, 'broken_48000.' + ext), Buffer.alloc(13));
+  const cache = new PcmCache(cfg, ff);
+  try {
+    vi.spyOn(ff, 'decode').mockImplementation(() =>
+      spawn(process.execPath, ['-e', 'process.stdout.write(Buffer.alloc(9))'], { stdio: ['ignore', 'pipe', 'pipe'] }));
+    const entry = cache.open('partial', 48000, async () => 'fixture', 5);
+    await expect(cache.read(entry, 0, 2)).rejects.toThrow(/длин/);
+    expect(fs.existsSync(entry.file)).toBe(false);
+    expect(cache.status('partial', 48000)).toBeNull();
+    expect(cache.status('empty', 48000)).toBeNull();
+    expect(cache.status('broken', 48000)).toBeNull();
+  } finally { cache.shutdown(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+it.each(['truncated', 'missing'])('invalidates %s cache data instead of serving stale frames', async failure => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-pcm-short-'));
+  const cfg = loadConfig({ dataDir: dir, pcmCacheFormat: 'f32le' });
+  const folder = path.join(dir, 'cache', 'pcm');
+  fs.mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, 'short_48000.f32');
+  fs.writeFileSync(file, Buffer.alloc(16, 7));
+  const cache = new PcmCache(cfg, new FfmpegTools(cfg.ffmpeg, cfg.ffprobe));
+  try {
+    const entry = cache.open('short', 48000, async () => 'fixture', 1);
+    if (failure === 'missing') fs.unlinkSync(file);
+    else fs.truncateSync(file, 8);
+    await expect(cache.read(entry, 0, 2)).rejects.toThrow();
+    expect(cache.status('short', 48000)).toBeNull();
+  } finally { cache.shutdown(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+it('honours short PCM deadlines and releases the waiter without cancelling other readers', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-pcm-timeout-'));
+  const cfg = loadConfig({ dataDir: dir });
+  const cache = new PcmCache(cfg, new FfmpegTools(cfg.ffmpeg, cfg.ffprobe));
+  vi.useFakeTimers();
+  try {
+    const entry = cache.open('waiting', 48000, () => new Promise(() => {}), 1);
+    const first = expect(cache.nativeSource(entry, 0, 1, 25)).rejects.toThrow('timeout');
+    const second = cache.nativeSource(entry, 0, 1, 1000);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(entry.waiters.size).toBe(1);
+    expect(entry.readers).toBe(1);
+    entry.bytes = 8;
+    for (const wake of entry.waiters) wake();
+    await first;
+    await expect(second).resolves.toMatchObject({ availableFrames: 1 });
+    expect(entry.readers).toBe(0);
+  } finally { vi.useRealTimers(); cache.shutdown(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 it.runIf(process.platform === 'win32')('publishes only whole frames from the decoder file and cleans up interrupted generations', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-direct-'));
   const cfg = loadConfig({ dataDir: dir, desktopPlaybackToken: 'host-secret' });
