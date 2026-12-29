@@ -8,6 +8,7 @@ export interface RelayStorage {
 export class RoomDurableObject {
   constructor(state: {
     storage: RelayStorage;
+    waitUntil?: (promise: Promise<unknown>) => void;
     acceptWebSocket?: (ws: unknown, tags?: string[]) => void;
     getWebSockets?: () => unknown[];
     getTags?: (ws: unknown) => string[];

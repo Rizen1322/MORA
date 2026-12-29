@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 const fakeState = () => {
   const store = new Map<string, unknown>();
@@ -30,6 +30,48 @@ const request = (path: string, body: object) => new Request(`https://relay.examp
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 });
 const read = async (response: Response) => (await response.json()) as RoomBody;
+
+it.each(['join', 'close'])('settles a deferred room save superseded by %s', async action => {
+  const { RoomDurableObject } = await import('../../../relay/cloudflare-worker/worker.js');
+  vi.useFakeTimers();
+  try {
+    const pending: Promise<unknown>[] = [];
+    const state = { ...fakeState(), waitUntil: (p: Promise<unknown>) => pending.push(p) };
+    const room = new RoomDurableObject(state);
+    const post = (name: string, body: object) => room.fetch(request('/room/TIMERS/' + name, body));
+    const host = await read(await post('create', {}));
+    await post('chat', { memberId: host.memberId, text: 'hello' });
+    expect(pending).toHaveLength(1);
+    let settled = false;
+    void pending[0].then(() => { settled = true; });
+    await post(action, { hostToken: host.hostToken, name: 'Guest' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(settled).toBe(true);
+    expect((await state.storage.get(['room'])).has('room')).toBe(action !== 'close');
+  } finally { vi.useRealTimers(); }
+});
+
+it('drops votes from guests who left or expired', async () => {
+  const { RoomDurableObject } = await import('../../../relay/cloudflare-worker/worker.js');
+  const room = new RoomDurableObject(fakeState());
+  const post = async (name: string, body: object) => read(await room.fetch(request('/room/VOTERS/' + name, body)));
+  const time = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+  try {
+    const host = await post('create', {});
+    const guest = await post('join', { name: 'A' });
+    const other = await post('join', { name: 'B' });
+    await post('join', { name: 'C' });
+    await post('vote-skip', { memberId: guest.memberId });
+    await post('leave', { memberId: guest.memberId });
+    const voted = await post('vote-skip', { memberId: other.memberId });
+    expect(voted.room.pendingCommand).toBeNull();
+    expect(voted.room.skipVotes?.voters).toEqual([other.memberId]);
+    time.mockReturnValue(150_000);
+    const fresh = await post('join', { name: 'D' });
+    expect(fresh.room.members[0].id).toBe(host.memberId);
+    expect(fresh.room.skipVotes?.voters).toEqual([]);
+  } finally { time.mockRestore(); }
+});
 
 it('keeps the relay room when its host leaves the page, and removes only a leaving guest', async () => {
   const { RoomDurableObject } = await import('../../../relay/cloudflare-worker/worker.js');

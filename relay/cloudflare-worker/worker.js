@@ -136,6 +136,14 @@ export class RoomDurableObject {
     }
   }
 
+  setMembers(members) {
+    this.room.members = members;
+    if (this.room.skipVotes?.voters.length) {
+      const active = new Set(members.map(m => m.id));
+      this.room.skipVotes.voters = this.room.skipVotes.voters.filter(id => active.has(id));
+    }
+  }
+
   prune(now = Date.now()) {
     if (!this.room) return false;
     let changed = false;
@@ -152,7 +160,7 @@ export class RoomDurableObject {
       const activeGuests = this.room.members.slice(1).filter((m) => !m.lastSeen || now - m.lastSeen <= MEMBER_STALE_MS);
 
       if (hostStale && activeGuests.length > 0) {
-        this.room.members = activeGuests;
+        this.setMembers(activeGuests);
         this.room.hostName = activeGuests[0].name;
         this.hostToken = crypto.randomUUID();
         this.pendingHostClaimId = activeGuests[0].id;
@@ -160,7 +168,7 @@ export class RoomDurableObject {
       } else {
         const kept = [host, ...activeGuests].filter(Boolean);
         if (kept.length !== this.room.members.length) {
-          this.room.members = kept;
+          this.setMembers(kept);
           changed = true;
         }
       }
@@ -240,32 +248,36 @@ export class RoomDurableObject {
     return this.saving;
   }
 
+  cancelScheduledSave() {
+    if (!this.saveTimer) return;
+    clearTimeout(this.saveTimer.id);
+    this.saveTimer.resolve();
+    this.saveTimer = null;
+  }
+
   async save() {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
+    this.cancelScheduledSave();
     await this.flushSave();
   }
 
   scheduleSave() {
     if (this.saveTimer) return;
     const p = new Promise((resolve) => {
-      this.saveTimer = setTimeout(() => {
+      const id = setTimeout(() => {
         this.saveTimer = null;
-        void this.flushSave().finally(resolve);
+        resolve(this.flushSave());
       }, 150);
+      this.saveTimer = { id, resolve };
     });
     if (typeof this.state?.waitUntil === 'function') {
       this.state.waitUntil(p);
+    } else {
+      void p.catch(() => console.error('Room save failed'));
     }
   }
 
   async clear() {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
+    this.cancelScheduledSave();
     if (typeof this.state?.getWebSockets === 'function') {
       for (const ws of this.state.getWebSockets()) {
         try { ws.close(1000, 'Room closed'); } catch { /* ignore */ }
@@ -564,6 +576,7 @@ export class RoomDurableObject {
       }
       const now = Date.now();
       this.touchMember(memberId, now);
+      this.prune(now);
       const currentKey = trackKeyOf(this.room.playback);
       if (!this.room.skipVotes || this.room.skipVotes.trackKey !== currentKey) {
         this.room.skipVotes = { trackKey: currentKey, voters: [] };
@@ -727,7 +740,7 @@ export class RoomDurableObject {
         if (body.transfer === true && this.room.members.length > 1) {
           const remaining = this.room.members.filter((m) => m.id !== memberId);
           this.promoteHost(remaining[0]);
-          this.room.members = remaining;
+          this.setMembers(remaining);
           this.broadcast();
           await this.save();
           return json({ room: null, serverNow: Date.now() });
@@ -735,7 +748,7 @@ export class RoomDurableObject {
         return json({ room: this.room, serverNow: Date.now() });
       }
       if (memberId) {
-        this.room.members = this.room.members.filter((m) => m.id !== memberId);
+        this.setMembers(this.room.members.filter((m) => m.id !== memberId));
       }
       if (this.room.members.length === 0) {
         await this.clear();

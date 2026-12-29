@@ -239,6 +239,15 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     pendingHostClaimId = target.id;
   };
 
+  const setMembers = (members: ListenRoomMember[]) => {
+    if (!room) return;
+    room.members = members;
+    if (room.skipVotes?.voters.length) {
+      const active = new Set(members.map(m => m.id));
+      room.skipVotes.voters = room.skipVotes.voters.filter(id => active.has(id));
+    }
+  };
+
   const prune = (now = Date.now()) => {
     if (!room) return;
     if (Array.isArray(room.reactions)) {
@@ -249,13 +258,13 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       const hostStale = host?.lastSeen && now - host.lastSeen > HOST_STALE_MS;
       const activeGuests = room.members.slice(1).filter((m) => !m.lastSeen || now - m.lastSeen <= MEMBER_STALE_MS);
       if (hostStale && activeGuests.length > 0) {
-        room.members = activeGuests;
+        setMembers(activeGuests);
         room.hostName = activeGuests[0].name;
         hostToken = randomUUID();
         pendingHostClaimId = activeGuests[0].id;
         events.emit({ type: 'room', code: room.code });
-      } else {
-        room.members = [host, ...activeGuests].filter(Boolean) as ListenRoomMember[];
+      } else if (activeGuests.length + 1 !== room.members.length) {
+        setMembers([host, ...activeGuests]);
       }
     }
   };
@@ -519,6 +528,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       }
       const now = Date.now();
       touchMember(memberId, now);
+      prune(now);
       const currentKey = trackKeyOf(room.playback);
       if (!room.skipVotes || room.skipVotes.trackKey !== currentKey) {
         room.skipVotes = { trackKey: currentKey, voters: [] };
@@ -777,13 +787,13 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       if (request.body?.transfer === true && room.members.length > 1) {
         const remaining = room.members.filter((m) => m.id !== memberId);
         promoteHost(remaining[0]);
-        room.members = remaining;
+        setMembers(remaining);
         events.emit({ type: 'room', code });
         return { room: null, serverNow: Date.now() };
       }
       return { room, serverNow: Date.now() };
     }
-    room.members = room.members.filter((m) => m.id !== memberId);
+    setMembers(room.members.filter((m) => m.id !== memberId));
     events.emit({ type: 'room', code });
     return { room, serverNow: Date.now() };
   });
