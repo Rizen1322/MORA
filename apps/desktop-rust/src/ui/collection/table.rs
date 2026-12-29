@@ -402,7 +402,8 @@ impl Mora {
         let columns = Columns::new(w, self.shell.track_duration, compact || !artwork);
         let list = if custom { &self.results } else { &self.tracks };
         let b = &mut self.shell.collection;
-        let indices = b.tracks(list, &self.shell.hidden, &self.filter, fav, custom);
+        let filtered = b.tracks(list, &self.shell.hidden, &self.filter, fav, custom);
+        let indices = &filtered.items;
         let playlist = matches!(self.lists.view, lists::View::Playlist(_));
         let mut event = if fav || playlist && b.selection.is_none() {
             let count = home::count_text(indices.len());
@@ -414,10 +415,10 @@ impl Mora {
                 ui,
                 b,
                 list,
-                &indices,
+                indices,
                 self.player.external_queue().is_none(),
             );
-            let seconds = indices.iter().map(|i| list[*i].duration).sum();
+            let seconds = filtered.seconds;
             let status = row(ui, w, 38.);
             label(
                 ui,
