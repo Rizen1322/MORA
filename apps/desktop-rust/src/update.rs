@@ -72,20 +72,46 @@ fn cleanup_temp_installers(dir: &std::path::Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.starts_with("MORA-Setup-") && name.ends_with(".exe") {
+        let Some(id) = name
+            .strip_prefix("MORA-Setup-")
+            .and_then(|s| s.strip_suffix(".exe"))
+        else {
+            continue;
+        };
+        // Keep recent installers, including another running profile's download.
+        if (version(id).is_some() || id.len() == 6 && id.bytes().all(|c| c.is_ascii_alphanumeric()))
+            && let Ok(meta) = entry.metadata()
+            && meta.is_file()
+            && let Ok(modified) = meta.modified()
+            && modified.elapsed().is_ok_and(|age| age.as_secs() >= 86_400)
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
-fn cleanup_legacy_profile(profile: &std::path::Path) {
-    for dir in [
-        "upgrade-backups",
-        "webview2",
-        "resources",
-        "app-updates",
-        "resolver-updates",
-    ] {
+fn cleanup_profile_data(data: &std::path::Path, local: &std::path::Path) {
+    // Both MORA_DATA and desktop.json can point at an arbitrary "data" directory.
+    let Some(profile) = data.parent() else { return };
+    if !local.is_absolute()
+        || data != profile.join("data")
+        || (profile != local.join("MORA") && profile != local.join("MORA-Native-Preview"))
+        || !(profile.join("tauri-window.json").is_file()
+            || profile.join("tauri-secret.bin").is_file())
+    {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(profile) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return;
+    }
+    for dir in ["webview2", "resources", "app-updates", "resolver-updates"] {
         let _ = std::fs::remove_dir_all(profile.join(dir));
     }
     if let Ok(entries) = std::fs::read_dir(profile) {
@@ -601,10 +627,9 @@ mod windows {
         tokio::task::spawn_blocking(move || {
             cleanup_temp_installers(&std::env::temp_dir());
             if let Some(data) = data_dir
-                && data.file_name() == Some(std::ffi::OsStr::new("data"))
-                && let Some(profile) = data.parent()
+                && let Some(local) = std::env::var_os("LOCALAPPDATA")
             {
-                cleanup_legacy_profile(profile);
+                cleanup_profile_data(&data, std::path::Path::new(&local));
             }
         });
     }
@@ -642,34 +667,102 @@ fn accepts_new_stable_mora_only_with_a_bounded_installer_and_full_digest() {
 }
 
 #[test]
+fn cleanup_never_treats_the_parent_of_a_custom_data_folder_as_a_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let app_data = temp.path().join("Local");
+    let project = temp.path().join("project");
+    let data = project.join("data");
+    let resources = project.join("resources");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir(&resources).unwrap();
+    std::fs::write(resources.join("song.wav"), b"mine").unwrap();
+    std::fs::write(project.join("uninstall.exe"), b"other app").unwrap();
+    std::fs::write(project.join("tauri-window.json"), b"{}").unwrap();
+    cleanup_profile_data(&data, &app_data);
+    assert!(resources.join("song.wav").exists());
+    assert!(project.join("uninstall.exe").exists());
+}
+
+#[test]
+fn cleanup_needs_a_legacy_marker_and_never_follows_a_profile_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("MORA");
+    let resources = profile.join("resources");
+    std::fs::create_dir_all(&resources).unwrap();
+    std::fs::create_dir(profile.join("data")).unwrap();
+    cleanup_profile_data(&profile.join("data"), temp.path());
+    assert!(resources.is_dir());
+    #[cfg(unix)]
+    {
+        let link = temp.path().join("MORA-Native-Preview");
+        std::fs::write(profile.join("tauri-window.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(&profile, &link).unwrap();
+        cleanup_profile_data(&link.join("data"), temp.path());
+        assert!(resources.is_dir());
+    }
+}
+
+#[test]
+fn cleanup_leaves_existing_library_snapshots_intact() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("MORA");
+    let snapshot = profile.join("upgrade-backups/0.5.24/automix.sqlite");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::create_dir(profile.join("data")).unwrap();
+    std::fs::write(profile.join("tauri-window.json"), b"{}").unwrap();
+    std::fs::write(&snapshot, b"saved library").unwrap();
+    cleanup_profile_data(&profile.join("data"), temp.path());
+    assert!(snapshot.exists());
+}
+
+#[test]
+fn cleanup_does_not_remove_active_or_unrelated_installers() {
+    let temp = tempfile::tempdir().unwrap();
+    let active = temp.path().join("MORA-Setup-8tQs43.exe");
+    let other = temp.path().join("MORA-Setup-user-copy.exe");
+    std::fs::write(&active, b"new").unwrap();
+    std::fs::File::create(&other)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    cleanup_temp_installers(temp.path());
+    assert!(active.exists());
+    assert!(other.exists());
+}
+
+#[test]
 fn cleanup_removes_legacy_tauri_leftovers_and_temp_installers_only() {
     let temp = tempfile::tempdir().unwrap();
     let stale_exe = temp.path().join("MORA-Setup-0.6.3.exe");
     let keep_tmp = temp.path().join("other.tmp");
-    std::fs::write(&stale_exe, b"exe").unwrap();
+    std::fs::File::create(&stale_exe)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     std::fs::write(&keep_tmp, b"keep").unwrap();
     cleanup_temp_installers(temp.path());
     assert!(!stale_exe.exists());
     assert!(keep_tmp.exists());
 
-    let profile = tempfile::tempdir().unwrap();
-    let data = profile.path().join("data");
+    let local = tempfile::tempdir().unwrap();
+    let profile = local.path().join("MORA");
+    std::fs::create_dir(&profile).unwrap();
+    let data = profile.join("data");
     std::fs::create_dir(&data).unwrap();
     std::fs::write(data.join("native.sqlite"), b"db").unwrap();
-    std::fs::write(profile.path().join("desktop.json"), b"{}").unwrap();
-    std::fs::write(profile.path().join("desktop.json.bak"), b"{}").unwrap();
-    std::fs::write(profile.path().join("tauri-window.json"), b"{}").unwrap();
-    std::fs::write(profile.path().join("tauri-secret.bin"), b"sec").unwrap();
+    std::fs::write(profile.join("desktop.json"), b"{}").unwrap();
+    std::fs::write(profile.join("desktop.json.bak"), b"{}").unwrap();
+    std::fs::write(profile.join("tauri-window.json"), b"{}").unwrap();
+    std::fs::write(profile.join("tauri-secret.bin"), b"sec").unwrap();
 
     for dir in [
-        "upgrade-backups",
         "webview2",
         "resources",
         "app-updates",
         "resolver-updates",
         "app-updates.download-rq1DBK",
     ] {
-        let p = profile.path().join(dir);
+        let p = profile.join(dir);
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("junk.bin"), b"junk").unwrap();
     }
@@ -682,25 +775,24 @@ fn cleanup_removes_legacy_tauri_leftovers_and_temp_installers_only() {
         "playback-recovery-position.json",
         "playback-restart.json",
     ] {
-        std::fs::write(profile.path().join(file), b"junk").unwrap();
+        std::fs::write(profile.join(file), b"junk").unwrap();
     }
 
-    cleanup_legacy_profile(profile.path());
+    cleanup_profile_data(&data, local.path());
 
     assert!(data.join("native.sqlite").exists());
-    assert!(profile.path().join("desktop.json").exists());
-    assert!(profile.path().join("desktop.json.bak").exists());
-    assert!(profile.path().join("tauri-window.json").exists());
-    assert!(profile.path().join("tauri-secret.bin").exists());
+    assert!(profile.join("desktop.json").exists());
+    assert!(profile.join("desktop.json.bak").exists());
+    assert!(profile.join("tauri-window.json").exists());
+    assert!(profile.join("tauri-secret.bin").exists());
     for dir in [
-        "upgrade-backups",
         "webview2",
         "resources",
         "app-updates",
         "resolver-updates",
         "app-updates.download-rq1DBK",
     ] {
-        assert!(!profile.path().join(dir).exists(), "{dir} should be deleted");
+        assert!(!profile.join(dir).exists(), "{dir} should be deleted");
     }
     for file in [
         "WebView2Loader.dll",
@@ -711,6 +803,6 @@ fn cleanup_removes_legacy_tauri_leftovers_and_temp_installers_only() {
         "playback-recovery-position.json",
         "playback-restart.json",
     ] {
-        assert!(!profile.path().join(file).exists(), "{file} should be deleted");
+        assert!(!profile.join(file).exists(), "{file} should be deleted");
     }
 }
