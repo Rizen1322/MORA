@@ -32,7 +32,8 @@ pub struct Playback {
     pub(crate) alternatives: std::collections::HashMap<String, Box<Track>>,
     pub repeat: crate::spotify::Repeat,
     pub shuffled: bool,
-    undo: Option<Vec<Track>>,
+    undo: Option<queue::Undo>,
+    pub(crate) queue_dirty: bool,
     pub mix: Value,
     pub sound: audio::sound::Sound,
     pub uncensored: bool,
@@ -68,6 +69,7 @@ impl Playback {
             repeat: Default::default(),
             shuffled: false,
             undo: None,
+            queue_dirty: false,
             mix: audio::mix_settings(&settings["automix"]),
             sound: audio::sound::Sound::read(settings.get("sound").unwrap_or(&settings["audio"])),
             uncensored: settings["yandex"]["uncensored"] == true,
@@ -237,6 +239,7 @@ impl Playback {
         self.shuffled = false;
         self.repeat = Default::default();
         self.queue = queue;
+        self.queue_dirty = true;
         self.select_at(index, position)
     }
     fn select(&mut self, index: usize) {
@@ -406,6 +409,7 @@ impl Playback {
             return;
         }
         self.undo = None;
+        self.queue_dirty = true;
         if current {
             self.halt("unavailable");
         } else if let Some(session) = &mut self.local {

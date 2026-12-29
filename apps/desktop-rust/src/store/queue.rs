@@ -2,6 +2,34 @@ use super::*;
 use crate::{player::Playback, radio};
 use std::collections::{HashMap, HashSet};
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueItem<'a> {
+    track_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queued_by_user: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heard: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playlist_entry: Option<&'a library::Occurrence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rank: Option<Option<usize>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track: Option<&'a Track>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueSnapshot<'a> {
+    entry_version: u8,
+    items: Vec<QueueItem<'a>>,
+    index: usize,
+    position: f32,
+    repeat: crate::spotify::Repeat,
+    shuffle: bool,
+    radio: Option<&'a radio::Choice>,
+}
+
 impl Store {
     pub fn save_queue(&self, p: &Playback, library: &[Track]) -> Result<()> {
         let known: HashSet<_> = library
@@ -9,37 +37,37 @@ impl Store {
             .filter(|t| t.collected())
             .map(|t| t.id.as_str())
             .collect();
-        let items: Vec<_> = p
+        let items = p
             .queue
             .iter()
-            .map(|t| {
-                let mut item = json!({"trackId":t.id});
-                if t.queued_by_user {
-                    item["queuedByUser"] = json!(true);
-                }
-                if t.heard {
-                    item["heard"] = json!(true);
-                }
-                if let Some(entry) = &t.entry {
-                    item["playlistEntry"] = json!(entry);
-                }
-                if p.shuffled {
-                    item["rank"] = json!(t.original_index);
-                }
+            .map(|t| QueueItem {
+                track_id: &t.id,
+                queued_by_user: t.queued_by_user.then_some(true),
+                heard: t.heard.then_some(true),
+                playlist_entry: t.entry.as_ref(),
+                rank: p.shuffled.then_some(t.original_index),
                 // Search results are playable without adding them to the library.
-                if !known.contains(t.id.as_str())
-                    || matches!(t.source, Source::File(_)) && t.id.starts_with("file:")
-                {
-                    item["track"] = json!(t);
-                }
-                item
+                track: (!known.contains(t.id.as_str())
+                    || matches!(t.source, Source::File(_)) && t.id.starts_with("file:"))
+                .then_some(t),
             })
             .collect();
-        let data = json!({"entryVersion":2, "items":items, "index":p.index,"position":p.pos,"repeat":p.repeat,
-            "shuffle":p.shuffled,"radio":p.radio.as_ref().filter(|r| !r.starting()).map(|r|&r.choice)});
+        let data = QueueSnapshot {
+            entry_version: 2,
+            items,
+            index: p.index,
+            position: p.pos,
+            repeat: p.repeat,
+            shuffle: p.shuffled,
+            radio: p
+                .radio
+                .as_ref()
+                .filter(|r| !r.starting())
+                .map(|r| &r.choice),
+        };
         self.db.execute(
             "INSERT OR REPLACE INTO kv VALUES('queue',?)",
-            [data.to_string()],
+            [serde_json::to_string(&data)?],
         )?;
         Ok(())
     }
@@ -167,6 +195,28 @@ impl Store {
         p.paused = true;
         Ok(())
     }
+}
+
+#[test]
+fn paused_queue_persists_reorder_and_repeat_without_a_cursor_change() {
+    let mut m = crate::Mora::from_store(Store::open(None).unwrap(), String::new(), []);
+    m.tracks = ["a", "b", "c"]
+        .map(|id| Track::new(id.into(), Source::File("fixture.wav".into()), id.into()))
+        .to_vec();
+    m.player.queue = m.tracks.clone();
+    m.player.paused = true;
+    m.maybe_save_queue(true);
+    m.player.edit(crate::player::Edit::Move(2, 1));
+    m.queue_saved.at -= std::time::Duration::from_secs(1);
+    m.maybe_save_queue(false);
+    let mut fresh = Playback::new(&Value::Null);
+    m.store.restore_queue(&mut fresh, &m.tracks).unwrap();
+    assert_eq!(fresh.queue[1].id, "c");
+    m.player.repeat = crate::spotify::Repeat::All;
+    m.queue_saved.at -= std::time::Duration::from_secs(1);
+    m.maybe_save_queue(false);
+    m.store.restore_queue(&mut fresh, &m.tracks).unwrap();
+    assert_eq!(fresh.repeat, m.player.repeat);
 }
 
 #[test]

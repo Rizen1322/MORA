@@ -48,6 +48,16 @@ enum Reply {
     Spotify(Result<spotify::Page, String>, bool),
     Results(Result<Vec<Track>, String>),
 }
+struct QueueSave {
+    id: Option<String>,
+    index: usize,
+    len: usize,
+    pos: f32,
+    paused: bool,
+    repeat: spotify::Repeat,
+    at: std::time::Instant,
+}
+
 struct Mora {
     close_to_tray: bool,
     auto_update: bool,
@@ -64,7 +74,7 @@ struct Mora {
     scan: audio::Scan,
     imports: std::collections::VecDeque<library::Import>,
     picker: Option<mpsc::Receiver<Vec<std::path::PathBuf>>>,
-    queue_saved: (Option<String>, usize, usize, f32, bool, std::time::Instant),
+    queue_saved: QueueSave,
     store: store::Store,
     wave_settings: wave::Settings,
     choice: radio::Choice,
@@ -169,7 +179,15 @@ impl Mora {
             scan,
             imports,
             picker: None,
-            queue_saved: (None, 0, 0, -1., true, std::time::Instant::now()),
+            queue_saved: QueueSave {
+                id: None,
+                index: 0,
+                len: 0,
+                pos: -1.,
+                paused: true,
+                repeat: Default::default(),
+                at: std::time::Instant::now(),
+            },
             wave_settings,
             choice: radio::Choice {
                 channel: serde_json::from_value(settings["waveSource"].clone()).unwrap_or_default(),
@@ -574,25 +592,37 @@ impl Mora {
         if self.player.audition.is_some() {
             return;
         }
-        let cur_id = self.player.current().map(|t| t.id.clone());
-        let idx = self.player.index;
+        let id = self.player.current().map(|t| t.id.as_str());
+        let index = self.player.index;
         let len = self.player.queue.len();
         let pos = self.player.pos;
         let paused = self.player.paused;
-        let (ref prev_id, prev_idx, prev_len, prev_pos, prev_paused, prev_at) = self.queue_saved;
-        let elapsed = prev_at.elapsed();
-        let meta_changed = *prev_id != cur_id
-            || prev_idx != idx
-            || prev_len != len
-            || prev_paused != paused;
+        let repeat = self.player.repeat;
+        let prev = &self.queue_saved;
+        let elapsed = prev.at.elapsed();
+        let meta_changed = self.player.queue_dirty
+            || prev.id.as_deref() != id
+            || prev.index != index
+            || prev.len != len
+            || prev.paused != paused
+            || prev.repeat != repeat;
         let should_save = force
             || (meta_changed && elapsed >= Duration::from_millis(400))
-            || ((pos - prev_pos).abs() >= 3.0 && elapsed >= Duration::from_secs(5));
+            || ((pos - prev.pos).abs() >= 3.0 && elapsed >= Duration::from_secs(5));
         if !should_save {
             return;
         }
         if self.store.save_queue(&self.player, &self.tracks).is_ok() {
-            self.queue_saved = (cur_id, idx, len, pos, paused, std::time::Instant::now());
+            self.queue_saved = QueueSave {
+                id: id.map(str::to_owned),
+                index,
+                len,
+                pos,
+                paused,
+                repeat,
+                at: std::time::Instant::now(),
+            };
+            self.player.queue_dirty = false;
         }
     }
 }

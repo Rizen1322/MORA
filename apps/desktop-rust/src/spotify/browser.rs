@@ -723,9 +723,7 @@ impl Mora {
             Err(TryRecvError::Empty) => return,
             Ok(Ok(mut tracks)) => {
                 self.apply_local_state(&mut tracks);
-                self.player.queue.truncate(self.player.index + 1);
-                self.player.queue.extend(tracks);
-                self.player.tail = None;
+                self.player.replace_device_queue(tracks);
             }
             Ok(Err(message)) => self.player.error = message,
             Err(_) => self.player.error = crate::i18n::tr("Spotify не вернул очередь", "Spotify returned no queue").into(),
