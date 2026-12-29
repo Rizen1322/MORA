@@ -15,8 +15,16 @@ final class NativeMetrics: NSObject, MXMetricManagerSubscriber {
                 try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: NativePreparationFiles.attributes)
                 let name = "\(Int64(Date().timeIntervalSince1970 * 1000))-\(kind)-\(UUID().uuidString).json"
                 try data.write(to: root.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                let files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
-                for old in files.dropFirst(20) { try fm.removeItem(at: old) }
+                let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+                let files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys)).filter { file in
+                    guard file.lastPathComponent != name, file.pathExtension == "json" else { return false }
+                    let parts = file.deletingPathExtension().lastPathComponent.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+                    guard parts.count == 3, Int64(parts[0]) != nil, parts[1] == "metrics" || parts[1] == "diagnostics",
+                          UUID(uuidString: String(parts[2])) != nil else { return false }
+                    let values = try file.resourceValues(forKeys: keys)
+                    return values.isRegularFile == true && values.isSymbolicLink != true
+                }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+                for old in files.dropFirst(19) { try fm.removeItem(at: old) }
             } catch { MoraPlaybackJournal.record("native.metrics.failed", ["reason": "persist"]) }
         }
     }

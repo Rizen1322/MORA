@@ -730,11 +730,19 @@ final class NativeMixAnalysis: @unchecked Sendable {
         let fm = FileManager.default, folder = url.deletingLastPathComponent()
         guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: NativePreparationFiles.attributes)) != nil,
               let data = try? JSONSerialization.data(withJSONObject: result) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        guard (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return }
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
         guard files.count > 256 else { return }
-        let date = { (u: URL) in (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
-        for old in files.sorted(by: { date($0) < date($1) }).prefix(files.count - 256) { try? fm.removeItem(at: old) }
+        let previous = files.compactMap { file -> (URL, Date)? in
+            let key = file.deletingPathExtension().lastPathComponent
+            guard file.lastPathComponent != url.lastPathComponent, file.pathExtension == "json",
+                  key.count == 128, key.allSatisfy(\.isHexDigit),
+                  let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  values.isSymbolicLink != true, let date = values.contentModificationDate else { return nil }
+            return (file, date)
+        }
+        for (old, _) in previous.sorted(by: { $0.1 > $1.1 }).dropFirst(255) { try? fm.removeItem(at: old) }
     }
 }
 
