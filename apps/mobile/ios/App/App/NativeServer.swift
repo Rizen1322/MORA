@@ -14,6 +14,7 @@ final class NativeServer {
         var analyzerVersion: () -> String
         /// TrackAnalysis of an audio file; nil when cancelled.
         var analyze: (_ file: URL, _ cancelled: @escaping () -> Bool) throws -> [String: Any]?
+        var beforeReady: ((NativeServer) throws -> Void)? = nil
     }
 
     let root: URL
@@ -750,6 +751,9 @@ final class NativeServer {
             if message["t"] as? String != "head" && message["t"] as? String != "chunk" { open.remove(id) }
             onMessage?(message)
         case "ready":
+            guard !booted, bootError == nil else { return }
+            do { try services.beforeReady?(self) }
+            catch { failBoot(error.localizedDescription); return }
             note(String(format: "ready after %.0f ms", (ProcessInfo.processInfo.systemUptime - bootAt) * 1000))
             booted = true
             onMessage?(message)

@@ -13,9 +13,31 @@ enum NativeServerApp {
     /// Written at the server's first `ready`. Before it, the imported copy has served nothing, so a server
     /// that cannot start may be abandoned and the worker go on with OPFS; after it, OPFS is stale.
     private static var bootedMarker: URL { root.appendingPathComponent(".booted") }
-    static var ready: Bool { FileManager.default.fileExists(atPath: marker.path) }
-    static var booted: Bool { FileManager.default.fileExists(atPath: bootedMarker.path) }
+    private static let lifecycle = NSLock()
+    static var booted: Bool { (try? hasMarker(bootedMarker)) == true }
     private(set) static var shared: NativeServer?
+
+    // Missing and inaccessible markers have very different consequences for the user's library.
+    private static func hasMarker(_ url: URL) throws -> Bool {
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular else { throw CocoaError(.fileReadCorruptFile) }
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return false
+        }
+    }
+
+    static func status() throws -> [String: Bool] {
+        lifecycle.lock(); defer { lifecycle.unlock() }
+        return try ["ready": hasMarker(marker), "booted": hasMarker(bootedMarker)]
+    }
+
+    private static func confirmBoot(_ server: NativeServer) throws {
+        lifecycle.lock(); defer { lifecycle.unlock() }
+        guard shared === server, try hasMarker(marker) else { throw CocoaError(.fileNoSuchFile) }
+        if try !hasMarker(bootedMarker) { try Data().write(to: bootedMarker, options: .atomic) }
+    }
 
     static func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 30) async throws -> [String: Any] {
         guard let shared else { throw NativeServer.RequestFailure(message: "Медиатека ещё загружается") }
@@ -35,26 +57,24 @@ enum NativeServerApp {
         NativeServerReporting.install { path, body in
             Task { _ = try? await NativeServerApp.request("POST", path, body: body) }
         }
-        let handler: ([String: Any]) -> Void = { message in
-            if message["t"] as? String == "ready", !booted { FileManager.default.createFile(atPath: bootedMarker.path, contents: nil) }
-            onMessage(message)
-        }
-        if let shared { shared.attach(handler); return }
-        guard ready else { throw CocoaError(.fileNoSuchFile) }
+        lifecycle.lock(); defer { lifecycle.unlock() }
+        if let shared { shared.attach(onMessage); return }
+        guard try hasMarker(marker) else { throw CocoaError(.fileNoSuchFile) }
         do { try NativeImportFiles.cleanStaging(root: root) }
         catch { NSLog("MORA import cleanup failed: %@", error.localizedDescription) }
         guard let url = Bundle.main.url(forResource: "server-jsc", withExtension: "js", subdirectory: "public") else { throw CocoaError(.fileReadNoSuchFile) }
         let server = NativeServer(root: root, script: try String(contentsOf: url, encoding: .utf8), services: services)
-        server.attach(handler)
+        server.attach(onMessage)
         shared = server
         server.start()
     }
 
     /// A server that never reached `ready`: drop its copy so the worker keeps the (still current) OPFS library.
     static func abandon() throws {
-        guard !booted else { throw CocoaError(.fileWriteNoPermission) }
+        lifecycle.lock(); defer { lifecycle.unlock() }
+        guard try hasMarker(marker), try !hasMarker(bootedMarker) else { throw CocoaError(.fileWriteNoPermission) }
+        try FileManager.default.removeItem(at: root)
         shared = nil // its JSContext stays idle in memory until the app restarts
-        if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
     }
 
     static func importReset() throws {
@@ -65,23 +85,31 @@ enum NativeServerApp {
     /// One piece of an OPFS file, at its server path ("/data/automix.sqlite").
     static func importChunk(path: String, offset: Int, data: Data) throws {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)
-        guard path.hasPrefix("/"), !parts.isEmpty, !parts.contains(where: { $0 == ".." || $0 == "." }), offset >= 0 else { throw CocoaError(.fileWriteInvalidFileName) }
+        guard path.hasPrefix("/"), let first = parts.first?.lowercased(), first != ".booted", first != ".imported",
+              !parts.contains(where: { $0 == ".." || $0 == "." }), offset >= 0 else { throw CocoaError(.fileWriteInvalidFileName) }
         let file = staging.appendingPathComponent(parts.joined(separator: "/"))
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if offset == 0 { guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) } }
         let handle = try FileHandle(forWritingTo: file)
-        defer { try? handle.close() }
-        try handle.seek(toOffset: UInt64(offset))
-        try handle.write(contentsOf: data)
+        do {
+            guard try handle.seekToEnd() == UInt64(offset) else { throw CocoaError(.fileWriteUnknown) }
+            try handle.write(contentsOf: data)
+        } catch { try? handle.close(); throw error }
+        try handle.close()
     }
 
     /// Makes the imported copy the server's library in one rename. The OPFS original is left as it was.
     static func importDone() throws {
-        guard !ready, !booted else { throw CocoaError(.fileWriteNoPermission) }
+        lifecycle.lock(); defer { lifecycle.unlock() }
+        guard try !hasMarker(marker), try !hasMarker(bootedMarker) else { throw CocoaError(.fileWriteNoPermission) }
         let fm = FileManager.default
-        if fm.fileExists(atPath: root.path) { try fm.removeItem(at: root) } // an earlier unfinished copy, never a used library: `ready` was false
+        let stagedMarker = staging.appendingPathComponent(marker.lastPathComponent)
+        try Data(ISO8601DateFormatter().string(from: Date()).utf8).write(to: stagedMarker, options: .atomic)
+        if fm.fileExists(atPath: root.path) {
+            // Older versions could stop between moving the database and writing the marker.
+            try fm.moveItem(at: root, to: support.appendingPathComponent("server-unconfirmed-\(UUID().uuidString)"))
+        }
         try fm.moveItem(at: staging, to: root)
-        guard fm.createFile(atPath: marker.path, contents: Data(ISO8601DateFormatter().string(from: Date()).utf8)) else { throw CocoaError(.fileWriteUnknown) }
     }
 
     private static let services = NativeServer.Services(
@@ -110,7 +138,8 @@ enum NativeServerApp {
             defer { try? FileManager.default.removeItem(at: pcm) }
             let frames = try NativePCMDecoder.decode(file, to: pcm, sampleRate: 44100, cancelled: cancelled)
             return NativeRustAnalysis.analyze(pcm, frames: frames, cancelled: cancelled)
-        })
+        },
+        beforeReady: confirmBoot)
 
     /// AVAudioFile picks its parser by extension; the worker hands over bare bytes.
     private static func audioExtension(_ data: Data) -> String {
@@ -146,7 +175,9 @@ extension MoraAudioPlugin {
         }
     }
 
-    @objc func serverStatus(_ call: CAPPluginCall) { call.resolve(["ready": NativeServerApp.ready, "booted": NativeServerApp.booted]) }
+    @objc func serverStatus(_ call: CAPPluginCall) {
+        do { call.resolve(try NativeServerApp.status()) } catch { call.reject(error.localizedDescription) }
+    }
     @objc func serverAbandon(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             do { try NativeServerApp.abandon(); call.resolve() } catch { call.reject(error.localizedDescription) }

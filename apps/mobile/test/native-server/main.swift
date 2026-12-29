@@ -226,4 +226,18 @@ var bootError = ""
 broken.attach { if $0["t"] as? String == "boot-error" { bootError = $0["error"] as? String ?? ""; failed.signal() } }
 broken.start()
 assert(failed.wait(timeout: .now() + 10) == .success && bootError.contains("полифил не найден"), "boot error \(bootError)")
+
+// A failed commit of the imported library must also block native requests and a reattached page.
+let denied = NativeServer(root: root.appendingPathComponent("denied"), script: "moraHost.post({t:'ready'})", services: .init(
+    decode: { _, _, _ in throw CocoaError(.featureUnsupported) }, analyzerVersion: { "test" }, analyze: { _, _ in nil },
+    beforeReady: { _ in throw CocoaError(.fileWriteNoPermission) }))
+let rejected = DispatchSemaphore(value: 0)
+let listen: ([String: Any]) -> Void = { message in
+    if message["t"] as? String == "boot-error" { rejected.signal() }
+}
+denied.attach(listen)
+denied.start()
+assert(rejected.wait(timeout: .now() + 10) == .success && !denied.booted)
+denied.attach(listen)
+assert(rejected.wait(timeout: .now() + 10) == .success && !denied.booted)
 print("Native server passed")
