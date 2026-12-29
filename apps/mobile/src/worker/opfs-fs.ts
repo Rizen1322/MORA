@@ -232,12 +232,16 @@ function touchFile(p: string, truncate: boolean, exclusive = false): FileNode {
   return f;
 }
 
-function rmTree(p: string, opts: { recursive?: boolean; force?: boolean } = {}): Promise<void> {
+function rmTree(p: string, opts: { recursive?: boolean; force?: boolean } = {}, op: 'rm' | 'rmdir' = 'rm'): Promise<void> {
   const n = lookup(p);
-  if (!n) { if (opts.force) return Promise.resolve(); throw err('ENOENT', 'rm', p); }
-  if (n.kind === 'dir' && n.children.size && !opts.recursive) throw err('ENOTEMPTY', 'rm', p);
-  if (p === '/') throw err('EBUSY', 'rm', p);
-  const parent = parentOf(p, 'rm'), name = path.posix.basename(p);
+  if (!n) { if (opts.force) return Promise.resolve(); throw err('ENOENT', op, p); }
+  if (p === '/') throw err('EBUSY', op, p);
+  if (op === 'rmdir' && n.kind !== 'dir') throw err('ENOTDIR', op, p);
+  if (n.kind === 'dir' && !opts.recursive) {
+    if (op !== 'rmdir') throw err('EISDIR', op, p);
+    if (n.children.size) throw err('ENOTEMPTY', op, p);
+  }
+  const parent = parentOf(p, op), name = path.posix.basename(p);
   parent.children.delete(name);
   const prefix = `${p}/`;
   for (const k of [...dirHandles.keys()]) if (k === p || k.startsWith(prefix)) dirHandles.delete(k);
@@ -247,7 +251,7 @@ function rmTree(p: string, opts: { recursive?: boolean; force?: boolean } = {}):
     await closeDetached([...detached, ...detachUnder(p)]);
     try {
       const d = await dirHandle(path.posix.dirname(p), false);
-      await d.removeEntry(name, { recursive: true });
+      await d.removeEntry(name, { recursive: n.kind === 'dir' && !!opts.recursive });
     } catch (e) {
       if ((e as DOMException).name === 'NotFoundError') return;
       if (!parent.children.has(name)) parent.children.set(name, n);
@@ -306,7 +310,7 @@ async function moveEntry(from: string, to: string, isDir: boolean): Promise<void
   if (!isDir) {
     try { await (await dirHandle(path.posix.dirname(from), false)).removeEntry(path.posix.basename(from)); } catch { /* moved */ }
   } else {
-    try { await (await dirHandle(path.posix.dirname(from), false)).removeEntry(path.posix.basename(from), { recursive: true }); } catch { /* gone */ }
+    try { await (await dirHandle(path.posix.dirname(from), false)).removeEntry(path.posix.basename(from)); } catch { /* gone or no longer empty */ }
     for (const k of [...dirHandles.keys()]) if (k === from || k.startsWith(`${from}/`)) dirHandles.delete(k);
   }
 }
@@ -315,10 +319,14 @@ function renameSyncImpl(a: string, b: string): Promise<void> {
   const n = lookup(a);
   if (!n) throw err('ENOENT', 'rename', a);
   if (a === b) return Promise.resolve();
+  if (a === '/' || b === '/') throw err('EBUSY', 'rename', a);
+  if (n.kind === 'dir' && b.startsWith(`${a}/`)) throw err('EINVAL', 'rename', b);
   const source = parentOf(a, 'rename'), from = path.posix.basename(a);
   const dest = parentOf(b, 'rename'), to = path.posix.basename(b);
   const existing = dest.children.get(to);
   if (existing?.kind === 'dir' && n.kind === 'file') throw err('EISDIR', 'rename', b);
+  if (existing?.kind === 'file' && n.kind === 'dir') throw err('ENOTDIR', 'rename', b);
+  if (existing?.kind === 'dir' && existing.children.size) throw err('ENOTEMPTY', 'rename', b);
   const mtime = n.mtime;
   source.children.delete(from);
   dest.children.set(to, n);
@@ -518,7 +526,7 @@ export const promises = {
   async access(p: string | URL) { statImpl(p); },
   async rm(p: string | URL, o?: { recursive?: boolean; force?: boolean }) { await rmTree(norm(p), o); },
   async unlink(p: string | URL) { await rmTree(norm(p)); },
-  async rmdir(p: string | URL, o?: { recursive?: boolean }) { await rmTree(norm(p), o); },
+  async rmdir(p: string | URL, o?: { recursive?: boolean }) { await rmTree(norm(p), o, 'rmdir'); },
   async rename(a: string | URL, b: string | URL) { await renameSyncImpl(norm(a), norm(b)); },
   async copyFile(a0: string | URL, b0: string | URL) {
     const a = norm(a0), b = norm(b0);

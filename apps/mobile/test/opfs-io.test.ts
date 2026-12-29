@@ -26,6 +26,7 @@ async function disk(name: string, initial = '', limit = 2) {
   const root = {
     async *[Symbol.asyncIterator]() { yield [name, file]; },
     getFileHandle: vi.fn(async () => file), removeEntry: vi.fn(),
+    getDirectoryHandle: vi.fn(async () => ({ kind: 'directory' })),
   };
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => root }) } });
   await initFs();
@@ -120,6 +121,47 @@ it('leaves the directory entry visible when deleting a file fails', async () => 
   store.root.removeEntry.mockRejectedValueOnce(Error('busy'));
   await expect(fs.promises.unlink('/retained')).rejects.toThrow('busy');
   expect(fs.statSync('/retained').size).toBe(4);
+});
+
+it('rejects file and directory mixups before queuing any deletion', async () => {
+  const store = await disk('regular', 'keep');
+  await fs.promises.mkdir('/empty');
+  await expect(fs.promises.rmdir('/regular')).rejects.toMatchObject({ code: 'ENOTDIR' });
+  await expect(fs.promises.unlink('/empty')).rejects.toMatchObject({ code: 'EISDIR' });
+  expect(() => fs.rmSync('/empty')).toThrow('EISDIR');
+  expect(store.root.removeEntry).not.toHaveBeenCalled();
+});
+
+it('never upgrades a non-recursive removal to a recursive OPFS deletion', async () => {
+  const store = await disk('regular2');
+  await fs.promises.mkdir('/folder');
+  store.root.removeEntry.mockRejectedValueOnce(new DOMException('new file', 'InvalidModificationError'));
+  await expect(fs.promises.rmdir('/folder')).rejects.toThrow();
+  expect(store.root.removeEntry).toHaveBeenCalledWith('folder', { recursive: false });
+  expect(fs.statSync('/folder').isDirectory()).toBe(true);
+});
+
+it('allows an explicit recursive directory removal', async () => {
+  const store = await disk('regular4');
+  await fs.promises.mkdir('/folder');
+  await fs.promises.rm('/folder', { recursive: true });
+  expect(store.root.removeEntry).toHaveBeenCalledWith('folder', { recursive: true });
+  expect(fs.existsSync('/folder')).toBe(false);
+});
+
+it('keeps rmdir non-recursive across the JavaScriptCore bridge', async () => {
+  const host = { fs: { stat: () => ({ dir: true }), readdir: () => [], rm: vi.fn() } };
+  vi.stubGlobal('moraHost', host);
+  const native = await import('../src/jsc/native-fs.ts');
+  await native.promises.rmdir('/folder');
+  expect(host.fs.rm).toHaveBeenCalledWith('/folder', false, false);
+});
+
+it('rejects a move into a descendant without detaching the directory', async () => {
+  await disk('regular3');
+  await fs.promises.mkdir('/source');
+  await expect(fs.promises.rename('/source', '/source/child')).rejects.toMatchObject({ code: 'EINVAL' });
+  expect(fs.statSync('/source').isDirectory()).toBe(true);
 });
 
 it('keeps a newer file at the same path when an older deletion fails', async () => {

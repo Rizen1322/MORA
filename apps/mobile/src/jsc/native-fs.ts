@@ -189,7 +189,7 @@ const rmdirImpl = (p0: string | URL, o?: { recursive?: boolean }) => {
   if (!n) throw err('ENOENT', 'rmdir', p);
   if (!n.dir) throw err('ENOTDIR', 'rmdir', p);
   if (!o?.recursive && fsh.readdir(p).length) throw err('ENOTEMPTY', 'rmdir', p);
-  fsh.rm(p, true, false);
+  fsh.rm(p, !!o?.recursive, false);
 };
 const mkdirImpl = (p: string | URL, o?: { recursive?: boolean } | number) => fsh.mkdir(norm(p), typeof o === 'object' && !!o?.recursive);
 const utimesImpl = (p: string | URL, _a: unknown, m: number | Date) => fsh.utimes(norm(p), typeof m === 'number' ? m * 1000 : m.getTime());
