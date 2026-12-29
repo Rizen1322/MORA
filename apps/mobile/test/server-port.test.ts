@@ -3,7 +3,7 @@ import { nativePort } from '../src/bridge/server-port.ts';
 import type { FromWorker } from '../src/shared/protocol.ts';
 
 const server = vi.hoisted(() => ({
-  serverStatus: vi.fn(), serverImportReset: vi.fn(), serverImportDone: vi.fn(),
+  serverStatus: vi.fn(), serverImportReset: vi.fn(), serverImport: vi.fn(), serverImportDone: vi.fn(),
   serverStart: vi.fn(), serverSend: vi.fn(), serverAbandon: vi.fn(), addListener: vi.fn(),
 }));
 vi.mock('@capacitor/core', () => ({ registerPlugin: () => server }));
@@ -45,6 +45,31 @@ it('never replaces a previously used library when the import marker is missing',
   server.serverStatus.mockResolvedValue({ ready: false, booted: true });
   await expect(nativePort(() => {})).rejects.toThrow();
   expect(server.serverImportReset).not.toHaveBeenCalled();
+});
+
+it('does not migrate a zero-length database as an empty native profile', async () => {
+  server.serverStatus.mockResolvedValue({ ready: false, booted: false });
+  const data = { kind: 'directory', async *[Symbol.asyncIterator]() {
+    yield ['automix.sqlite', { kind: 'file', getFile: async () => new File([], 'automix.sqlite') }];
+  } };
+  const root = { async *[Symbol.asyncIterator]() { yield ['data', data]; } };
+  vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => root }) } });
+  expect(await nativePort(() => {})).toBeNull();
+  expect(server.serverImportDone).not.toHaveBeenCalled();
+  expect(server.serverStart).not.toHaveBeenCalled();
+});
+
+it('bounds a hung native start call and ignores its late completion', async () => {
+  let finish!: () => void;
+  server.serverStart.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  const result = nativePort(() => {}).then(() => 'ready', (e: Error) => e.message);
+  await vi.advanceTimersByTimeAsync(60_001);
+  const outcome = await Promise.race([result, Promise.resolve('still waiting')]);
+  finish();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(outcome).toMatch(/60/);
+  expect(server.serverSend).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledOnce();
 });
 
 it('settles a request when delivery fails and still forwards the next one', async () => {

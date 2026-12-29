@@ -1,5 +1,6 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type { FromWorker, ToWorker } from '../shared/protocol.ts';
+import { completeSqliteImage } from '../shared/sqlite-image.ts';
 import { secretKey } from './native.ts';
 
 /**
@@ -140,12 +141,23 @@ export async function nativePort(progress: (text: string | null) => void): Promi
     onMessage(msg);
   });
   let outcome: string;
-  const timer = setTimeout(() => settle('нет ответа за 60 с'), 60_000);
-  try {
+  const timeoutMessage = 'нет ответа за 60 с';
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<string>(resolve => {
+    timer = setTimeout(() => { expired = true; resolve(timeoutMessage); }, 60_000);
+  });
+  const start = async () => {
     await Native.serverStart();
+    if (expired) return timeoutMessage;
     // The server opens the library only after this key; the page's copy waits until a port is chosen.
-    await Native.serverSend({ message: { t: 'secret-key', key: await secretKey() } });
-    outcome = await first;
+    const key = await secretKey();
+    if (expired) return timeoutMessage;
+    await Native.serverSend({ message: { t: 'secret-key', key } });
+    return first;
+  };
+  try {
+    outcome = await Promise.race([start(), timeout]);
   } catch (error) {
     await listener.remove();
     throw error;
@@ -196,10 +208,14 @@ async function importFromOpfs(progress: (text: string | null) => void): Promise<
     }
   };
   if (root) await walk(root, '');
-  // A save interrupted between write and rename (worker/shims/sqlite.ts) leaves only the temp image.
+  // Only a complete image can be migrated. The worker can recover interrupted saves.
   const db = '/data/automix.sqlite';
-  const saving = files.find((f) => f.path === `${db}.saving`);
-  if (saving && !files.some((f) => f.path === db)) saving.path = db;
+  const image = files.find((f) => f.path === db) ?? files.find((f) => f.path === `${db}.saving`);
+  if (image) {
+    const header = new Uint8Array(await image.file.slice(0, 100).arrayBuffer());
+    if (!completeSqliteImage(header, image.file.size)) throw new Error('Необходимо восстановить медиатеку перед переносом');
+    image.path = db;
+  }
   const copy = files.filter((f) => !f.path.endsWith('.saving'));
   const total = copy.reduce((n, f) => n + f.file.size, 0);
   let done = 0;

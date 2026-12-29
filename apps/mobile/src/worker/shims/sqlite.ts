@@ -1,5 +1,6 @@
 import initSqlJs, { type Database, type SqlJsStatic, type Statement, type SqlValue } from 'sql.js';
 import fs from '../opfs-fs.ts';
+import { completeSqliteImage } from '../../shared/sqlite-image.ts';
 
 /**
  * node:sqlite's DatabaseSync on sql.js (SQLite compiled to WASM, in memory).
@@ -25,9 +26,19 @@ export async function openDatabase(file: string): Promise<void> {
       throw error;
     }
   };
-  // Only an absent file can mean a new library or an interrupted rename.
-  const image = await read(file) ?? await read(`${file}.saving`);
-  provideSqlite(sql, file, image);
+  const image = await read(file);
+  if (image && completeSqliteImage(image)) return provideSqlite(sql, file, image);
+  const tmp = `${file}.saving`;
+  const saved = await read(tmp);
+  if (!image && !saved) return provideSqlite(sql, file, null);
+  if (!saved || !completeSqliteImage(saved)) throw new Error('Файл медиатеки сохранён не полностью');
+  // Validate a recovery copy before replacing anything. The next save reuses tmp.
+  const check = new sql.Database(saved);
+  try {
+    if (check.exec('PRAGMA quick_check')[0]?.values[0]?.[0] !== 'ok') throw new Error('Повреждена временная копия медиатеки');
+  } finally { check.close(); }
+  await fs.promises.rename(tmp, file);
+  provideSqlite(sql, file, saved);
 }
 
 const live = new Set<DatabaseSync>();

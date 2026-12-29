@@ -66,6 +66,35 @@ describe('in-worker Fastify replacement', () => {
 });
 
 describe('node:sqlite on sql.js', () => {
+  it.each([0, 4096])('recovers the complete temporary image when the main file is cut to %i bytes', async (size) => {
+    const sql = await initSqlJs();
+    const original = new sql.Database();
+    original.exec("CREATE TABLE library (name TEXT); INSERT INTO library VALUES ('kept')");
+    const image = original.export();
+    original.close();
+    const file = '/torn.sqlite';
+    const read = vi.spyOn(fs.promises, 'readFile').mockResolvedValueOnce(Buffer.from(image.slice(0, size)))
+      .mockResolvedValueOnce(Buffer.from(image));
+    const rename = vi.spyOn(fs.promises, 'rename').mockResolvedValue(undefined);
+    try {
+      await openDatabase(file);
+      const restored = new DatabaseSync(file);
+      try { expect(restored.prepare('SELECT * FROM library').all()).toEqual([{ name: 'kept' }]); }
+      finally { restored.close(); }
+      expect(rename).toHaveBeenCalledWith(file + '.saving', file);
+    } finally { read.mockRestore(); rename.mockRestore(); }
+  });
+
+  it('refuses to open two incomplete images as a new profile', async () => {
+    await initSqlJs();
+    const file = '/empty.sqlite';
+    const read = vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.alloc(0));
+    try {
+      await expect(openDatabase(file)).rejects.toThrow();
+      expect(() => new DatabaseSync(file)).toThrow();
+    } finally { read.mockRestore(); }
+  });
+
   it('does not replace an unreadable database with an empty library', async () => {
     await initSqlJs();
     const read = vi.spyOn(fs.promises, 'readFile').mockRejectedValue(new Error('I/O'));
