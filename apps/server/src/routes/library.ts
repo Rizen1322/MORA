@@ -300,12 +300,15 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
   });
 
   app.put<{ Params: { id: string }; Body: { entryIds: number[] } }>('/api/playlists/:id/order', async (req, reply) => {
-    const ids = (req.body?.entryIds ?? []).map(Number);
+    const ids = req.body?.entryIds;
+    if (!Array.isArray(ids) || !ids.every(Number.isSafeInteger)) return reply.code(400).send({ error: 'Некорректный порядок треков' });
     const existing = (q(db, 'SELECT id FROM playlist_tracks WHERE playlist_id = ?').all(req.params.id) as { id: number }[]).map((r) => r.id);
     const existingSet = new Set(existing);
     if (ids.length !== existing.length || new Set(ids).size !== ids.length || !ids.every((i) => existingSet.has(i))) return reply.code(400).send({ error: 'список не совпадает с плейлистом' });
     tx(db, () => {
-      ids.forEach((eid, pos) => q(db, 'UPDATE playlist_tracks SET position = ? WHERE id = ? AND playlist_id = ?').run(pos, eid, req.params.id));
+      // Join each entry by rowid. The playlist/position index makes SQLite rescan the entire JSON array per row.
+      q(db, `UPDATE playlist_tracks NOT INDEXED SET position = j.key FROM json_each(?) j
+        WHERE playlist_tracks.id = j.value AND playlist_id = ? AND position != j.key`).run(JSON.stringify(ids), req.params.id);
       q(db, 'UPDATE playlists SET updated_at = ? WHERE id = ?').run(Date.now(), req.params.id);
     });
     events.emit({ type: 'playlists' });

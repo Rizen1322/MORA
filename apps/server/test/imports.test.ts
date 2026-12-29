@@ -89,6 +89,10 @@ describe('import jobs', () => {
     const entries = () => a.services.db.prepare('SELECT id, track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position').all(playlistId) as { id: number; track_id: string }[];
     const [first, gap, repeat] = entries();
     expect(first.track_id).toBe(repeat.track_id);
+    for (const entryIds of ['bad', [first.id, repeat.id], [gap.id, first.id, [repeat.id]]]) {
+      expect((await a.app.inject({ method: 'PUT', url: `/api/playlists/${playlistId}/order`, payload: { entryIds } })).statusCode).toBe(400);
+    }
+    expect(entries()).toEqual([first, gap, repeat]);
     // Listener moves the resolved gap to the top, then refreshes the import.
     expect((await a.app.inject({ method: 'PUT', url: `/api/playlists/${playlistId}/order`, payload: { entryIds: [gap.id, first.id, repeat.id] } })).statusCode).toBe(200);
     await a.app.inject({ method: 'POST', url: `/api/imports/${j.id}/playlist`, payload: {} });

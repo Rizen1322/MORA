@@ -1,4 +1,4 @@
-import { compareTracks, orderPlaylist } from '../lib/playlist-order.ts';
+import { compareTracks, movePlaylistEntry, orderPlaylist } from '../lib/playlist-order.ts';
 import { exportPlaylistBackup } from '../lib/playlist-export.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, DotsThree, PencilSimple, Trash, ListNumbers, Check, X, Export, DownloadSimple, FileText } from '@phosphor-icons/react';
@@ -72,7 +72,7 @@ export function PlaylistPage() {
   const rows = useMemo(() => (pl?.entries ?? []).map((e) => ({ e, t: map.get(e.trackId) })).filter((r): r is { e: PlaylistDetail['entries'][number]; t: Track } => !!r.t), [pl, map]);
   const visibleRows = useMemo(() => {
     const term = query.toLocaleLowerCase('ru').trim();
-    return orderPlaylist(rows.filter(({ t }) => (t.title + ' ' + t.artist).toLocaleLowerCase('ru').includes(term)), sort);
+    return orderPlaylist(term ? rows.filter(({ t }) => (t.title + ' ' + t.artist).toLocaleLowerCase('ru').includes(term)) : rows, sort);
   }, [rows, query, sort]);
   const mixRows = useMemo(() => rows.map(({ e, t }) => ({ entryId: e.entryId, track: t })), [rows]);
   if (err) return <div className="main-inner"><p role="alert" className="muted">{err}</p><button className="btn btn-secondary" onClick={() => void load()}>{tr('Повторить', 'Retry')}</button></div>;
@@ -94,17 +94,13 @@ export function PlaylistPage() {
     const start = shuffle ? Math.floor(Math.random() * pool.length) : 0;
     void controller.playTracks(pool.map((r) => r.t.id), start, { type: 'playlist', id: pl.id, label: pl.name }, pool.map((r) => r.e.entryId));
   };
-  const saveOrder = async (entryIds: number[]) => {
-    setPl({ ...pl, entries: entryIds.map((eid) => pl.entries.find((x) => x.entryId === eid)!) });
-    try { await api.reorderPlaylist(pl.id, entryIds); }
+  const move = async (from: number, to: number) => {
+    if (!rows[from] || !rows[to]) return;
+    const entries = movePlaylistEntry(pl.entries, rows[from].e, rows[to].e);
+    if (entries === pl.entries) return;
+    setPl({ ...pl, entries });
+    try { await api.reorderPlaylist(pl.id, entries.map(e => e.entryId)); }
     catch (error) { toast(tr(`Не удалось сохранить порядок: ${(error as Error).message}`, `Could not save order: ${(error as Error).message}`), 'error'); await load(); }
-  };
-  const move = (from: number, to: number) => {
-    if (to < 0 || to >= rows.length) return;
-    const ids = rows.map((r) => r.e.entryId);
-    const [x] = ids.splice(from, 1);
-    ids.splice(to, 0, x);
-    void saveOrder(ids);
   };
   const cover = tracks.find((t) => t.coverUrl)?.coverUrl ?? null;
   const spotifyCount = desktop?.openSpotifyUrl ? pl.spotifyCount ?? 0 : 0;
