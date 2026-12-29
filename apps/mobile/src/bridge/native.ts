@@ -12,7 +12,15 @@ import { playbackDiagnostics, tracePlayback, withPlaybackId, type NativePlayback
  * commands with the previous split navigation path; neither proves ownership.
  */
 
-interface MoraAudio extends NativeDiagnostics, NativeProbePort, NativeMixPort {
+export interface MoraAudio extends NativeDiagnostics, NativeProbePort, NativeMixPort {
+  serverStatus(): Promise<{ ready: boolean; booted: boolean }>;
+  serverAbandon(): Promise<void>;
+  serverImportReset(): Promise<void>;
+  serverImport(o: { path: string; offset: number; data: string }): Promise<void>;
+  serverImportDone(): Promise<void>;
+  serverStart(): Promise<void>;
+  serverSend(o: { message: unknown }): Promise<void>;
+  addListener(ev: 'server', fn: (m: unknown) => void): Promise<PluginListenerHandle>;
   nativeYearInReviewPlay(item: { trackIds: string[]; year: number }): Promise<{ handled: boolean }>;
   nativeYearInReviewShare(item: { png: string }): Promise<void>;
   nativeRemapTracks(item: { mapping: Record<string, string> }): Promise<void>;
@@ -35,7 +43,7 @@ interface MoraAudio extends NativeDiagnostics, NativeProbePort, NativeMixPort {
 }
 /** ProcessInfo.thermalState (0 nominal … 3 critical) and Low Power Mode. */
 interface Power { thermal: number; lowPower: boolean }
-const MoraAudio = registerPlugin<MoraAudio>('MoraAudio');
+export const MoraAudio = registerPlugin<MoraAudio>('MoraAudio');
 
 export const isNative = (): boolean => Capacitor.isNativePlatform();
 

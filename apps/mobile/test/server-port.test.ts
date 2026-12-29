@@ -6,8 +6,7 @@ const server = vi.hoisted(() => ({
   serverStatus: vi.fn(), serverImportReset: vi.fn(), serverImport: vi.fn(), serverImportDone: vi.fn(),
   serverStart: vi.fn(), serverSend: vi.fn(), serverAbandon: vi.fn(), addListener: vi.fn(),
 }));
-vi.mock('@capacitor/core', () => ({ registerPlugin: () => server }));
-vi.mock('../src/bridge/native.ts', () => ({ secretKey: async () => null }));
+vi.mock('../src/bridge/native.ts', () => ({ MoraAudio: server, secretKey: async () => null }));
 
 let receive: (m: FromWorker) => void;
 const remove = vi.fn();

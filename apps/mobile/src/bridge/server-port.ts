@@ -1,7 +1,6 @@
-import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type { FromWorker, ToWorker } from '../shared/protocol.ts';
 import { completeSqliteImage } from '../shared/sqlite-image.ts';
-import { secretKey } from './native.ts';
+import { MoraAudio as Native, secretKey } from './native.ts';
 
 /**
  * Where the page's /api requests go: the server worker in this WebView, or apps/server in the
@@ -20,18 +19,6 @@ export function workerPort(): ServerPort {
     listen: (onMessage, onError) => { w.onmessage = (e) => onMessage(e.data); w.onerror = (e) => onError(e.message); },
   };
 }
-
-interface NativeServer {
-  serverStatus(): Promise<{ ready: boolean; booted: boolean }>;
-  serverAbandon(): Promise<void>;
-  serverImportReset(): Promise<void>;
-  serverImport(o: { path: string; offset: number; data: string }): Promise<void>;
-  serverImportDone(): Promise<void>;
-  serverStart(): Promise<void>;
-  serverSend(o: { message: unknown }): Promise<void>;
-  addListener(ev: 'server', fn: (m: unknown) => void): Promise<PluginListenerHandle>;
-}
-const Native = registerPlugin<NativeServer>('MoraAudio');
 
 // Capacitor messages are JSON: binary parts travel as {"$b64": …} (NativeServerPlugin.swift).
 const b64 = (bytes: Uint8Array): string => {

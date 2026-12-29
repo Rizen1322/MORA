@@ -13,8 +13,10 @@ const native = vi.hoisted(() => ({
   nativeProbeState: vi.fn(async () => ({ active: false, playing: false, index: 0, position: 0, duration: 0 })),
   nativeProbeCommand: vi.fn(async (_o: any) => ({ active: true, playing: false, index: 0, position: 60, duration: 90 })),
 }));
+const plugins = vi.hoisted(() => [] as string[]);
 vi.mock('@capacitor/core', () => ({
-  Capacitor: { isNativePlatform: () => true }, CapacitorHttp: {}, registerPlugin: () => native,
+  Capacitor: { isNativePlatform: () => true }, CapacitorHttp: {},
+  registerPlugin: (name: string) => { plugins.push(name); return native; },
 }));
 
 class Metadata {
@@ -48,6 +50,11 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('iPhone Now Playing bridge', () => {
+  it('uses one MoraAudio registration for playback and the native server', async () => {
+    await import('../src/bridge/server-port.ts');
+    expect(plugins).toEqual(['MoraAudio']);
+  });
+
   it('isolates native playback from WebKit metadata, commands and the normal controller', async () => {
     const originalPosition = ms.setPositionState, originalActions = ms.setActionHandler;
     setupNative(emptyFetch, () => {});
