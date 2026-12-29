@@ -25,7 +25,7 @@ async function disk(name: string, initial = '', limit = 2) {
   };
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => root }) } });
   await initFs();
-  return { root, data: () => bytes.toString() };
+  return { root, handle, data: () => bytes.toString() };
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -54,4 +54,22 @@ it('renaming a file to itself keeps the original', async () => {
   await fs.promises.rename('/same', '/same');
   expect(store.root.removeEntry).not.toHaveBeenCalled();
   expect(store.data()).toBe('data');
+});
+
+it('releases a stream destroyed while its file is opening', async () => {
+  const store = await disk('cancelled', 'audio');
+  const read = vi.spyOn(store.handle, 'read');
+  const stream = fs.createReadStream('/cancelled');
+  stream.read(1);
+  stream.destroy();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(store.root.getFileHandle).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('preserves the original size when opening for overwrite fails', async () => {
+  const store = await disk('locked', 'data');
+  vi.spyOn(store.handle, 'truncate').mockImplementation(() => { throw new Error('locked'); });
+  await expect(fs.promises.open('/locked', 'w')).rejects.toThrow('locked');
+  expect(fs.statSync('/locked').size).toBe(4);
 });

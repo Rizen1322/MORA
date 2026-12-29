@@ -383,9 +383,15 @@ async function openFile(p0: string | URL, flags: string = 'r'): Promise<FileHand
     if (!existing) throw err('ENOENT', 'open', p);
     if (existing.kind === 'dir') throw err('EISDIR', 'open', p);
     node = existing;
-  } else node = touchFile(p, flags.startsWith('w'), flags.includes('x'));
+  } else node = touchFile(p, false, flags.includes('x'));
   const o = await acquire(p, !flags.startsWith('r'));
-  if (flags.startsWith('w')) { o.h.truncate(0); o.dirty = true; }
+  if (flags.startsWith('w')) {
+    try { o.h.truncate(0); }
+    catch (error) { release(p, o); throw error; }
+    o.dirty = true;
+    node.size = 0;
+    node.mtime = Date.now();
+  }
   return new FileHandle(p, node, o, flags.startsWith('a'));
 }
 
@@ -404,7 +410,9 @@ function createReadStream(p0: string | URL, opts: { start?: number; end?: number
         if (!handle) {
           const n = lookup(p);
           if (!n || n.kind !== 'file') throw err('ENOENT', 'open', p);
-          handle = await acquire(p, false);
+          const opened = await acquire(p, false);
+          if (this.destroyed) { release(p, opened); return; }
+          handle = opened;
         }
         const size = handle.h.getSize();
         const end = Math.min(size, o.end !== undefined ? o.end + 1 : size);
