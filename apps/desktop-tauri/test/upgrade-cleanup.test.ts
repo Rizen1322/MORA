@@ -39,6 +39,24 @@ it('rotates legacy snapshots only after a successful backup and preserves other 
   expect(fs.statSync(path.join(data, 'automix.sqlite')).size).toBeGreaterThan(0);
 });
 
+it('keeps older snapshots if the active backup was damaged before cleanup', async () => {
+  const data = path.join(profile, 'data');
+  const root = path.join(profile, 'upgrade-backups');
+  fs.mkdirSync(data);
+  const db = new DatabaseSync(path.join(data, 'automix.sqlite'));
+  db.exec('CREATE TABLE playlists(id TEXT)');
+  db.close();
+  for (const version of ['0.5.1', '0.5.2', '0.5.3']) {
+    await backupBeforeUpgrade(profile, data, version);
+    fs.writeFileSync(path.join(root, version, 'complete.json'), JSON.stringify({
+      version, dataDir: data, createdAt: new Date(Number(version.at(-1)) * 1000).toISOString(),
+    }));
+  }
+  fs.truncateSync(path.join(root, '0.5.3', 'automix.sqlite'));
+  await pruneUpgradeBackups(profile, data, '0.5.3', '0.5.3');
+  expect(fs.readdirSync(root).sort()).toEqual(['0.5.1', '0.5.2', '0.5.3']);
+});
+
 it('removes installed releases and stale partial downloads but preserves pending newer versions', async () => {
   const put = (folder: string, name: string) => {
     const file = path.join(profile, folder, name);

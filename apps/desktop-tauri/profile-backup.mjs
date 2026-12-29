@@ -136,7 +136,7 @@ export async function pruneUpgradeBackups(profile, dataDir, version, current) {
     } catch { /* Leave unreadable or incomplete snapshots alone. */ }
   }
   const active = candidates.find(c => c.name === current && c.version === version);
-  if (!active) return;
+  if (!active || !(await isComplete(active.dir, version, dataDir))) return;
   const older = candidates.filter(c => c.time < active.time && c.version.localeCompare(version, 'en', { numeric: true }) < 0)
     .sort((a, b) => b.time - a.time);
   if (older.length < 2) return;
