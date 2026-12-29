@@ -118,6 +118,7 @@ function decode(root: unknown): unknown {
 export async function nativePort(progress: (text: string | null) => void): Promise<ServerPort | null> {
   const status = await Native.serverStatus();
   if (!status.ready) {
+    if (status.booted) throw new Error('Не удалось подтвердить состояние перенесённой медиатеки');
     try { await importFromOpfs(progress); }
     catch (e) {
       console.warn('[server] перенос медиатеки не удался, остаётся WebView', e);
@@ -138,20 +139,34 @@ export async function nativePort(progress: (text: string | null) => void): Promi
     if (msg.t === 'ready') settle('ready');
     onMessage(msg);
   });
-  await Native.serverStart();
-  // The server opens the library only after this key; the page's own copy waits in its queue until a port is chosen.
-  await Native.serverSend({ message: { t: 'secret-key', key: await secretKey() } });
-  const outcome = await Promise.race([first, new Promise<string>((r) => setTimeout(() => r('нет ответа за 60 с'), 60_000))]);
-  if (outcome !== 'ready' && !status.booted) {
-    console.warn('[server] сервер приложения не запустился, остаётся WebView:', outcome);
+  let outcome: string;
+  const timer = setTimeout(() => settle('нет ответа за 60 с'), 60_000);
+  try {
+    await Native.serverStart();
+    // The server opens the library only after this key; the page's copy waits until a port is chosen.
+    await Native.serverSend({ message: { t: 'secret-key', key: await secretKey() } });
+    outcome = await first;
+  } catch (error) {
     await listener.remove();
-    await Native.serverAbandon().catch((e) => console.warn('[server]', e));
+    throw error;
+  } finally { clearTimeout(timer); }
+  if (outcome !== 'ready') {
+    await listener.remove();
+    if (status.booted) throw new Error(outcome);
+    // A late ready may have made this copy authoritative since serverStatus.
+    await Native.serverAbandon();
+    console.warn('[server] сервер приложения не запустился, остаётся WebView:', outcome);
     return null;
   }
   // Bodies may need an async read (Blob); a chain keeps messages in the order they were posted.
   let chain = Promise.resolve();
   return {
-    post: (m) => { chain = chain.then(async () => Native.serverSend({ message: await encode(m) })).catch((e) => console.warn('[server]', e)); },
+    post: (m) => {
+      chain = chain.then(async () => Native.serverSend({ message: await encode(m) })).catch(e => {
+        if (m.t === 'req') onMessage({ t: 'fail', id: m.id, error: String(e?.message ?? e) });
+        else console.warn('[server]', e);
+      });
+    },
     listen: (m, e) => {
       onMessage = m; onError = e;
       for (const x of early.splice(0)) m(x);
@@ -168,7 +183,9 @@ const CHUNK = 4 << 20;
 async function importFromOpfs(progress: (text: string | null) => void): Promise<void> {
   await Native.serverImportReset();
   let root: FileSystemDirectoryHandle | null = null;
-  try { root = await (await navigator.storage.getDirectory()).getDirectoryHandle('mora'); } catch { root = null; }
+  const storage = await navigator.storage.getDirectory();
+  try { root = await storage.getDirectoryHandle('mora'); }
+  catch (error) { if ((error as Error).name !== 'NotFoundError') throw error; }
   const files: { path: string; file: File }[] = [];
   const walk = async (dir: FileSystemDirectoryHandle, at: string): Promise<void> => {
     for await (const [name, h] of (dir as unknown as AsyncIterable<[string, FileSystemHandle]>)) {

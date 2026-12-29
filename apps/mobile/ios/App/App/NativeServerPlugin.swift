@@ -77,6 +77,7 @@ enum NativeServerApp {
 
     /// Makes the imported copy the server's library in one rename. The OPFS original is left as it was.
     static func importDone() throws {
+        guard !ready, !booted else { throw CocoaError(.fileWriteNoPermission) }
         let fm = FileManager.default
         if fm.fileExists(atPath: root.path) { try fm.removeItem(at: root) } // an earlier unfinished copy, never a used library: `ready` was false
         try fm.moveItem(at: staging, to: root)
