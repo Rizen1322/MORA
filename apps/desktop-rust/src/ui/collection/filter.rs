@@ -152,11 +152,18 @@ impl Browser {
             f,
         )
             .hash(&mut h);
-        // The indices depend on which rows changed, even when counts and sums match.
-        let text = !query.is_empty()
+        // Only fields consulted by the current view can change its order or membership.
+        let group = self.group.as_ref().map(|_| self.tab);
+        let search = !query.is_empty();
+        let title = search || f.duplicates || matches!(self.sort, Sort::Title | Sort::Artist);
+        let artist = search
             || f.duplicates
-            || self.group.is_some()
-            || matches!(self.sort, Sort::Title | Sort::Artist | Sort::Album);
+            || self.sort == Sort::Artist
+            || matches!(group, Some(Tab::Albums | Tab::Artists));
+        let album = search || self.sort == Sort::Album || group == Some(Tab::Albums);
+        let genre = search || group == Some(Tab::Genres);
+        let numbers =
+            self.sort == Sort::Album || self.sort == Sort::Added && group == Some(Tab::Albums);
         let analysis = f.analyzed
             || f.beat
             || f.energy != 0
@@ -181,14 +188,26 @@ impl Browser {
                 Sort::Plays => t.plays.hash(&mut h),
                 _ => {}
             }
-            if text {
-                (
-                    &t.artist, &t.title, &t.album, &t.genre, t.disc_no, t.track_no,
-                )
-                    .hash(&mut h);
-                if self.group.is_some() {
-                    (&t.album_artist, &t.artist_links, t.local_path()).hash(&mut h);
-                }
+            if title {
+                t.title.hash(&mut h);
+            }
+            if artist {
+                t.artist.hash(&mut h);
+            }
+            if album {
+                t.album.hash(&mut h);
+            }
+            if genre {
+                t.genre.hash(&mut h);
+            }
+            if numbers {
+                (t.disc_no, t.track_no).hash(&mut h);
+            }
+            match group {
+                Some(Tab::Artists) => t.artist_links.hash(&mut h),
+                Some(Tab::Albums) => t.album_artist.hash(&mut h),
+                Some(Tab::Folders) => t.local_path().hash(&mut h),
+                _ => {}
             }
             if analysis {
                 t.features
@@ -394,6 +413,34 @@ mod tests {
         ));
         tracks[0].duration = 30.;
         assert_eq!(b.tracks(&tracks, &hidden, "a", false, false).seconds, 30.);
+    }
+
+    #[test]
+    fn cached_view_only_reloads_for_relevant_metadata() {
+        let hidden = HashSet::new();
+        let mut b = Browser::default();
+        b.set_sort(Sort::Title);
+        let mut tracks = ["a", "b"].map(|id| {
+            Track::new(
+                id.into(),
+                library::Source::File("test.wav".into()),
+                id.into(),
+            )
+        });
+        let first = b.tracks(&tracks, &hidden, "", false, false);
+        tracks[0].genre = "Jazz".into();
+        assert!(Arc::ptr_eq(
+            &first,
+            &b.tracks(&tracks, &hidden, "", false, false)
+        ));
+        tracks[0].title = "c".into();
+        assert_eq!(b.tracks(&tracks, &hidden, "", false, false).items, [1, 0]);
+        assert_eq!(b.tracks(&tracks, &hidden, "jazz", false, false).items, [0]);
+        tracks[1].album = "Jazz".into();
+        assert_eq!(
+            b.tracks(&tracks, &hidden, "jazz", false, false).items,
+            [1, 0]
+        );
     }
 
     #[test]
