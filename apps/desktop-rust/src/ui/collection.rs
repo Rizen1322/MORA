@@ -620,15 +620,17 @@ impl Mora {
             }
             let lift = motion::bounce(ui.ctx(), resp.id.with("cover"), resp.hovered(), 0.55);
             let art = p - vec2(0., 5. * lift);
-            ui.painter().add(
-                Shadow {
-                    color: Color32::from_black_alpha(100),
-                    offset: [(8. * lift) as i8, (12. + 6. * lift) as i8],
-                    blur: 23,
-                    spread: 0,
-                }
-                .as_shape(rect(art, side, side).shrink(16.), 16),
-            );
+            if lift > 0.01 {
+                ui.painter().add(
+                    Shadow {
+                        color: Color32::from_black_alpha((100. * lift).round() as u8),
+                        offset: [(8. * lift) as i8, (12. + 6. * lift) as i8],
+                        blur: 23,
+                        spread: 0,
+                    }
+                    .as_shape(rect(art, side, side).shrink(16.), 16),
+                );
+            }
             if let Some(uri) = t.cover.as_deref().filter(|s| !s.starts_with("subsonic:")) {
                 sleeve::Sleeve::new(art + Vec2::splat(side / 2.), side, colors.card)
                     .tilt(-5. * lift, 0.)

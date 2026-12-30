@@ -25,6 +25,7 @@ pub(super) struct Music {
     shelves: Vec<Shelf>,
     pending: Option<oneshot::Receiver<anyhow::Result<Vec<Shelf>>>>,
     failed: bool,
+    chip_widths: Option<(crate::i18n::Locale, [f32; MOODS.len()])>,
 }
 
 impl Music {
@@ -68,6 +69,22 @@ impl Music {
         let delta = arrows(ui, header);
         ui.add_space(9.);
         let mut selected = None;
+        let locale = crate::i18n::locale();
+        let chip_widths = match &self.chip_widths {
+            Some((cached, widths)) if *cached == locale => *widths,
+            _ => {
+                let painter = ui.painter();
+                let mut widths = [0.; MOODS.len()];
+                for (w, (ru, en)) in widths.iter_mut().zip(MOODS) {
+                    *w = painter
+                        .layout_no_wrap(tr(ru, en).into(), font("medium", 13.), c.primary)
+                        .size()
+                        .x;
+                }
+                self.chip_widths = Some((locale, widths));
+                widths
+            }
+        };
         ScrollArea::horizontal()
             .id_salt("moods")
             .auto_shrink(false)
@@ -81,12 +98,11 @@ impl Music {
                     ui.spacing_mut().item_spacing.x = 7.;
                     for (i, (ru, en)) in MOODS.into_iter().enumerate() {
                         let name = tr(ru, en);
-                        let size = ui
-                            .painter()
-                            .layout_no_wrap(name.into(), font("medium", 13.), c.primary)
-                            .size()
-                            .x;
+                        let size = chip_widths[i];
                         let r = row(ui, size + 26., 33.);
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
                         let response = hit(ui, r, ("mood", i), "");
                         let on = self.mood == i;
                         let fill = if on {

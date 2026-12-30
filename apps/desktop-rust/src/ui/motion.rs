@@ -1,8 +1,26 @@
 use super::*;
 
+fn has_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 // Keep unstructured credits consistent with lib/artists.ts. A catalogue's
 // explicit credits take precedence, since an artist's name can contain commas.
 pub(super) fn artist_names(value: &str) -> Vec<&str> {
+    if !value.bytes().any(|b| b == b',' || b == b';')
+        && !has_ascii_ci(value, b"feat")
+        && !has_ascii_ci(value, b"ft")
+    {
+        let trimmed = value.trim();
+        return if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![trimmed]
+        };
+    }
     static DELIMITER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)\s*[,;]\s*|\s+(?:feat|ft)\.?\s+").unwrap()
     });
@@ -14,6 +32,54 @@ pub(super) fn artist_names(value: &str) -> Vec<&str> {
         .collect()
 }
 
+fn text_link_measured(
+    ui: &Ui,
+    p: Pos2,
+    text: &str,
+    face: FontId,
+    color: Color32,
+    width: f32,
+) -> (bool, f32) {
+    if width <= 1.
+        || text.is_empty()
+        || !ui
+            .clip_rect()
+            .expand(face.size)
+            .intersects(rect(p - vec2(0., face.size), width, face.size * 2.))
+    {
+        return (false, 0.);
+    }
+    let mut job = text::LayoutJob::simple_singleline(text.to_owned(), face, Color32::PLACEHOLDER);
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    let r = rect(p - vec2(0., size.y * 0.5), size.x.min(width), size.y);
+    if !ui.is_rect_visible(r) {
+        return (false, size.x);
+    }
+    let origin = ui.max_rect().min;
+    let key = (
+        "text-link",
+        text,
+        (p.x - origin.x).round() as i32,
+        (p.y - origin.y).round() as i32,
+    );
+    let tip = if galley.elided { text } else { "" };
+    let resp = hit(ui, r, key, tip);
+    let amount = hover(&resp);
+    let ink = blend(color, palette(ui.ctx()).primary, amount);
+    ui.painter().galley(p - vec2(0., size.y * 0.5), galley, ink);
+    if amount > 0. {
+        ui.painter().hline(
+            r.x_range(),
+            r.bottom() - 1.,
+            (1., ink.gamma_multiply(amount)),
+        );
+    }
+    (resp.clicked(), size.x)
+}
+
 pub(super) fn text_link(
     ui: &Ui,
     p: Pos2,
@@ -22,30 +88,7 @@ pub(super) fn text_link(
     color: Color32,
     width: f32,
 ) -> bool {
-    if width <= 1. || text.is_empty() {
-        return false;
-    }
-    let size = ui
-        .painter()
-        .layout_no_wrap(text.into(), face.clone(), color)
-        .size();
-    let r = rect(p - vec2(0., size.y * 0.5), size.x.min(width), size.y);
-    if !ui.is_rect_visible(r) {
-        return false;
-    }
-    let key = ("text-link", text, p.x.round() as i32, p.y.round() as i32);
-    let resp = hit(ui, r, key, if size.x > width { text } else { "" });
-    let amount = hover(&resp);
-    let ink = blend(color, palette(ui.ctx()).primary, amount);
-    line(ui, p, text, face, ink, width);
-    if amount > 0. {
-        ui.painter().hline(
-            r.x_range(),
-            r.bottom() - 1.,
-            (1., ink.gamma_multiply(amount)),
-        );
-    }
-    resp.clicked()
+    text_link_measured(ui, p, text, face, color, width).0
 }
 
 pub(super) fn artist_links(
@@ -56,6 +99,14 @@ pub(super) fn artist_links(
     color: Color32,
     width: f32,
 ) -> Option<String> {
+    if width <= 1.
+        || !ui
+            .clip_rect()
+            .expand(size)
+            .intersects(rect(p - vec2(0., size), width, size * 2.))
+    {
+        return None;
+    }
     let mut names: Vec<_> = t
         .artist_links
         .iter()
@@ -70,23 +121,30 @@ pub(super) fn artist_links(
         return None;
     }
     let font = FontId::proportional(size);
-    let measure = |s: &str| {
-        ui.painter()
-            .layout_no_wrap(s.to_owned(), font.clone(), color)
-            .size()
-            .x
-    };
     let end = p.x + width;
     let mut clicked = None;
+    let mut comma_galley = None;
     for (i, name) in names.into_iter().enumerate() {
         if i > 0 {
-            label(ui, p, ", ", size, color, end - p.x);
-            p.x += measure(", ");
+            let comma = comma_galley.get_or_insert_with(|| {
+                ui.painter()
+                    .layout_no_wrap(", ".into(), font.clone(), color)
+            });
+            let cw = comma.size().x;
+            if p.x + cw <= end {
+                ui.painter().galley(
+                    p - vec2(0., comma.size().y * 0.5),
+                    comma.clone(),
+                    color,
+                );
+            }
+            p.x += cw;
         }
-        if text_link(ui, p, name, font.clone(), color, end - p.x) {
+        let (hit_artist, drawn_w) = text_link_measured(ui, p, name, font.clone(), color, end - p.x);
+        if hit_artist {
             clicked = Some(name.to_owned());
         }
-        p.x += measure(name);
+        p.x += drawn_w;
         if p.x >= end {
             break;
         }

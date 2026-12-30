@@ -93,15 +93,17 @@ impl Mora {
                         response.hovered() || response.has_focus(),
                         0.18,
                     );
-                    ui.painter().add(
-                        Shadow {
-                            offset: [0, 7],
-                            blur: 15,
-                            spread: 0,
-                            color: Color32::from_black_alpha(38),
-                        }
-                        .as_shape(art, 12),
-                    );
+                    if hover > 0.01 {
+                        ui.painter().add(
+                            Shadow {
+                                offset: [0, 7],
+                                blur: 15,
+                                spread: 0,
+                                color: Color32::from_black_alpha((38. * hover).round() as u8),
+                            }
+                            .as_shape(art, 12),
+                        );
+                    }
                     let (title, artist) = if playlists {
                         let list = &self.shell.playlists[i];
                         ui.painter()
@@ -228,15 +230,17 @@ impl Mora {
                         response.hovered() || response.has_focus(),
                         0.18,
                     );
-                    ui.painter().add(
-                        Shadow {
-                            offset: [0, 7],
-                            blur: 15,
-                            spread: 0,
-                            color: Color32::from_black_alpha(38),
-                        }
-                        .as_shape(art, 12),
-                    );
+                    if hover > 0.01 {
+                        ui.painter().add(
+                            Shadow {
+                                offset: [0, 7],
+                                blur: 15,
+                                spread: 0,
+                                color: Color32::from_black_alpha((38. * hover).round() as u8),
+                            }
+                            .as_shape(art, 12),
+                        );
+                    }
                     ui.painter()
                         .rect_filled(art, 12, blend(c.card, c.accent, 0.14));
                     glyph(ui, art.center(), icon::VINYL_RECORD, side * 0.31, c.soft);

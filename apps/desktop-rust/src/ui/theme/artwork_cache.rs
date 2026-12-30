@@ -5,19 +5,44 @@ use eframe::egui::{
     epaint::mutex::Mutex,
     load::{DefaultTextureLoader, SizeHint, TextureLoadResult, TextureLoader, TexturePoll},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-const PIXEL_BYTES: usize = 32 * 1024 * 1024;
-const MAX_URIS: usize = 128;
+const PIXEL_BYTES: usize = 128 * 1024 * 1024;
+const TRIM_TARGET_BYTES: usize = 96 * 1024 * 1024;
+const MAX_URIS: usize = 512;
+const TRIM_INTERVAL: Duration = Duration::from_secs(1);
 const SUBSONIC: &str = "bytes://subsonic-";
 
 #[derive(Default)]
 struct Artwork {
     loader: DefaultTextureLoader,
     used: Mutex<HashMap<String, (u64, usize)>>,
+    last_trim: Mutex<Option<Instant>>,
 }
 
 impl Artwork {
+    fn trim_periodic(&self, ctx: &Context) {
+        {
+            let mut last = self.last_trim.lock();
+            if last.is_some_and(|t| t.elapsed() < TRIM_INTERVAL) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let over_budget = {
+            let used = self.used.lock();
+            let bytes = used.values().map(|(_, size)| size).sum::<usize>();
+            bytes > PIXEL_BYTES || used.len() > MAX_URIS
+        };
+        if over_budget {
+            self.trim(ctx, TRIM_TARGET_BYTES);
+        }
+    }
+
     fn trim(&self, ctx: &Context, budget: usize) {
         let pass = ctx.cumulative_pass_nr();
         let used = self.used.lock();
@@ -102,7 +127,7 @@ pub(super) fn install(ctx: &Context) {
     ctx.add_texture_loader(cache.clone());
     ctx.on_end_pass(
         "mora-artwork",
-        Arc::new(move |ctx| cache.trim(ctx, PIXEL_BYTES)),
+        Arc::new(move |ctx| cache.trim_periodic(ctx)),
     );
 }
 
@@ -167,5 +192,28 @@ mod tests {
         });
         let _ = ctx.run(Default::default(), |ctx| cache.trim(ctx, PIXEL_BYTES));
         assert_eq!(cache.used.lock().len(), MAX_URIS);
+    }
+
+    #[test]
+    fn trim_periodic_throttles_within_interval_and_respects_budget() {
+        let ctx = Context::default();
+        let cache = Arc::new(Artwork::default());
+        ctx.add_texture_loader(cache.clone());
+        let _ = ctx.run(Default::default(), |ctx| {
+            for i in 0..MAX_URIS + 5 {
+                let url = format!("{SUBSONIC}{i:x}");
+                let _ = ctx.try_load_texture(&url, TextureOptions::LINEAR, Default::default());
+            }
+        });
+        let _ = ctx.run(Default::default(), |ctx| cache.trim_periodic(ctx));
+        assert_eq!(cache.used.lock().len(), MAX_URIS);
+
+        let _ = ctx.run(Default::default(), |ctx| {
+            let url = format!("{SUBSONIC}extra");
+            let _ = ctx.try_load_texture(&url, TextureOptions::LINEAR, Default::default());
+            cache.trim_periodic(ctx);
+        });
+        // Within TRIM_INTERVAL, the second pass skips trimming.
+        assert_eq!(cache.used.lock().len(), MAX_URIS + 1);
     }
 }

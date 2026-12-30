@@ -110,6 +110,7 @@ struct Mora {
     preview_task: Option<tokio::task::JoinHandle<()>>,
     sp: spotify::Browser,
     status: String,
+    last_frame: std::time::Instant,
 }
 impl Mora {
     fn new() -> Self {
@@ -241,6 +242,7 @@ impl Mora {
                 settings["spotifyClientId"].as_str().unwrap_or_default(),
             ),
             status: String::new(),
+            last_frame: std::time::Instant::now(),
         };
         #[cfg(any(windows, test))]
         {
@@ -811,6 +813,13 @@ impl eframe::App for Mora {
             ctx.request_repaint_after(Duration::from_millis(interval));
             return;
         }
+        if let Some(min_interval) = frame_interval_for_hz(monitor_refresh_hz()) {
+            let elapsed = self.last_frame.elapsed();
+            if elapsed < min_interval {
+                std::thread::sleep(min_interval - elapsed);
+            }
+        }
+        self.last_frame = std::time::Instant::now();
         self.draw(ctx);
         #[cfg(windows)]
         if self.updates.poll(ctx) {
@@ -918,4 +927,104 @@ fn main() -> eframe::Result {
     drop(_guard);
     runtime.shutdown_background();
     result
+}
+
+fn monitor_refresh_hz() -> u32 {
+    #[cfg(windows)]
+    {
+        use std::sync::{Mutex, OnceLock};
+        static CACHED: OnceLock<Mutex<(std::time::Instant, u32)>> = OnceLock::new();
+        let lock = CACHED.get_or_init(|| {
+            Mutex::new((
+                std::time::Instant::now() - Duration::from_secs(60),
+                60,
+            ))
+        });
+        let mut guard = lock.lock().unwrap();
+        if guard.0.elapsed() < Duration::from_secs(10) {
+            return guard.1;
+        }
+        let hz = query_windows_refresh_hz().unwrap_or(60).max(30);
+        *guard = (std::time::Instant::now(), hz);
+        hz
+    }
+    #[cfg(not(windows))]
+    {
+        60
+    }
+}
+
+#[cfg(windows)]
+fn query_windows_refresh_hz() -> Option<u32> {
+    #[repr(C)]
+    struct DevModeW {
+        dm_device_name: [u16; 32],
+        dm_spec_version: u16,
+        dm_driver_version: u16,
+        dm_size: u16,
+        dm_driver_extra: u16,
+        dm_fields: u32,
+        _union: [u8; 16],
+        dm_color: i16,
+        dm_duplex: i16,
+        dm_y_resolution: i16,
+        dm_tt_option: i16,
+        dm_collate: i16,
+        dm_form_name: [u16; 32],
+        dm_log_pixels: u16,
+        dm_bits_per_pel: u32,
+        dm_pels_width: u32,
+        dm_pels_height: u32,
+        dm_display_flags: u32,
+        dm_display_frequency: u32,
+        dm_icm_method: u32,
+        dm_icm_intent: u32,
+        dm_media_type: u32,
+        dm_dither_type: u32,
+        dm_reserved1: u32,
+        dm_reserved2: u32,
+        dm_panning_width: u32,
+        dm_panning_height: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumDisplaySettingsW(device: *const u16, mode: u32, devmode: *mut DevModeW) -> i32;
+    }
+    const ENUM_CURRENT_SETTINGS: u32 = u32::MAX;
+    let mut mode: DevModeW = unsafe { std::mem::zeroed() };
+    mode.dm_size = std::mem::size_of::<DevModeW>() as u16;
+    let ok = unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
+    (ok != 0 && mode.dm_display_frequency >= 30).then_some(mode.dm_display_frequency)
+}
+
+fn frame_interval_for_hz(hz: u32) -> Option<Duration> {
+    if hz <= 120 {
+        return None;
+    }
+    let divisor = hz.div_ceil(120);
+    let target = Duration::from_secs_f64(divisor as f64 / hz as f64);
+    Some(target.saturating_sub(Duration::from_millis(2)))
+}
+
+#[cfg(test)]
+mod frame_pacing_tests {
+    use super::*;
+
+    #[test]
+    fn frame_interval_scales_with_monitor_refresh_rate() {
+        assert_eq!(frame_interval_for_hz(60), None);
+        assert_eq!(frame_interval_for_hz(120), None);
+        let iv_144 = frame_interval_for_hz(144).unwrap();
+        assert!(iv_144 >= Duration::from_millis(11) && iv_144 <= Duration::from_millis(13));
+        let iv_240 = frame_interval_for_hz(240).unwrap();
+        assert!(iv_240 >= Duration::from_millis(6) && iv_240 <= Duration::from_millis(7));
+        let iv_360 = frame_interval_for_hz(360).unwrap();
+        assert!(iv_360 >= Duration::from_millis(6) && iv_360 <= Duration::from_millis(7));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refresh_rate_is_valid() {
+        assert!(monitor_refresh_hz() >= 30);
+    }
 }
