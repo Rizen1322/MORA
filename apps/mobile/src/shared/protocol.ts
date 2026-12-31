@@ -33,6 +33,7 @@ export interface FetchArgs {
   body: string | ArrayBuffer | null;
   redirect?: RequestRedirect;
   maxBytes?: number;
+  timeoutMs?: number;
 }
 export interface FetchResult { status: number; url: string; headers: Record<string, string>; body: ArrayBuffer }
 

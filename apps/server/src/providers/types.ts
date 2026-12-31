@@ -89,16 +89,28 @@ export const NO_CAPS: Capabilities = {
 
 export async function httpJson<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<{ status: number; body: T | null; text: string }> {
   const { timeoutMs = 12000, signal, ...options } = init;
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const res = await networkFetch(url, { ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-  const text = await res.text();
-  let body: T | null = null;
+  signal?.throwIfAborted();
+  // JSC implements AbortSignal.any/timeout with explicit listeners and host
+  // timers. Dispose of both when the complete response (including text) settles.
+  const owner = new AbortController();
+  const abort = () => owner.abort(signal?.reason);
+  const timer = setTimeout(() => owner.abort(new DOMException('The operation timed out.', 'TimeoutError')), timeoutMs);
+  signal?.addEventListener('abort', abort, { once: true });
   try {
-    body = JSON.parse(text) as T;
-  } catch {
-    body = null;
+    const request = { ...options, timeoutMs, signal: owner.signal };
+    const res = await networkFetch(url, request);
+    const text = await res.text();
+    owner.signal.throwIfAborted();
+    let body: T | null = null;
+    try { body = JSON.parse(text) as T; } catch { /* Errors may be plain text. */ }
+    return { status: res.status, body, text };
+  } catch (error) {
+    owner.signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
-  return { status: res.status, body, text };
 }
 
 const downloads = new SharedPreparation<void>();
