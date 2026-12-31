@@ -23,7 +23,7 @@ else
     scenarios+=(starved starved-ready starved-path starved-paused starved-resumed interrupted-stream stuck-boundary)
     scenarios+=(moving-refill prime-wave retune-old-job starved-replay)
     scenarios+=(dislike missing-first filtered-recovery)
-    scenarios+=(mixed-prepared mixed-retry selection-owner stale-skip)
+    scenarios+=(mixed-prepared mixed-retry mixed-lost mixed-failure selection-owner stale-skip)
     scenarios+=(skip-cold skip-pause skip-reverse skip-replace skip-liked)
 fi
 for name in ShellState DSPRenderer MixTimeline MediaHTTP DownloadQueue DownloadsState ProbeWave QueueController; do

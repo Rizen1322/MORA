@@ -85,11 +85,11 @@ import Foundation
             manifest = try await waveRequest("/api/mobile/native-sources", body,
                                              timeout: offline || urgent ? 0.75 : isWave ? 2 : 30)
         } catch {
-            guard !native.isEmpty, !Task.isCancelled else { throw error }
-            // A saved song later in the window cannot replace a remote head whose
-            // manifest timed out. Let syncQueue retain its PCM or retry it alone.
+            guard !native.isEmpty, !Task.isCancelled, !NativeShellStore.isCancelled(error) else { throw error }
+            // A failed manifest says nothing about PCM already held by the host.
+            // Do not synthesize a local tail that would displace the prepared head.
             if !offline, let head = batch.first, !available.contains(head.trackId),
-               Self.manifestTimedOut(error), isWave || hasPreparedSuccessor() { throw error }
+               hasPreparedSuccessor() || (isWave && Self.manifestTimedOut(error)) { throw error }
             manifest = [:]
         }
         try Task.checkCancellation()
@@ -2057,7 +2057,7 @@ import Foundation
                 }
             } while items.isEmpty && hasMore
         } catch {
-            if recoveringWave { return }
+            if recoveringWave || hasPreparedSuccessor() { return }
             if isCurrent(), isWave, !waveFallbackActive, !waveOfflineOnly, !NativeShellStore.isCancelled(error) {
                 deferWaveRetry()
                 switchToDownloads(Self.manifestTimedOut(error) ? .preparation : .unavailable)

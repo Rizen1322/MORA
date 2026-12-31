@@ -437,6 +437,8 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
             // The embedded service has already retried its own read before returning this error.
             try await Task.sleep(nanoseconds: scenario == "wifi-prepared" ? 4_000_000_000 : 90_000_000)
             manifestTimeouts += 1
+            if scenario == "mixed-lost" { throw URLError(.networkConnectionLost) }
+            if scenario == "mixed-failure" { throw NativeServer.RequestFailure(timedOut: false) }
             throw URLError(.timedOut)
         }
         // Mirrors the embedded API contract, which is independently exercised in Vitest.
@@ -478,7 +480,7 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
 
     switch scenario {
     #if !MORA_BASELINE
-    case "mixed-prepared", "mixed-retry":
+    case "mixed-prepared", "mixed-retry", "mixed-lost", "mixed-failure":
         try await queue.startWave(source: "yandex", offline: false)
         try await wait { host.prepared.count == 3 }
         guard host.prepared.count == 3 else { return false }
@@ -501,7 +503,7 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         queue.refreshUpcomingTransitions()
         try await wait { manifestTimeouts > 0 && (!retry || host.queueManifests.count > before) }
         failRefill = false
-        print("mixed timeout=\(manifestTimeouts) singles=\(singles) retained=\(host.prepared.first == first.entryId)")
+        print("mixed failure=\(manifestTimeouts) singles=\(singles) retained=\(host.prepared.first == first.entryId)")
         guard manifestTimeouts == 1, singles == (retry ? 1 : 0), host.prepared.first == first.entryId,
               host.queueManifests.count == before + (retry ? 1 : 0) else { return false }
         // Advance the host's actual prepared head, without resolving a fresh manual Next.
