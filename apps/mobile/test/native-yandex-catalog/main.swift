@@ -319,4 +319,64 @@ func verifyHomeTracks() async throws {
 }
 try await verifyHomeTracks()
 
+func verifyHTTPStatus() async {
+    for status in [401, 403, 404, 429, 500, 503] {
+        let requests = CatalogCallLog()
+        let keys = CatalogCallLog()
+        let client = NativeYandexCatalog(credentialsLoader: {
+            keys.append(("GET", "credentials", ""))
+            return ("unchanged", "https://catalog.invalid")
+        }, fetch: { _, _ in
+            requests.append(("GET", "/search", ""))
+            return (status, Data("private body".utf8))
+        })
+        do {
+            _ = try await client.search("fixture")
+            fail("failed search was cached as successful")
+        } catch let refusal as NativeYandexCatalog.Failure {
+            check(refusal.statusCode == status, "wrong HTTP status \(status)")
+            check(!refusal.message.contains("private"), "provider body escaped")
+            check(requests.count == 1, "unchanged credential must not replay HTTP \(status)")
+            check(keys.count == (status == 401 ? 2 : 1), "only 401 rechecks credentials")
+        } catch { fail("unexpected HTTP error \(error)") }
+    }
+}
+await verifyHTTPStatus()
+
+// A token refresh in the middle of /account/status -> /users/{uid}/likes
+// must rebuild the whole page. Never send the former uid with the new key.
+actor RotatingCatalog {
+    var version = 1
+    private(set) var forbiddenReplays = 0
+    func credentials() -> (String, String) { ("fake-\(version)", "https://catalog.invalid") }
+    func fetch(_ request: URLRequest) -> (Int, Data) {
+        let second = request.value(forHTTPHeaderField: "Authorization") == "OAuth fake-2"
+        let data: Any
+        switch request.url!.path {
+        case "/account/status": data = ["account": ["uid": second ? 222 : 111]]
+        case "/users/111/likes/tracks":
+            version = 2
+            if second { forbiddenReplays += 1 }
+            return (401, Data())
+        case "/users/222/likes/tracks": data = ["library": ["tracks": [["id": 91]]]]
+        case "/tracks": data = [["id": 91, "title": "Second"]]
+        case "/search": data = ["tracks": ["results": [["id": second ? 92 : 89, "title": "Synthetic"]]]]
+        default: return (404, Data())
+        }
+        return (200, jsonData(["result": data]))
+    }
+}
+func verifyRotatingCatalog() async throws {
+    let remote = RotatingCatalog()
+    let client = NativeYandexCatalog(credentialsLoader: { await remote.credentials() }, fetch: { request, _ in await remote.fetch(request) })
+    let first = try await client.search("account")
+    check((first["tracks"] as? [[String: Any]])?.first?["id"] as? String == "89", "old account")
+    let likes = try await client.homeTracks()
+    check(await remote.forbiddenReplays == 0, "old UID never sent with replacement token")
+    check(likes.first?["id"] as? String == "91", "status and likes refreshed together")
+    let fresh = try await client.search("account")
+    check((fresh["tracks"] as? [[String: Any]])?.first?["id"] as? String == "92", "former account cache retired")
+}
+try await verifyRotatingCatalog()
+
 print("Native Yandex catalog: search, home, artist/album pagination, HTML stripping, image security and 401 refresh passed")

@@ -21,8 +21,8 @@ final class NativeYandexCatalog {
     typealias CredentialsLoader = () async throws -> (token: String, apiBase: String)
     typealias Fetch = (_ request: URLRequest, _ limit: Int) async throws -> (Int, Data)
 
-    private struct CacheEntry { let expires: Date; let value: [String: Any] }
-    private struct CredCache { let token: String; let apiBase: String; let expires: Date; var uid: String? = nil }
+    private struct CacheEntry { let owner: UUID; let expires: Date; let value: [String: Any] }
+    private struct CredCache { let id: UUID; let token: String; let apiBase: String; let expires: Date; var uid: String? = nil }
 
     private static let maxResponseBytes = 4 << 20
     private static let cacheLimit = 40
@@ -68,9 +68,8 @@ final class NativeYandexCatalog {
             }
         }
     }
-    private typealias Credentials = (token: String, apiBase: String)
-    private let pages = Requests<[String: Any]>()
-    private let credentials = Requests<Credentials>()
+    private let pages = Requests<CacheEntry>()
+    private let credentials = Requests<CredCache>()
     private var generation = 0
     private var cacheGeneration = 0
 
@@ -124,9 +123,10 @@ final class NativeYandexCatalog {
         guard (0...100).contains(page) else {
             throw Failure(statusCode: 400, message: "Некорректная страница каталога")
         }
-        return try await cached("search:\(type):\(page):\(trimmed)") { apiBase in
+        return try await cached("search:\(type):\(page):\(trimmed)") { cred in
+            let apiBase = cred.apiBase
             let qs = Self.formEncode([("text", trimmed), ("type", type), ("page", String(page)), ("playlist-in-best", "true")])
-            let raw = Self.object(try await self.call(method: "GET", path: "/search?\(qs)"))
+            let raw = Self.object(try await self.call(cred, method: "GET", path: "/search?\(qs)"))
             var tracks = Self.list(Self.object(raw["tracks"])["results"]).compactMap { Self.track($0, apiBase: apiBase) }
             var artists = Self.list(Self.object(raw["artists"])["results"]).compactMap { Self.artist($0, apiBase: apiBase) }
             var albums = Self.sortedByLikes(Self.list(Self.object(raw["albums"])["results"]).compactMap { Self.album($0, apiBase: apiBase) })
@@ -175,12 +175,13 @@ final class NativeYandexCatalog {
 
     func discovery(releases: Bool) async throws -> [[String: Any]] {
         let path = releases ? "/landing3/new-releases" : "/landing3/chart"
-        let page = try await cached(path) { apiBase in
-            let raw = Self.object(try await self.call(method: "GET", path: path))
+        let page = try await cached(path) { cred in
+            let apiBase = cred.apiBase
+            let raw = Self.object(try await self.call(cred, method: "GET", path: path))
             if releases {
                 let ids = Self.list(raw["newReleases"]).compactMap(Self.numericId).prefix(16)
                 guard !ids.isEmpty else { return ["items": []] }
-                let albums = try await self.call(method: "POST", path: "/albums",
+                let albums = try await self.call(cred, method: "POST", path: "/albums",
                     formBody: ids.map { ("album-ids", $0) })
                 let items = Self.list(albums).compactMap { Self.album($0, apiBase: apiBase) }
                 return ["items": items.filter { $0["available"] as? Bool != false }]
@@ -201,28 +202,34 @@ final class NativeYandexCatalog {
     }
 
     func home() async throws -> [String: Any] {
-        try await cached("home:search") { _ in
-            var page = try await self.homePage()
-            let artists = page["artists"] as? [[String: Any]] ?? []
-            page["artists"] = await self.enrichArtistPhotos(artists)
-            return page
-        }
+        let version = locked { cacheGeneration }
+        var page = try await homePage()
+        let owner = locked { creds?.id }
+        let artists = page["artists"] as? [[String: Any]] ?? []
+        page["artists"] = await enrichArtistPhotos(artists)
+        try Task.checkCancellation()
+        guard locked({ version == cacheGeneration && owner == creds?.id }) else { throw CancellationError() }
+        return page
     }
 
     private func homePage() async throws -> [String: Any] {
-        try await cached("home") { apiBase in
+        try await cached("home") { cred in
+            let apiBase = cred.apiBase
             let uid: String
-            if let cachedUid = self.locked({ self.creds?.uid }) {
+            if let cachedUid = cred.uid {
                 uid = cachedUid
             } else {
-                let statusRaw = Self.object(try await self.call(method: "GET", path: "/account/status"))
+                let statusRaw = Self.object(try await self.call(cred, method: "GET", path: "/account/status"))
                 guard let parsedUid = Self.numericId(Self.object(statusRaw["account"])["uid"]) else {
                     throw Failure(statusCode: 502, message: "Не удалось загрузить медиатеку Яндекс Музыки")
                 }
                 uid = parsedUid
-                self.locked { if var current = self.creds { current.uid = uid; self.creds = current } }
+                try self.locked {
+                    guard self.creds?.id == cred.id, !Task.isCancelled else { throw CancellationError() }
+                    self.creds?.uid = uid
+                }
             }
-            let likesRaw = Self.object(try await self.call(method: "GET", path: "/users/\(uid)/likes/tracks"))
+            let likesRaw = Self.object(try await self.call(cred, method: "GET", path: "/users/\(uid)/likes/tracks"))
             let ids = Self.list(Self.object(likesRaw["library"])["tracks"], limit: 60).compactMap { value -> String? in
                 let item = Self.object(value)
                 let base = Self.stringId(item["id"]) ?? ""
@@ -232,7 +239,7 @@ final class NativeYandexCatalog {
             }.prefix(20)
 
             let rawTracks: [Any] = ids.isEmpty ? [] : Self.list(
-                try await self.call(method: "POST", path: "/tracks", formBody: [("track-ids", ids.joined(separator: ","))]),
+                try await self.call(cred, method: "POST", path: "/tracks", formBody: [("track-ids", ids.joined(separator: ","))]),
                 limit: 20
             )
             let tracks = rawTracks.compactMap { Self.track($0, apiBase: apiBase) }
@@ -279,8 +286,9 @@ final class NativeYandexCatalog {
             for id in cleanIds {
                 group.addTask { [weak self] in
                     guard let self else { return (id, nil) }
-                    guard let page = try? await self.cached("artistBriefPhoto:\(id)", work: { apiBase in
-                        let brief = Self.object(try await self.call(method: "GET", path: "/artists/\(id)/brief-info"))
+                    guard let page = try? await self.cached("artistBriefPhoto:\(id)", work: { cred in
+                        let apiBase = cred.apiBase
+                        let brief = Self.object(try await self.call(cred, method: "GET", path: "/artists/\(id)/brief-info"))
                         if let parsed = Self.artist(brief["artist"], stats: brief["stats"], apiBase: apiBase),
                            let photo = parsed["imageUrl"] as? String, !photo.isEmpty {
                             return ["imageUrl": photo]
@@ -316,8 +324,9 @@ final class NativeYandexCatalog {
         guard let id = Self.numericId(id), (0...100).contains(page) else {
             throw Failure(statusCode: 400, message: "Некорректная страница каталога")
         }
-        let result = try await cached("artist-tracks:\(id):\(page)") { apiBase in
-            let response = Self.object(try await self.call(method: "GET", path: "/artists/\(id)/tracks?page=\(page)&page-size=50"))
+        let result = try await cached("artist-tracks:\(id):\(page)") { cred in
+            let apiBase = cred.apiBase
+            let response = Self.object(try await self.call(cred, method: "GET", path: "/artists/\(id)/tracks?page=\(page)&page-size=50"))
             let tracks = Self.list(response["tracks"]).compactMap { Self.track($0, apiBase: apiBase) }
             return ["tracks": tracks, "more": page < 100 && Self.more(response, page: page)]
         }
@@ -331,15 +340,16 @@ final class NativeYandexCatalog {
         guard (0...100).contains(page) else {
             throw Failure(statusCode: 400, message: "Некорректная страница каталога")
         }
-        return try await cached("artist:\(cleanId):\(page)") { apiBase in
+        return try await cached("artist:\(cleanId):\(page)") { cred in
+            let apiBase = cred.apiBase
             let qs = Self.formEncode([("page", String(page)), ("page-size", "20"), ("sort-by", "year")])
             if page > 0 {
-                let direct = Self.object(try await self.call(method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)"))
+                let direct = Self.object(try await self.call(cred, method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)"))
                 let albums = Self.list(direct["albums"]).compactMap { Self.album($0, apiBase: apiBase) }
                 return ["albums": albums, "hasMoreAlbums": Self.more(direct, page: page)]
             }
-            async let briefLoad: Any = self.call(method: "GET", path: "/artists/\(cleanId)/brief-info")
-            async let directLoad = self.callResult(method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)")
+            async let briefLoad: Any = self.call(cred, method: "GET", path: "/artists/\(cleanId)/brief-info")
+            async let directLoad = self.callResult(cred, method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)")
 
             let brief = Self.object(try await briefLoad)
             let stats = brief["stats"]
@@ -373,8 +383,9 @@ final class NativeYandexCatalog {
         guard let cleanId = Self.numericId(id) else {
             throw Failure(statusCode: 400, message: "Некорректный ID каталога")
         }
-        return try await cached("album:\(cleanId)") { apiBase in
-            let raw = Self.object(try await self.call(method: "GET", path: "/albums/\(cleanId)/with-tracks"))
+        return try await cached("album:\(cleanId)") { cred in
+            let apiBase = cred.apiBase
+            let raw = Self.object(try await self.call(cred, method: "GET", path: "/albums/\(cleanId)/with-tracks"))
             guard let album = Self.album(raw, apiBase: apiBase) else {
                 throw Failure(statusCode: 404, message: "Альбом не найден")
             }
@@ -410,8 +421,9 @@ final class NativeYandexCatalog {
               let kind = Self.numericId(parts[1]) else {
             throw Failure(statusCode: 400, message: "Некорректный ID плейлиста")
         }
-        return try await cached("playlist:\(uid):\(kind)") { apiBase in
-            let raw = Self.object(try await self.call(method: "GET", path: "/users/\(uid)/playlists/\(kind)"))
+        return try await cached("playlist:\(uid):\(kind)") { cred in
+            let apiBase = cred.apiBase
+            let raw = Self.object(try await self.call(cred, method: "GET", path: "/users/\(uid)/playlists/\(kind)"))
             guard var playlist = Self.playlist(raw, apiBase: apiBase) else {
                 throw Failure(statusCode: 404, message: "Плейлист не найден")
             }
@@ -436,7 +448,7 @@ final class NativeYandexCatalog {
             for start in stride(from: 0, to: missingIds.count, by: 100) {
                 let chunk = Array(missingIds[start..<min(start + 100, missingIds.count)])
                 let batch = Self.list(
-                    try await self.call(method: "POST", path: "/tracks", formBody: [("track-ids", chunk.joined(separator: ","))]),
+                    try await self.call(cred, method: "POST", path: "/tracks", formBody: [("track-ids", chunk.joined(separator: ","))]),
                     limit: 100
                 )
                 for rawTrack in batch {
@@ -543,46 +555,62 @@ final class NativeYandexCatalog {
         return result
     }
 
-    private func cached(_ key: String, work: @escaping (_ apiBase: String) async throws -> [String: Any]) async throws -> [String: Any] {
-        let version = locked { cacheGeneration }
-        let value = try await shared(pages, key, lookup: {
+    private func cached(_ key: String, work: @escaping (CredCache) async throws -> [String: Any]) async throws -> [String: Any] {
+        let (account, version) = locked { (generation, cacheGeneration) }
+        let page = try await shared(pages, key, lookup: {
             guard version == cacheGeneration else { throw CancellationError() }
-            if let entry = cache[key], entry.expires > Date() {
+            if let entry = cache[key], entry.expires > Date(), entry.owner == creds?.id {
                 cacheOrder.removeAll { $0 == key }
                 cacheOrder.append(key)
-                return entry.value
+                return entry
             }
             cache.removeValue(forKey: key)
             cacheOrder.removeAll { $0 == key }
             return nil
-        }, store: { value in
-            self.cache[key] = CacheEntry(expires: Date().addingTimeInterval(Self.cacheTTL), value: value)
+        }, store: { entry in
+            guard entry.owner == self.creds?.id else { throw CancellationError() }
+            self.cache[key] = entry
             self.cacheOrder.append(key)
             if self.cacheOrder.count > Self.cacheLimit {
                 self.cache.removeValue(forKey: self.cacheOrder.removeFirst())
             }
         }, load: {
             do {
-                let cred = try await self.loadCredentials()
-                try Task.checkCancellation()
-                return try await work(cred.apiBase)
+                let original = try await self.loadCredentials(account)
+                func load(_ cred: CredCache) async throws -> CacheEntry {
+                    try Task.checkCancellation()
+                    let value = try await work(cred)
+                    return CacheEntry(owner: cred.id, expires: Date().addingTimeInterval(Self.cacheTTL), value: value)
+                }
+                do {
+                    return try await load(original)
+                } catch let error as Failure where error.statusCode == 401 {
+                    // A different token can mean a different account. Rebuild
+                    // the read from scratch, never replay a former user's URL.
+                    let fresh = try await self.loadCredentials(account, renewing: original.id)
+                    guard fresh.token != original.token else { throw error }
+                    return try await load(fresh)
+                }
             } catch {
                 try Task.checkCancellation()
                 throw Self.friendlyNetworkError(error)
             }
         })
-        guard locked({ version == cacheGeneration }) else { throw CancellationError() }
-        return value
+        guard locked({ version == cacheGeneration && page.owner == creds?.id }) else { throw CancellationError() }
+        return page.value
     }
 
-    private func loadCredentials() async throws -> Credentials {
-        let version = locked { generation }
+    private func loadCredentials(_ account: Int, renewing: UUID? = nil) async throws -> CredCache {
         let cred = try await shared(credentials, "account", lookup: {
-            guard version == generation else { throw CancellationError() }
-            if let c = creds, c.expires > Date() { return (c.token, c.apiBase) }
+            guard account == generation else { throw CancellationError() }
+            if let c = creds, c.expires > Date(), c.id != renewing { return c }
             return nil
         }, store: { loaded in
-            self.creds = CredCache(token: loaded.token, apiBase: loaded.apiBase, expires: Date().addingTimeInterval(Self.credentialsTTL))
+            if self.creds?.id != loaded.id {
+                self.cache.removeAll()
+                self.cacheOrder.removeAll()
+            }
+            self.creds = loaded
         }, load: {
             let loaded = try await self.credentialsLoader()
             guard !loaded.token.isEmpty else {
@@ -591,18 +619,18 @@ final class NativeYandexCatalog {
             guard let base = Self.checkedApiBase(loaded.apiBase) else {
                 throw Failure(statusCode: 502, message: "Некорректный адрес API Яндекса")
             }
-            return (loaded.token, base)
+            let current = self.locked { self.creds }
+            let same = current?.token == loaded.token && current?.apiBase == base
+            return CredCache(id: same ? current?.id ?? UUID() : UUID(), token: loaded.token, apiBase: base,
+                             expires: Date().addingTimeInterval(Self.credentialsTTL), uid: same ? current?.uid : nil)
         })
-        guard locked({ version == generation }) else { throw CancellationError() }
+        guard locked({ account == generation && creds?.id == cred.id }) else { throw CancellationError() }
         return cred
     }
 
-    private func call(method: String, path: String, formBody: [(String, String)]? = nil, allowRetry: Bool = true) async throws -> Any {
-        let gen = locked { generation }
-        let cred = try await loadCredentials()
-        guard locked({ generation }) == gen else {
-            throw Failure(statusCode: 409, message: "Подключение Яндекс Музыки изменилось. Повторите запрос")
-        }
+    private func call(_ cred: CredCache, method: String, path: String, formBody: [(String, String)]? = nil) async throws -> Any {
+        try Task.checkCancellation()
+        guard locked({ creds?.id == cred.id }) else { throw CancellationError() }
         guard let url = URL(string: cred.apiBase + path) else {
             throw Failure(statusCode: 400, message: "Некорректный запрос каталога")
         }
@@ -618,24 +646,23 @@ final class NativeYandexCatalog {
 
         let (status, data) = try await fetch(request, Self.maxResponseBytes)
         try Task.checkCancellation()
-        guard locked({ generation }) == gen else { throw CancellationError() }
-        if status == 401 || status == 403 {
-            try locked {
-                guard generation == gen else { throw CancellationError() }
-                if creds?.token == cred.token { creds = nil }
+        guard locked({ creds?.id == cred.id }) else { throw CancellationError() }
+        guard (200..<300).contains(status) else {
+            let message: String
+            switch status {
+            case 401: message = "Токен не принят. Подключите Яндекс Музыку заново"
+            case 403: message = "Яндекс Музыка ограничила доступ к этому разделу"
+            case 404: message = "Раздел Яндекс Музыки не найден"
+            case 429: message = "Слишком много запросов к Яндекс Музыке. Попробуйте позже"
+            case 500...599: message = "Яндекс Музыка временно недоступна. Попробуйте позже"
+            default: message = "Яндекс Музыка не выполнила запрос"
             }
-            if allowRetry {
-                _ = try await loadCredentials()
-                guard locked({ generation }) == gen else { throw CancellationError() }
-                return try await call(method: method, path: path, formBody: formBody, allowRetry: false)
-            }
-            throw Failure(statusCode: 401, message: "Токен не принят. Подключите Яндекс Музыку заново")
+            throw Failure(statusCode: (400...599).contains(status) ? status : 502, message: message)
         }
         guard data.count <= Self.maxResponseBytes else {
             throw Failure(statusCode: 502, message: "Яндекс Музыка вернула слишком большой ответ")
         }
-        guard (200..<300).contains(status),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               json["error"] == nil,
               let result = json["result"] else {
             throw Failure(statusCode: 502, message: "Яндекс Музыка не выполнила запрос (HTTP \(status))")
@@ -643,8 +670,8 @@ final class NativeYandexCatalog {
         return result
     }
 
-    private func callResult(method: String, path: String) async -> Result<Any, Error> {
-        do { return .success(try await call(method: method, path: path)) }
+    private func callResult(_ cred: CredCache, method: String, path: String) async -> Result<Any, Error> {
+        do { return .success(try await call(cred, method: method, path: path)) }
         catch { return .failure(error) }
     }
 
@@ -652,7 +679,8 @@ final class NativeYandexCatalog {
 
     static func checkedApiBase(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: trimmed), let host = url.host?.lowercased(), url.user == nil, url.password == nil else { return nil }
+        guard let url = URL(string: trimmed), let host = url.host?.lowercased(), url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
         let isLoopback = ["127.0.0.1", "::1", "[::1]", "localhost"].contains(host)
         if url.scheme == "https" { return trimmed }
         if isLoopback && url.scheme == "http" { return trimmed }
