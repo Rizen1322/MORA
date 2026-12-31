@@ -685,6 +685,7 @@ final class NativePlayerModel: ObservableObject {
     @Published private(set) var albumPath: String?
     private var navigationTrack = ""
     private let waveformCache = NativeWaveformCache()
+    private var upcomingCache = NativeUpcomingCache()
     private var nextArtworkKey = ""
     private var lastBlendStyleName: String?
     private var ratingDismissTask: Task<Void, Never>?
@@ -837,19 +838,24 @@ final class NativePlayerModel: ObservableObject {
                     let store = NativeShellStore.shared
                     let queue = NativeQueueController.shared
                     let wave = StationSelection.shared.device == nil && queue.handlesWaveNext && queue.currentEntry?.entryId == next.entryId
-                    let metadata: (String, String) -> NativePlayerRow? = { entry, id in
-                        guard let track = store?.byId[id] else { return nil }
-                        return NativePlayerRow(id: entry, trackId: id, title: track.title, artist: track.artist,
-                                               automix: false, cover: track.cover, artwork: nil)
+                    let rows = self.upcomingCache.rows(for: next, source: store, revision: store?.playerQueueRevision ?? 0,
+                                                       waveRevision: wave ? queue.entriesRevision : nil,
+                                                       waveIndex: wave ? queue.index : nil) { result in
+                        let metadata: (String, String) -> NativePlayerRow? = { entry, id in
+                            guard let track = store?.byId[id] else { return nil }
+                            return NativePlayerRow(id: entry, trackId: id, title: track.title, artist: track.artist,
+                                                   automix: false, cover: track.cover, artwork: nil)
+                        }
+                        if wave {
+                            // Only the controller knows which entries Wave can actually advance to.
+                            let order = queue.entries.dropFirst(queue.index + 1).lazy.map { (entryId: $0.entryId, trackId: $0.trackId) }
+                            result.mergeUpcoming(order, metadata: metadata)
+                        } else if let store, let at = store.queue.firstIndex(where: { $0.entryId == result.entryId }) {
+                            let order = store.queue.dropFirst(at + 1).lazy.map { (entryId: $0.entryId, trackId: $0.trackId) }
+                            result.mergeUpcoming(order, metadata: metadata, includeExtra: { store.reaction($0) >= 0 })
+                        }
                     }
-                    if wave {
-                        // Only the controller knows which entries Wave can actually advance to.
-                        let order = queue.entries.dropFirst(queue.index + 1).lazy.map { (entryId: $0.entryId, trackId: $0.trackId) }
-                        next.mergeUpcoming(order, metadata: metadata)
-                    } else if let store, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
-                        let order = store.queue.dropFirst(at + 1).lazy.map { (entryId: $0.entryId, trackId: $0.trackId) }
-                        next.mergeUpcoming(order, metadata: metadata, includeExtra: { store.reaction($0) >= 0 })
-                    }
+                    next.upcoming = rows
                 }
             }
             let nextReaction = MainActor.assumeIsolated { StationSelection.shared.changedTrack } ? 0 : (NativeShellStore.shared?.reaction(next.trackId) ?? 0)

@@ -1205,7 +1205,7 @@ final class NativeShellStore: ObservableObject {
     /// Screens drawn in Swift: a page view left over from a route change must not ask WebContent for them.
     static let ownScreens: Set<String> = ["/settings", "/sources", "/downloads", "/sound", "/backups", "/statistics", "/lan-sync"]
     @Published private(set) var library: [NativeTrack] = []
-    private(set) var byId: [String: NativeTrack] = [:]
+    private(set) var byId: [String: NativeTrack] = [:] { didSet { playerQueueRevision &+= 1 } }
     private(set) var cachedLiked: [NativeTrack] = []
     private(set) var offlineTrackCount = 0
     private(set) var recentlyPlayedTracks: [NativeTrack] = []
@@ -1226,7 +1226,16 @@ final class NativeShellStore: ObservableObject {
     let diagnostics = NativeDiagnosticsState()
     /// Bumped on every snapshot: native pages reload their description from the page.
     @Published private(set) var revision = 0
-    private(set) var queue: [NativeQueuedTrack] = []
+    // The full player merges library metadata, reactions and queue order.
+    // A playhead tick alone must not rebuild that list.
+    private(set) var playerQueueRevision: UInt = 0
+    private var syncedQueueRevision: UInt?
+    private(set) var queue: [NativeQueuedTrack] = [] {
+        didSet {
+            syncedQueueRevision = nil
+            playerQueueRevision &+= 1
+        }
+    }
     @Published private(set) var playlists: [NativePlaylist] = []
     @Published private(set) var ui = NativeUiState()
     /// The route on screen: the page's, or the one native just asked for (until the page confirms it).
@@ -1255,7 +1264,7 @@ final class NativeShellStore: ObservableObject {
     private var artistPrefetch: Task<Void, Never>?
     private var artistMisses: [String: Date] = [:]
     private var bannerTask: DispatchWorkItem?
-    private var reactions = NativeReactionOutbox()
+    private var reactions = NativeReactionOutbox() { didSet { playerQueueRevision &+= 1 } }
     private var sendingReactions = false
     @Published private(set) var sheetOpen = false
     private var pending: (path: String, at: Date)?
@@ -1725,9 +1734,10 @@ final class NativeShellStore: ObservableObject {
         if homeBasis != qc.waveBasis { homeBasis = qc.waveBasis }
         let playing = qc.isWave && player.playing && qc.currentEntry?.entryId == player.entryId
         // The page's snapshot knows nothing about the Swift queue: only override what the controller owns.
-        if !qc.entries.isEmpty {
-            let mapped = qc.entries.compactMap { NativeQueuedTrack(["entryId": $0.entryId, "trackId": $0.trackId]) }
+        if !qc.entries.isEmpty, syncedQueueRevision != qc.entriesRevision {
+            let mapped = qc.entries.map { NativeQueuedTrack(entryId: $0.entryId, trackId: $0.trackId) }
             if mapped != self.queue { self.queue = mapped }
+            syncedQueueRevision = qc.entriesRevision
         }
         var nextUi = self.ui
         if !qc.entries.isEmpty || NativeMixHost.shared.active {

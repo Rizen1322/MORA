@@ -273,3 +273,38 @@ precondition(reboundRows[0].title == "library" && reboundRows.allSatisfy { !$0.a
 precondition(projectedRows([("q1","t1"),("q2","t2")]) == Array(booked.prefix(2)))
 precondition(projectedRows([]).isEmpty)
 print("Requested queue: crossed recordings, changed order, real plan adjacency and Wave tail")
+
+var projection = NativeUpcomingCache()
+let ownerA = NSObject(), ownerB = NSObject()
+var builds = 0
+var inputQueue = NativePlayerState()
+inputQueue.entryId = "now"
+inputQueue.trackId = "a"
+inputQueue.upcoming = booked
+func projectTest(_ state: NativePlayerState, owner: NSObject = ownerA, rev: UInt = 0, wave: UInt? = nil, at: Int? = nil) {
+    let projected = projection.rows(for: state, source: owner, revision: rev, waveRevision: wave, waveIndex: at) {
+        builds += 1
+        $0.upcoming = Array($0.upcoming.reversed())
+    }
+    precondition(projected == Array(state.upcoming.reversed()))
+}
+for tick in 0..<100 {
+    inputQueue.position = Double(tick)
+    inputQueue.blendProgress = Double(tick) / 100
+    projectTest(inputQueue)
+}
+precondition(builds == 1)
+inputQueue.upcoming[0].plannedStyle = "other"
+projectTest(inputQueue)
+inputQueue.entryId = "new-entry"
+projectTest(inputQueue)
+inputQueue.trackId = "other-recording"
+projectTest(inputQueue)
+projectTest(inputQueue, rev:1)
+projectTest(inputQueue, rev:1, wave:7, at:0)
+projectTest(inputQueue, rev:1, wave:7, at:1)
+projectTest(inputQueue, rev:1, wave:8, at:1)
+projectTest(inputQueue, owner:ownerB, rev:1, wave:8, at:1)
+projectTest(inputQueue, owner:ownerB, rev:1, wave:8, at:1)
+precondition(builds == 9, "Do not reuse rows after a new plan, source, recording, library or Wave order")
+print("Queue projection: 100 playhead ticks share one list, eight distinct invalidations")

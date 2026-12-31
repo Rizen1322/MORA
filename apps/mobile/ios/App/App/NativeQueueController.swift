@@ -132,7 +132,13 @@ import Foundation
     }
 
     private var queueSnapshot = NativePreparationTicket()
-    private(set) var entries: [Entry] = [] { didSet { invalidateQueueSnapshot() } }
+    private(set) var entriesRevision: UInt = 0
+    private(set) var entries: [Entry] = [] {
+        didSet {
+            entriesRevision &+= 1
+            invalidateQueueSnapshot()
+        }
+    }
     private var originalOrder: [String]?
     private(set) var index: Int = 0
     private(set) var context = Context(type: "library", id: nil, label: "Медиатека")

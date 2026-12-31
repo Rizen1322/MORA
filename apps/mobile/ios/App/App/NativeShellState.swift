@@ -123,6 +123,10 @@ struct NativePlaylist: Equatable, Identifiable {
 
 struct NativeQueuedTrack: Equatable {
     let entryId: String, trackId: String
+    init(entryId: String, trackId: String) {
+        self.entryId = entryId
+        self.trackId = trackId
+    }
     init?(_ value: [String: Any]) {
         guard let entry = value["entryId"] as? String, let track = value["trackId"] as? String else { return nil }
         entryId = entry; trackId = track

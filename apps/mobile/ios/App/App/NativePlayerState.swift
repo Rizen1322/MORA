@@ -310,6 +310,36 @@ struct NativePlayerState: Equatable {
     }
 }
 
+/// Keep only the current projection. Planning and cover changes still
+/// invalidate it even when both the recorded queue and the clock are unchanged.
+struct NativeUpcomingCache {
+    private struct Key: Equatable {
+        let source: ObjectIdentifier?
+        let revision: UInt
+        let waveRevision: UInt?
+        let waveIndex: Int?
+        let entry: String
+        let track: String
+        let planned: [NativePlayerRow]
+    }
+    private var key: Key?
+    private var result: [NativePlayerRow] = []
+
+    mutating func rows(for state: NativePlayerState, source: AnyObject?, revision: UInt,
+                       waveRevision: UInt?, waveIndex: Int?,
+                       build: (inout NativePlayerState) -> Void) -> [NativePlayerRow] {
+        let input = Key(source: source.map(ObjectIdentifier.init), revision: revision,
+                        waveRevision: waveRevision, waveIndex: waveIndex,
+                        entry: state.entryId, track: state.trackId, planned: state.upcoming)
+        if key == input { return result }
+        var projected = state
+        build(&projected)
+        key = input
+        result = projected.upcoming
+        return result
+    }
+}
+
 /// GeometryReader supplies the safe rectangle after the player's outer padding.
 /// Reserve the two 44pt artwork controls and all five transport hit targets.
 struct NativePartyLayout {
