@@ -1,5 +1,27 @@
 import Foundation
 
+func checkReceipts() {
+    func valid(_ status: Int, _ bytes: Int64 = 512, _ length: String? = "512", _ range: String? = nil,
+               type: String? = "audio/mpeg", coding: String? = nil) -> Bool {
+        do {
+            try NativeDownloadJob.validateReceipt(status: status, bytes: bytes, length: length, range: range,
+                                                  mediaType: type, encoding: coding)
+            return true
+        } catch { return false }
+    }
+    precondition(valid(200) && valid(200, 512, nil, type: nil) && valid(200, 512, "132", coding: "gzip"))
+    precondition(valid(206, 512, "512", "bytes 0-511/512") && valid(206, 512, "212", "bytes 300-511/512"))
+    precondition(!valid(200, 0, "0") && !valid(200, 512, "511") && !valid(200, 512, "513"))
+    precondition(!valid(200, 512, "512", "bytes 0-511/512") && !valid(204) && !valid(206))
+    precondition(!valid(200, type: "Text/HTML; charset=utf-8") && !valid(200, type: "application/problem+json"))
+    precondition(!valid(206, 512, "512", "bytes 0-511/1024") && !valid(206, 512, "512", "bytes 512-1023/1024"))
+    precondition(!valid(206, 512, "512", "bytes 0-511/*") && !valid(206, 512, "512", "bytes 1-511/512"))
+    precondition(!valid(206, 512, nil, "bytes 5-9223372036854775807/512") && !valid(206, 512, nil, "bytes -1-511/512"))
+    precondition(valid(200, NativeDownloadJob.maximumBytes, nil) && !valid(200, NativeDownloadJob.maximumBytes + 1, nil))
+}
+checkReceipts()
+
+
 var job = NativeDownloadJob(trackId: "one", title: "Трек", artist: "Исполнитель", album: "", duration: 180, expectedBytes: 1000)
 assert(job.state == .queued)
 job.receivedBytes = 400

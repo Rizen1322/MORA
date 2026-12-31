@@ -10,6 +10,52 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
             self = supportsBackground && ["direct", "yandex"].contains(sourceKind) ? .background : .inApp
         }
     }
+    static let maximumBytes: Int64 = 128 * 1024 * 1024
+    enum ReceiptError: LocalizedError {
+        case size, range, format
+        var errorDescription: String? {
+            switch self {
+            case .size: return "Файл пустой или больше 128 МБ"
+            case .range: return "Трек загрузился не полностью. Повторите загрузку"
+            case .format: return "Сервис вернул страницу или данные вместо аудио"
+            }
+        }
+    }
+
+    /// Validate the final file, not just the status of the last HTTP response.
+    /// A resumed 206 can describe only the tail of an assembled file.
+    static func validateReceipt(status: Int, bytes: Int64, length: String?, range: String?,
+                                mediaType: String?, encoding: String?) throws {
+        guard (1...maximumBytes).contains(bytes) else { throw ReceiptError.size }
+        let type = mediaType?.lowercased().split(separator: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !["text/html", "application/xhtml+xml", "application/json", "text/xml", "application/xml"].contains(type),
+              !type.hasSuffix("+json") else { throw ReceiptError.format }
+        func number(_ field: Substring) -> Int64? {
+            guard !field.isEmpty, field.utf8.count <= 24, field.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return Int64(field)
+        }
+        let coding = encoding?.lowercased().trimmingCharacters(in: .whitespaces) ?? ""
+        let identity = coding.isEmpty || coding == "identity"
+        var expected = bytes
+        if status == 206 {
+            guard identity, let range, range.utf8.count <= 96, range.lowercased().hasPrefix("bytes ") else { throw ReceiptError.range }
+            let parts = range.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2, number(parts[1]) == bytes else { throw ReceiptError.range }
+            let offsets = parts[0].split(separator: "-", omittingEmptySubsequences: false)
+            guard offsets.count == 2, let first = number(offsets[0]), first < bytes, number(offsets[1]) == bytes - 1 else {
+                throw ReceiptError.range
+            }
+            expected = bytes - first
+        } else {
+            guard status == 200, range == nil else { throw ReceiptError.range }
+        }
+        // URLSession may transparently decompress a 200 response. In that
+        // case Content-Length describes the wire bytes, not this file.
+        if identity, let length, number(length.trimmingCharacters(in: .whitespaces)[...]) != expected {
+            throw ReceiptError.range
+        }
+    }
+
     var id = UUID().uuidString
     var trackId: String
     var title: String, artist: String, album: String

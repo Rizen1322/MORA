@@ -127,7 +127,7 @@ import Network
     func localFile(_ trackId: String) -> URL? {
         func valid(_ url: URL) -> Bool {
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true, let size = values.fileSize, size > 0, size <= 128 * 1024 * 1024 else { return false }
+                  values.isRegularFile == true, let size = values.fileSize, size > 0, Int64(size) <= NativeDownloadJob.maximumBytes else { return false }
             return FileManager.default.isReadableFile(atPath: url.path)
         }
         if let cached = readyFiles[trackId] {
@@ -463,6 +463,13 @@ import Network
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         DispatchQueue.main.async {
             guard let id = downloadTask.taskDescription, self.tasks[id] === downloadTask, let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
+            if totalBytesExpectedToWrite > NativeDownloadJob.maximumBytes || totalBytesWritten > NativeDownloadJob.maximumBytes {
+                self.tasks.removeValue(forKey: id)?.cancel()
+                self.started[id] = nil
+                self.jobs[i].finish(.failure(NativeDownloadJob.ReceiptError.size))
+                self.publish(force: true)
+                return
+            }
             let prevBytes = self.jobs[i].receivedBytes
             self.jobs[i].receivedBytes = totalBytesWritten
             if totalBytesExpectedToWrite > 0 { self.jobs[i].expectedBytes = totalBytesExpectedToWrite }
@@ -494,7 +501,12 @@ import Network
                     throw self.failure("Сервис отклонил загрузку — обновите адрес в MORA")
                 }
                 let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard bytes > 0, Int64(bytes) <= self.cacheBudget else { throw self.failure("Пустой файл или превышен лимит кэша") }
+                try NativeDownloadJob.validateReceipt(status: response.statusCode, bytes: Int64(bytes),
+                                                      length: response.value(forHTTPHeaderField: "Content-Length"),
+                                                      range: response.value(forHTTPHeaderField: "Content-Range"),
+                                                      mediaType: response.value(forHTTPHeaderField: "Content-Type"),
+                                                      encoding: response.value(forHTTPHeaderField: "Content-Encoding"))
+                guard Int64(bytes) <= self.cacheBudget else { throw self.failure("Превышен лимит кэша") }
                 var protected = self.currentPinnedSet()
                 protected.insert(job.trackId)
                 self.evictOldestIfNeeded(protecting: protected, reserveBytes: Int64(bytes), replacing: id)
