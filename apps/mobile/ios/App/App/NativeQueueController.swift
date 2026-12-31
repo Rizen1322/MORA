@@ -145,8 +145,11 @@ import Foundation
     private var hostIndex = 0
     private var waveOffline = false
     private var waveOfflineOnly = false
+    private var refillFailure: NativeServer.RequestFailure?
     private(set) var waveRequestId = 0 {
         didSet {
+            if let refillFailure, waveError == refillFailure.message { waveError = nil }
+            refillFailure = nil
             cancelSelection()
             retuneTask?.cancel()
             retuneTask = nil
@@ -184,6 +187,22 @@ import Foundation
         waveFallbackActive = true
         fallbackAttempt = waveOfflineOnly ? nil : FallbackAttempt(reason: reason, mediaProgress: mediaProgress,
                                                                  previousEntry: currentEntry?.entryId)
+    }
+
+    /// A provider refusal, rate limit or empty recommendation is not a path
+    /// failure. A real media stall, a lost transport or an offline path still
+    /// permits the downloaded queue. A local JS deadline cannot evict live PCM.
+    private func preservePlayback(after error: Error) -> Bool {
+        if NativeShellStore.isCancelled(error) { return true }
+        if let failure = error as? NativeServer.RequestFailure {
+            if failure.status == 401 || failure.status == 403 || failure.status == 429 { return true }
+            if NativeShellStore.shared?.offline ?? waveOffline { return false }
+            if failure.providerCode == "offline" || failure.providerCode == "connection" { return false }
+            if failure.timedOut || failure.providerCode == "timeout" { return ownsHostEntry }
+            return failure.status != nil
+        }
+        let ns = error as NSError
+        return ns.domain == "NativeWave" && ns.code == 1
     }
 
     private func beginFallback(after error: Error) {
@@ -384,7 +403,7 @@ import Foundation
 
     private func scheduleWaveRecovery() {
         // Repeated host snapshots must not keep pushing the same retry into the future.
-        guard waveRecoveryTask == nil else { return }
+        guard waveRecoveryTask == nil, refillFailure?.status != 401, refillFailure?.status != 403 else { return }
         let host = NativeMixHost.shared
         guard waveSource != nil, waveFallbackActive, !waveOfflineOnly, !waveLoading,
               !(NativeShellStore.shared?.offline ?? waveOffline),
@@ -748,6 +767,7 @@ import Foundation
             }
             let destination = min(target, entries.count - 1)
             guard destination != index, entries.indices.contains(destination) else {
+                if let refillFailure, request == waveRequestId { throw refillFailure }
                 throw NSError(domain: "NativeWave", code: 3, userInfo: [NSLocalizedDescriptionKey:
                     "Нет следующего трека Яндекса. Повторите попытку."])
             }
@@ -857,7 +877,7 @@ import Foundation
                 try await startAt(index, paused: false, startPosition: restoredPosition)
                 return
             } catch {
-                guard isWave, !waveOfflineOnly, !NativeShellStore.isCancelled(error) else { throw error }
+                guard isWave, !waveOfflineOnly, !preservePlayback(after: error) else { throw error }
                 guard request == waveRequestId, currentEntry?.entryId == entry.entryId else { return }
             }
         }
@@ -1189,6 +1209,10 @@ import Foundation
                 return
             } catch {
                 guard reqId == waveRequestId, !userPaused(), !NativeShellStore.isCancelled(error) else { return }
+                if preservePlayback(after: error) {
+                    waveError = error.localizedDescription
+                    throw error
+                }
                 let fallback = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
                 guard reqId == waveRequestId, !userPaused() else { return }
                 if !fallback.isEmpty {
@@ -1219,7 +1243,7 @@ import Foundation
                 try await playEntries(radioEntries, at: 0, context: waveContext(for: "online", offlineFallback: false), keepWave: true)
                 return
             } catch {
-                guard reqId == waveRequestId, !userPaused() else { return }
+                guard reqId == waveRequestId, !userPaused(), !NativeShellStore.isCancelled(error) else { return }
                 let fallback = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
                 guard reqId == waveRequestId, !userPaused() else { return }
                 if !fallback.isEmpty {
@@ -1434,6 +1458,11 @@ import Foundation
             } catch {
                 guard request == waveRequestId, !NativeShellStore.isCancelled(error) else { return }
                 deferWaveRetry()
+                if preservePlayback(after: error) {
+                    waveError = error.localizedDescription
+                    onStateChange?()
+                    return
+                }
                 if let stall = error as? NativeMediaStall { switchToDownloads(.mediaStall, mediaProgress: stall.mediaProgress) }
                 else { switchToDownloads(.unavailable) }
                 return
@@ -2101,6 +2130,11 @@ import Foundation
             if recoveringWave || hasPreparedSuccessor() { return }
             if isCurrent(), isWave, !waveFallbackActive, !waveOfflineOnly, !NativeShellStore.isCancelled(error) {
                 deferWaveRetry()
+                if preservePlayback(after: error) {
+                    waveError = error.localizedDescription
+                    onStateChange?()
+                    return
+                }
                 switchToDownloads(Self.manifestTimedOut(error) ? .preparation : .unavailable)
             } else if isCurrent(), !NativeShellStore.isCancelled(error) {
                 NativeShellStore.shared?.show(error.localizedDescription)
@@ -2416,7 +2450,8 @@ import Foundation
             let snapshot = NativeMixHost.shared.snapshot
             let recovering = waveFallbackActive && force && canRetryWave &&
                 snapshot["canContinueWave"] as? Bool == true
-            if !isOffline && (!waveFallbackActive || recovering) && (force || canRetryWave) {
+            let awaitingRetry = refillFailure != nil && (!canRetryWave || refillFailure?.status == 401 || refillFailure?.status == 403)
+            if !isOffline && !awaitingRetry && (!waveFallbackActive || recovering) && (force || canRetryWave) {
                 deferWaveRetry()
                 var yBody: [String: Any] = ["count": 3, "queue": Array(yandexQueueIds.suffix(40)), "fresh": yandexWaveNeedsFresh]
                 if !yandexWaveNeedsFresh {
@@ -2424,8 +2459,11 @@ import Foundation
                     if let yandexBatchId { yBody["batchId"] = yandexBatchId }
                 }
                 if let yandexStationSeed { yBody["seed"] = yandexStationSeed }
-                if var res = try? await waveRequest("/api/providers/yandex/wave", yBody) {
+                do {
+                    var res = try await waveRequest("/api/providers/yandex/wave", yBody)
                     guard isCurrent() else { return }
+                    if let refillFailure, waveError == refillFailure.message { waveError = nil }
+                    refillFailure = nil
                     let excluded = waveFallbackActive ? Set(entries.prefix(index + 1).suffix(40).map(\.trackId)) : existing
                     var newEntries = await collectYandexWaveEntries(from: res, limit: 3, excluding: excluded)
                     guard isCurrent() else { return }
@@ -2437,11 +2475,9 @@ import Foundation
                         yBody["session"] = sid
                         yBody["batchId"] = batch
                         yBody["fresh"] = false
-                        if let next = try? await waveRequest("/api/providers/yandex/wave", yBody) {
-                            guard isCurrent() else { return }
-                            res = next
-                            newEntries = await collectYandexWaveEntries(from: next, limit: 3, excluding: excluded)
-                        }
+                        res = try await waveRequest("/api/providers/yandex/wave", yBody)
+                        guard isCurrent() else { return }
+                        newEntries = await collectYandexWaveEntries(from: res, limit: 3, excluding: excluded)
                         guard isCurrent() else { return }
                     }
                     if recovering {
@@ -2473,10 +2509,22 @@ import Foundation
                             return
                         }
                     }
+                } catch {
+                    guard isCurrent(), !NativeShellStore.isCancelled(error) else { return }
+                    if let failure = error as? NativeServer.RequestFailure, preservePlayback(after: failure) {
+                        refillFailure = failure
+                        let delay = max(12, min(2_147_483_647, failure.retryAfterSeconds ?? 0))
+                        nextWaveAttemptAt = ProcessInfo.processInfo.systemUptime + Double(delay)
+                        if !waveFallbackActive, !entries.indices.contains(index + 1) {
+                            waveError = failure.message
+                            onStateChange?()
+                        }
+                    } else { refillFailure = nil }
                 }
             }
             guard isCurrent() else { return }
             if !waveFallbackActive {
+                if !isOffline, refillFailure != nil { return }
                 if isOffline || entries.count <= index + 1 { switchToDownloads(isOffline ? .path : .rotor) }
                 return
             }

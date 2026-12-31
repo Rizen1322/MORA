@@ -311,7 +311,16 @@ final class NativeMixHost {
         completion(.success([:]))
     }
 }
-enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
+enum NativeServer {
+    struct RequestFailure: LocalizedError {
+        var message = "provider unavailable"
+        var status: Int? = nil
+        var timedOut = false
+        var providerCode: String? = nil
+        var retryAfterSeconds: Int? = nil
+        var errorDescription: String? { message }
+    }
+}
 @MainActor enum NativeServerApp {
     static let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     static var fixture: ((String, [String: Any]) async throws -> [String: Any]?)?
@@ -356,6 +365,56 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         return [:]
     }
 }
+
+#if !MORA_BASELINE
+@MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
+    let host = NativeMixHost.shared, store = NativeShellStore.shared!
+    let refill = scenario.hasPrefix("api-refill")
+    let status = ["api-auth": 401, "api-denied": 403, "api-limited": 429, "api-service": 503,
+                  "api-refill": 429, "api-refill-auth": 401][scenario]
+    let expected = NativeServer.RequestFailure(message: "fixture-\(status ?? 0)", status: status,
+        providerCode: status == 429 ? "rate_limit" : (status == 401 ? "auth" : "service"), retryAfterSeconds: status == 429 ? 60 : nil)
+    let provider = NativeServerApp.fixture!
+    var calls = 0
+    if refill {
+        try await queue.startWave(source: "yandex", offline: false)
+        for _ in 0..<100 where host.prepared.count != 3 { try await Task.sleep(nanoseconds: 10_000_000) }
+        guard host.prepared.count == 3 else { return false }
+    } else {
+        try await queue.play(trackIds: ["playing"], at: 0, context: .init(type: "album", id: "test", label: "Playing"))
+    }
+    let anchor = queue.currentEntry, priorContext = queue.context
+    NativeServerApp.fixture = { path, body in
+        if path == "/api/providers/yandex/wave" {
+            calls += 1
+            if status == nil { return ["items": []] }
+            throw expected
+        }
+        return try await provider(path, body)
+    }
+    if refill {
+        for entry in queue.entries.dropFirst() { try await queue.editQueue(action: "remove", entryId: entry.entryId) }
+    }
+    var errors = 0
+    for _ in 0..<(refill ? 3 : 1) {
+        do {
+            if refill { try await queue.command("nexttrack") }
+            else { try await queue.startWave(source: "yandex", offline: false) }
+        } catch let error as NativeServer.RequestFailure {
+            if status == error.status && error.message == expected.message { errors += 1 }
+        } catch where status == nil && (error as NSError).code == 1 { errors += 1 }
+    }
+    print("API calls=\(calls) errors=\(errors) starts=\(host.starts) retained=\(queue.currentEntry == anchor)")
+    guard calls == 1, errors == (refill ? 3 : 1), queue.currentEntry == anchor, queue.context == priorContext,
+          host.starts.count == 1, MoraPlaybackJournal.fallbacks.isEmpty else { return false }
+    guard refill else { return queue.waveSource == nil }
+    // An actual path loss still authorizes the saved queue during API backoff.
+    store.offline = true
+    queue.handleNetworkChange(offline: true)
+    for _ in 0..<100 where queue.entries.count == 1 { try await Task.sleep(nanoseconds: 10_000_000) }
+    return queue.currentEntry == anchor && queue.entries.count > 1 && queue.entries[1].trackId.hasPrefix("saved-")
+}
+#endif
 
 // Isolate each case in a fresh process. The real queue, download list, timers and
 // source handoff run here. The host, embedded server and providers are fakes.
@@ -480,6 +539,8 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
 
     switch scenario {
     #if !MORA_BASELINE
+    case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
+        return try await checkAPIFailure(scenario, queue)
     case "empty-restore":
         host.active = false
         var reads = 0

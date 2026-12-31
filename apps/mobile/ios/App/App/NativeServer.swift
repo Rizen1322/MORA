@@ -43,6 +43,8 @@ final class NativeServer {
         let message: String
         var status: Int? = nil
         var timedOut = false
+        var providerCode: String? = nil
+        var retryAfterSeconds: Int? = nil
         var errorDescription: String? { message }
     }
     /// Diagnostics (MoraAudioPlugin.diagnosticReport): what each request, download and long JS call cost.
@@ -241,7 +243,11 @@ final class NativeServer {
             do {
                 let value = try JSONSerialization.jsonObject(with: reply.data) as? [String: Any]
                 guard (200..<300).contains(reply.status) else {
-                    throw RequestFailure(message: value?["error"] as? String ?? "Ошибка медиатеки (\(reply.status))", status: reply.status)
+                    let category = value?["providerCode"] as? String
+                    if category == "cancelled" { throw CancellationError() }
+                    throw RequestFailure(message: value?["error"] as? String ?? "Ошибка медиатеки (\(reply.status))",
+                                         status: reply.status, providerCode: category,
+                                         retryAfterSeconds: value?["retryAfterSeconds"] as? Int)
                 }
                 guard let value else { throw RequestFailure(message: "Неверный ответ медиатеки") }
                 finishNative(id, .success(value))
