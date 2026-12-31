@@ -2590,6 +2590,56 @@ struct NativeMixMark {
     let position: Double
     var blend: NativeMixBlend? = nil
 }
+/// Account for scheduled audio only as it passes the host's presentation cursor.
+/// Wall time includes stalls/pauses, and media position jumps on seeks and tempo changes.
+struct NativePlayClock {
+    struct Receipt {
+        let entryId: String
+        let serial: UInt64
+        let sampleRate: Double
+        var frames: Int64 = 0
+        var seconds: Double { Double(frames) / sampleRate }
+    }
+
+    private var index = -1
+    private var current: Receipt?
+    private var recent: [Receipt] = []
+
+    func receipt(for entryId: String, serial: UInt64? = nil) -> Receipt? {
+        func matches(_ r: Receipt) -> Bool { r.entryId == entryId && (serial == nil || serial == r.serial) }
+        if let current, matches(current) { return current }
+        return recent.last(where: matches)
+    }
+
+    mutating func select(_ next: Int, tracks: [[String: Any]], sampleRate: Double, restart: Bool = false) {
+        guard restart || next != index else { return } // A seek, resume or graph rebuild preserves the play.
+        index = next
+        if let current {
+            recent.append(current)
+            if recent.count > 16 { recent.removeFirst() }
+        }
+        let id = tracks.indices.contains(next) ? tracks[next]["entryId"] as? String : nil
+        current = Receipt(entryId: id ?? "", serial: (current?.serial ?? 0) &+ 1, sampleRate: sampleRate)
+    }
+
+    /// DSP marks bracket 128-frame slices. Count output once, on the main deck,
+    /// including partial intervals but excluding a frozen decoder or padded tail.
+    mutating func advance(from: Int64, to: Int64, marks: [NativeMixMark], at: Int,
+                          tracks: [[String: Any]], sampleRate: Double) {
+        guard to > from else { return }
+        var first = at
+        while first > 0 && marks[first].frame > from { first -= 1 }
+        for i in first...at {
+            let a = marks[i]
+            if index != a.index { select(a.index, tracks: tracks, sampleRate: sampleRate) }
+            guard i + 1 < marks.count else { break }
+            let b = marks[i + 1]
+            guard a.index != b.index || a.position != b.position else { continue }
+            current?.frames += max(0, min(to, b.frame) - max(from, a.frame))
+        }
+    }
+}
+
 struct NativeMixBlock {
     let left: Data
     let right: Data

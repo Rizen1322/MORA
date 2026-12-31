@@ -264,7 +264,7 @@ import Foundation
     private var nextWaveAttemptAt: TimeInterval = 0
     private var activePlayRecord: Task<Int?, Never>?
     private var activePlayEntry: Entry?
-    private var playStartedAt = Date()
+    private var activePlaySerial: UInt64?
     private var yandexAccountRevision = 0
     private var yandexLinked = false
     private var yandexSessionId: String?
@@ -2976,7 +2976,7 @@ import Foundation
     }
 
     private func beginPlay(_ entry: Entry) {
-        playStartedAt = Date()
+        activePlaySerial = NativeMixHost.shared.playReceipt(for: entry.entryId)?.serial
         activePlayEntry = entry
         recordRecentTrack(entry.trackId)
         if entry.yandexOwner == yandexAccountRevision, let sid = entry.yandexSessionId, !sid.isEmpty, let yid = entry.yandexId, !yid.isEmpty {
@@ -3011,8 +3011,11 @@ import Foundation
     }
 
     private func finishPlay(reason: String) {
-        let playedSec = max(0.0, Date().timeIntervalSince(playStartedAt))
         let finishedEntry = activePlayEntry
+        let playedSec = activePlaySerial.flatMap { serial in
+            finishedEntry.flatMap { NativeMixHost.shared.playReceipt(for: $0.entryId, serial: serial)?.seconds }
+        } ?? 0
+        activePlaySerial = nil
         activePlayEntry = nil
         if let finishedEntry, finishedEntry.yandexOwner == yandexAccountRevision, let sid = finishedEntry.yandexSessionId, !sid.isEmpty, let yid = finishedEntry.yandexId, !yid.isEmpty {
             let type: String?
@@ -3030,7 +3033,7 @@ import Foundation
         }
         guard let record = activePlayRecord else { return }
         activePlayRecord = nil
-        let ms = Int(max(0, playedSec * 1000))
+        let ms = Int((playedSec * 1000).rounded())
         Task {
             guard let id = await record.value else { return }
             _ = try? await NativeServerApp.request("PATCH", "/api/plays/\(id)", body: ["playedMs": ms, "endReason": reason])

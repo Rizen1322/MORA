@@ -16,6 +16,14 @@ final class NativeMixHost {
     private var cached: [String: Any] = ["active": false, "playing": false, "index": 0, "position": 0.0, "duration": 0.0]
     var snapshot: [String: Any] { lock.lock(); defer { lock.unlock() }; return cached }
     var active: Bool { snapshot["active"] as? Bool == true }
+    // Work-queue accounting, published with the corresponding state. Do not
+    // expose entry history in diagnostics or in the JavaScript snapshot.
+    private var playClock = NativePlayClock()
+    private var publishedClock = NativePlayClock()
+    func playReceipt(for id: String, serial: UInt64? = nil) -> NativePlayClock.Receipt? {
+        lock.lock(); defer { lock.unlock() }
+        return publishedClock.receipt(for: id, serial: serial)
+    }
     private var folder: URL?
     private var id = ""
     private var bytes: [Int: Int] = [:]
@@ -201,7 +209,7 @@ final class NativeMixHost {
             result["lastTransitionLogId"] = log.id
             result["lastTransitionEntryId"] = log.entryId
         }
-        lock.lock(); cached = result; lock.unlock()
+        lock.lock(); cached = result; publishedClock = playClock; lock.unlock()
         if let skip = waitingSkip,
            skip.epoch != epoch || skip.control != controlRevision || !wantsPlaying || failed ||
            initialTicket != nil || preparation !== skip.job ||
@@ -446,13 +454,14 @@ final class NativeMixHost {
                 }
                 self.artworks.removeAll()
                 for i in raw.indices.dropFirst(max(0, start - 1)) { self.installArtwork(raw[i], at: i) }
+                if self.renderer != nil { self.updatePosition() }
                 self.config = config; self.config["tracks"] = metadata; self.tracks = metadata
                 for (i, track) in metadata.enumerated() { self.pendingUploads.remove(Self.key(track, i)) }
                 self.mediaResetPending = false
                 if self.engine == nil { try self.buildGraph(); self.underruns = 0; self.maxRenderMs = 0 }
                 self.preparing = false; self.failed = false
                 self.manualAdvance = false
-                try self.select(index: start, position: position, playing: config["paused"] as? Bool != true)
+                try self.select(index: start, position: position, playing: config["paused"] as? Bool != true, restart: true)
                 self.prune()
                 if self.targets.isEmpty { self.installTargets() }
                 self.reply(completion, .success(self.viewState()))
@@ -1051,7 +1060,7 @@ final class NativeMixHost {
             self.reply(completion, .success(self.snapshot))
         }
     }
-    private func select(index: Int, position: Double, playing: Bool, manual: Bool = false) throws {
+    private func select(index: Int, position: Double, playing: Bool, manual: Bool = false, restart: Bool = false) throws {
         // Reject unavailable navigation before stopping the audible graph.
         guard available(index) else { throw Failure.invalid }
         if engine == nil && playing && !interrupted && !mediaResetPending { try buildGraph() }
@@ -1072,6 +1081,7 @@ final class NativeMixHost {
         wantsPlaying = playing
         if engine != nil { try fill() }
         if playing { try startPlayer() }
+        playClock.select(index, tracks: tracks, sampleRate: sr, restart: restart)
         let nextTr = tracks.indices.contains(index + 1) ? tracks[index + 1]["transition"] as? [String: Any] : nil
         MoraPlaybackJournal.record("native.mix.select", [
             "index": index,
@@ -1153,8 +1163,10 @@ final class NativeMixHost {
             let estimated = played.sampleTime - Int64(outputLatency * sr)
             audible = max(completed, estimated)
         }
+        let prior = presented
         presented = max(presented, min(queued, max(0, audible)))
         guard let at = marks.lastIndex(where: { $0.frame <= presented }) else { return }
+        playClock.advance(from: prior, to: presented, marks: marks, at: at, tracks: tracks, sampleRate: sr)
         let a = marks[at]
         if index != a.index { manualAdvance = false }
         index = a.index; position = a.position; blend = a.blend

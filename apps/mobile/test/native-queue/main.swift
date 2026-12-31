@@ -135,6 +135,10 @@ final class NativeShellStore {
 }
 final class NativeMixHost {
     #if !MORA_BASELINE
+    var playClock = NativePlayClock()
+    func playReceipt(for id: String, serial: UInt64? = nil) -> NativePlayClock.Receipt? {
+        playClock.receipt(for: id, serial: serial)
+    }
     var holdStart: String?
     var resumeStart: (() -> Void)?
     var advanceBeforeSkipFailure: String?
@@ -308,6 +312,9 @@ final class NativeMixHost {
         lastStartPosition = config["position"] as? Double
         starts.append(item["trackId"] as! String)
         if emulateHost {
+            #if !MORA_BASELINE
+            playClock.select(0, tracks: [item], sampleRate: 48000, restart: true)
+            #endif
             selections.append(item["entryId"] as! String)
             active = true
             prepared = []
@@ -399,7 +406,7 @@ enum NativeServer {
     let host = NativeMixHost.shared, provider = NativeServerApp.fixture!
     var feedback = 0, firstRequest = false, preview: [String: Any]?
     var liked = [String]()
-    var endings = [String](), completed: [[String: Any]] = []
+    var endings = [String](), elapsed = [Int](), completed: [[String: Any]] = []
     let album = NativeQueueController.Context(type: "album", id: "original", label: "Fixture")
     NativeServerApp.fixture = { path, body in
         switch path {
@@ -412,7 +419,10 @@ enum NativeServer {
         case "/api/providers/yandex/feedback":
             feedback += 1
             if let event = body["event"] as? [String: Any], let type = event["type"] as? String,
-               type == "skip" || type == "trackFinished" { endings.append(type) }
+               type == "skip" || type == "trackFinished" {
+                endings.append(type)
+                elapsed.append(event["totalPlayedSeconds"] as? Int ?? -1)
+            }
             if let event = body["event"] as? [String: Any], event["type"] as? String == "like",
                let id = event["trackId"] as? String { liked.append(id) }
             return [:]
@@ -440,8 +450,52 @@ enum NativeServer {
         try await queue.startWave(source: "yandex", offline: false)
         guard try await wait({ host.prepared.count == 3 && feedback >= 2 }),
               let current = queue.currentEntry, let target = host.prepared.first else { return false }
-        let manual = scenario != "feedback-natural"
+        let manual = scenario != "feedback-natural" && scenario != "feedback-promote"
         switch scenario {
+        case "feedback-clock", "feedback-long", "feedback-replay":
+            let rows = [["entryId": current.entryId], ["entryId": target]]
+            func mark(_ frame: Int64, _ seconds: Double, index: Int = 0) -> NativeMixMark {
+                NativeMixMark(frame: frame, index: index, position: seconds)
+            }
+            func present(_ from: Int64, _ to: Int64, _ marks: [NativeMixMark]) {
+                host.playClock.advance(from: from, to: to, marks: marks,
+                    at: marks.lastIndex(where: { $0.frame <= to })!, tracks: rows, sampleRate: 48000)
+            }
+            // Half a second of output, a one-second decoder stall, more queued but not presented.
+            let first = [mark(0, 0), mark(24000, 0.75), mark(72000, 0.75), mark(96000, 1.5)]
+            present(0, 12000, first)
+            present(12000, 12000, first)
+            present(12000, 72000, first)
+            try await queue.command("seekto", seekTime: 11)
+            host.playClock.select(0, tracks: rows, sampleRate: 48000)
+            let end: Int64 = scenario == "feedback-long" ? 1_476_000 : 36_000
+            present(0, end, [mark(0, 11), mark(end, 11 + Double(end) / 48000)])
+            if scenario == "feedback-replay" {
+                // The next play reused an entry ID before the finish callback.
+                host.playClock.select(0, tracks: rows, sampleRate: 48000, restart: true)
+                present(0, 48000, [mark(0, 0), mark(48000, 1)])
+            }
+            host.playClock.select(1, tracks: rows, sampleRate: 48000)
+            try await queue.command("nexttrack")
+        case "feedback-promote":
+            let marks = [
+                NativeMixMark(frame: 0, index: 0, position: 37),
+                NativeMixMark(frame: 48000, index: 0, position: 38),
+                NativeMixMark(frame: 48000, index: 1, position: 2),
+                NativeMixMark(frame: 96000, index: 1, position: 3),
+            ]
+            host.playClock.advance(from: 0, to: 60000, marks: marks, at: 2,
+                tracks: [["entryId": current.entryId], ["entryId": target]], sampleRate: 48000)
+            guard host.playReceipt(for: target)?.frames == 12000 else { return false }
+            host.snapshot["index"] = 1
+            host.snapshot["entryId"] = target
+            host.snapshot["manualAdvance"] = nil
+            queue.syncFromHost(host.snapshot)
+        case "feedback-idle":
+            try await queue.command("pause")
+            try await Task.sleep(nanoseconds: 405_000_000)
+            try await queue.command("play")
+            try await queue.command("nexttrack")
         case "feedback-natural":
             host.snapshot["index"] = 1
             host.snapshot["entryId"] = target
@@ -457,7 +511,11 @@ enum NativeServer {
         queue.syncFromHost(host.snapshot)
         guard try await wait({ !endings.isEmpty && !completed.isEmpty }) else { return false }
         let logged = completed.first?["endReason"] as? String
-        print("events=\(endings) logged=\(logged ?? "-")")
+        let played = completed.first?["playedMs"] as? Int
+        print("events=\(endings) logged=\(logged ?? "-") ms=\(played ?? -1) seconds=\(elapsed)")
+        let expectedMs = ["feedback-clock": 1250, "feedback-long": 31250,
+                          "feedback-replay": 1250, "feedback-promote": 1000][scenario] ?? 0
+        guard played == expectedMs, elapsed == [expectedMs / 1000] else { return false }
         return endings == [manual ? "skip":"trackFinished"] && completed.count == 1 &&
             logged == (manual ? "skip":"transition") && queue.currentEntry?.entryId == target
     }
@@ -1117,7 +1175,7 @@ enum NativeServer {
 
     switch scenario {
     #if !MORA_BASELINE
-    case "feedback-next", "feedback-publish", "feedback-natural", "bulk-feedback", "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
+    case "feedback-clock", "feedback-long", "feedback-replay", "feedback-promote", "feedback-idle", "feedback-next", "feedback-publish", "feedback-natural", "bulk-feedback", "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
         return try await checkStationOwnership(scenario, queue)
     case "catalog-download", "catalog-pause", "catalog-newer", "catalog-link", "catalog-tail", "catalog-tail-linked", "catalog-order", "catalog-radio", "catalog-cancel", "catalog-retune":
         return try await checkCatalogSelection(scenario, queue)
