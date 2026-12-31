@@ -33,7 +33,11 @@ import WidgetKit
                 }
             }
         }
+        host.onExternalControl = { action, position, entry in
+            StationSelection.shared.routeExternal(action, time: position, hostEntry: entry)
+        }
         NativePlaybackActions.handler = { [weak host] in
+            if StationSelection.shared.routeExternal("toggle", hostEntry: host?.snapshot["entryId"] as? String) { return }
             if NativeShellStore.shared?.sharedLibrary == true || host?.active != true {
                 try? await NativeQueueController.shared.command("toggle")
                 return
@@ -42,6 +46,7 @@ import WidgetKit
             _ = await withCheckedContinuation { done in host.command("toggle", source: "control") { done.resume(returning: $0) } }
         }
         NativePlaybackActions.nextHandler = { [weak host] in
+            if StationSelection.shared.routeExternal("nexttrack", hostEntry: host?.snapshot["entryId"] as? String) { return }
             if NativeShellStore.shared?.sharedLibrary == true {
                 try? await NativeQueueController.shared.command("nexttrack")
                 return
@@ -50,6 +55,7 @@ import WidgetKit
             _ = await withCheckedContinuation { done in host.command("nexttrack", source: "control") { done.resume(returning: $0) } }
         }
         NativePlaybackActions.mixNowHandler = { [weak host] in
+            if StationSelection.shared.routeExternal("mixnow", hostEntry: host?.snapshot["entryId"] as? String) { return }
             if NativeShellStore.shared?.sharedLibrary == true {
                 try? await NativeQueueController.shared.command("mixnow")
                 return
@@ -58,6 +64,7 @@ import WidgetKit
             _ = await withCheckedContinuation { done in host.command("mixnow", source: "control") { done.resume(returning: $0) } }
         }
         NativePlaybackActions.likeHandler = { [weak host] in
+            if StationSelection.shared.routeExternal("like", hostEntry: host?.snapshot["entryId"] as? String) { return }
             let tid = NativeQueueController.shared.currentEntry?.trackId
                 ?? (host?.snapshot["currentTrack"] as? [String: Any])?["trackId"] as? String
                 ?? NativeShellStore.shared?.ui.now?.id

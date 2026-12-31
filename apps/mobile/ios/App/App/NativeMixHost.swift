@@ -94,6 +94,7 @@ final class NativeMixHost {
     @MainActor var canRemotePrevious: (@MainActor (String) -> Bool?)?
     @MainActor var onRemotePrevious: (@MainActor () async -> Bool)?
     @MainActor var onRemoteRetry: (@MainActor () async -> Void)?
+    @MainActor var onExternalControl: (@MainActor (String, Double?, String?) -> Bool)?
     private var pendingMixNowStyle: String?
     private var pendingMixNow = false
     private var loggedTransitionEntries: Set<String> = []
@@ -1601,21 +1602,20 @@ final class NativeMixHost {
                     let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
                     let id = UUID().uuidString
                     MoraPlaybackJournal.record("native.mix.callback", ["id": id, "action": action, "seekTime": time ?? -1])
-                    if (action == "play" || action == "toggle"), self.snapshot["failed"] as? Bool == true {
-                        Task { @MainActor in
-                            guard self.active, self.snapshot["ownership"] as? Int == owner else { return }
+                    let entry = self.snapshot["entryId"] as? String
+                    Task { @MainActor in
+                        guard self.active, self.snapshot["ownership"] as? Int == owner else { return }
+                        if self.onExternalControl?(action, time, entry) == true { return }
+                        if (action == "play" || action == "toggle"), self.snapshot["failed"] as? Bool == true {
                             await self.onRemoteRetry?()
-                        }
-                    } else if action == "nexttrack" || action == "previoustrack" {
-                        Task { @MainActor in
-                            guard self.active, self.snapshot["ownership"] as? Int == owner else { return }
+                        } else if action == "nexttrack" || action == "previoustrack" {
                             let handler = action == "nexttrack" ? self.onRemoteNext : self.onRemotePrevious
                             if await handler?() != true {
                                 self.command(action, source: "remote", id: id, owner: owner) { _ in }
                             }
+                        } else {
+                            self.command(action, time: time, source: "remote", id: id, owner: owner) { _ in }
                         }
-                    } else {
-                        self.command(action, time: time, source: "remote", id: id, owner: owner) { _ in }
                     }
                     return .success
                 }

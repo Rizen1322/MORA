@@ -23,6 +23,16 @@ var missing = speaker("plum")
 missing["glagol"] = nil
 precondition(Station(missing) == nil)
 precondition(Station.track("123:45") == "123" && Station.track("abc") == nil && Station.track("123:45:67") == nil)
+for action in ["play", "pause", "toggle", "nexttrack", "previoustrack", "seekto", "like", "dislike", "mixnow"] {
+    precondition(Station.externalControl(action, selectedEntry: nil, hostEntry: "phone", changedTrack: false) == .local)
+    precondition(Station.externalControl(action, selectedEntry: "old", hostEntry: "phone", changedTrack: true) == .local)
+    for changed in [false, true] {
+        let route = Station.externalControl(action, selectedEntry: "same", hostEntry: "same", changedTrack: changed)
+        if action == "mixnow" || (changed && ["like", "dislike", "seekto"].contains(action)) { precondition(route == .ignore) }
+        else if ["like", "dislike"].contains(action) { precondition(route == .local) }
+        else { precondition(route == .speaker) }
+    }
+}
 func frame(_ track: String, playing: Bool) -> JSON {
     ["state": ["playing": playing, "playerState": ["id": track, "progress": 18.5] as JSON] as JSON]
 }

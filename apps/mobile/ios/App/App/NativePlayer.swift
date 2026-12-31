@@ -1868,6 +1868,15 @@ private struct IconButton: View {
         return NativePlaybackAnchor(position: playback.position, rate: playback.playing ? 1 : 0, uptime: sampleUptime)
     }
 
+    func routeExternal(_ action: String, time: Double? = nil, hostEntry: String?) -> Bool {
+        switch Station.externalControl(action, selectedEntry: device == nil ? nil : entry,
+                                       hostEntry: hostEntry, changedTrack: changedTrack) {
+        case .local: return false
+        case .speaker: return route(action, time: time)
+        case .ignore: return true
+        }
+    }
+
     @discardableResult
     func route(_ action: String, time: Double? = nil) -> Bool {
         guard device != nil else { return false }

@@ -2854,6 +2854,7 @@ final class NativeShellStore: ObservableObject {
     }
 
     func togglePlayback() {
+        if MainActor.assumeIsolated({ StationSelection.shared.routeExternal("toggle", hostEntry: player.entryId) }) { return }
         if nativePlaying, let host {
             if host.snapshot["failed"] as? Bool == true { run("toggle"); return }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -2864,6 +2865,7 @@ final class NativeShellStore: ObservableObject {
         } else { run("toggle") }
     }
     func next() {
+        if MainActor.assumeIsolated({ StationSelection.shared.routeExternal("nexttrack", hostEntry: player.entryId) }) { return }
         if nativePlaying, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             if MainActor.assumeIsolated({ NativeQueueController.shared.handlesNext }) { run("next") }
@@ -2871,6 +2873,7 @@ final class NativeShellStore: ObservableObject {
         } else { run("next") }
     }
     func previous() {
+        if MainActor.assumeIsolated({ StationSelection.shared.routeExternal("previoustrack", hostEntry: player.entryId) }) { return }
         if nativePlaying, !sharedLibrary, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             host.command("previoustrack", source: "player") { [weak self] _ in self?.refreshPlayer() }

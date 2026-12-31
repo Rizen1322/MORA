@@ -87,6 +87,20 @@ struct NativeYandexStation: Identifiable {
         return value.position
     }
 
+    enum ExternalControl { case local, speaker, ignore }
+
+    /// A remote handoff leaves the phone paused, often on a different song.
+    /// AirPlay has no such handoff and stays on the local audio host.
+    static func externalControl(_ action: String, selectedEntry: String?, hostEntry: String?, changedTrack: Bool) -> ExternalControl {
+        guard let selectedEntry, !selectedEntry.isEmpty, selectedEntry == hostEntry else { return .local }
+        switch action {
+        case "toggle", "play", "pause", "nexttrack", "previoustrack": return .speaker
+        case "seekto": return changedTrack ? .ignore : .speaker
+        case "like", "dislike": return changedTrack ? .ignore : .local
+        default: return .ignore
+        }
+    }
+
     // Only retry state reads. A second next/prev could skip an extra track.
     static func control(_ action: String, current: Playback, time: Double? = nil,
                         send: (JSON) async throws -> JSON) async throws -> Playback {
