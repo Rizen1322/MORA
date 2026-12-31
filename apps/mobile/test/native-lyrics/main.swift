@@ -351,4 +351,94 @@ let mixResult = NativeLyricsResult(status:"synced", lines:[
 let mixedDisplay = await NativeLyricsDisplay.prepare(mixResult,recording:"test",duration:3)
 check(mixedDisplay.attribution?.contains("по словам и строкам") == true, "rejecting a bad alignment falls back to its line")
 
+// A provider can finish after cancellation. Keep its reply on a controlled gate.
+actor DelayedLyrics {
+    var held: CheckedContinuation<NativeLyricsResult?, Never>?
+    var calls = 0
+    var cancelled = false
+    func fetch() async -> NativeLyricsResult? {
+        calls += 1
+        return await withCheckedContinuation { held = $0 }
+    }
+    func started() -> Bool { held != nil }
+    func markCancelled() { cancelled = true }
+    func release() {
+        held?.resume(returning: NativeLyricsResult(status:"plain", lines:[], plain:"old", source:"file"))
+        held = nil
+    }
+    func waitForStart() async throws {
+        for _ in 0..<1000 where held == nil { try await Task.sleep(nanoseconds: 2_000_000) }
+        check(held != nil, "provider started")
+    }
+}
+
+let sharedService = NativeLyricsService(fetch: { _ in fail("unexpected lyric network") }, defaults: defaults)
+func delayedLoad(_ id: String, _ gate: DelayedLyrics) async throws -> NativeLyricsResult {
+    try await sharedService.load(trackId: id, title: "Fixture", artist: "Unit", duration: 6, cacheDir: tempDir,
+                                 yandexFallback: { await gate.fetch() })
+}
+
+let coalesced = DelayedLyrics()
+let owner = Task { try await delayedLoad("coalesced", coalesced) }
+try await coalesced.waitForStart()
+let observer = Task {
+    do { _ = try await delayedLoad("coalesced", coalesced) }
+    catch is CancellationError { await coalesced.markCancelled() }
+}
+try await Task.sleep(nanoseconds: 35_000_000)
+observer.cancel()
+for _ in 0..<100 {
+    if await coalesced.cancelled { break }
+    try await Task.sleep(nanoseconds: 2_000_000)
+}
+let leftWhileHeld = await coalesced.cancelled
+sharedService.saveOffsetMs(375, for:"coalesced")
+await coalesced.release()
+let surviving = try await owner.value
+_ = try? await observer.value
+let lookups = await coalesced.calls
+
+let abandoned = DelayedLyrics()
+let lone = Task { try await delayedLoad("abandoned", abandoned) }
+try await abandoned.waitForStart()
+lone.cancel()
+await abandoned.release()
+var cancelledOwner = false
+do { _ = try await lone.value } catch is CancellationError { cancelledOwner = true }
+try await Task.sleep(nanoseconds: 25_000_000)
+let diskAfterCancel = try await sharedService.load(trackId:"abandoned", title:"Fixture", artist:"Unit", duration:6,
+                                                     cacheDir:tempDir, localOnly:true)
+
+let stale = DelayedLyrics()
+let old = Task { try await delayedLoad("same",stale) }
+try await stale.waitForStart()
+let fresh = try await sharedService.load(trackId:"same", title:"Fixture", artist:"Unit", duration:6,
+                                         refresh:true, cacheDir:tempDir, yandexFallback: {
+    NativeLyricsResult(status:"plain",lines:[],plain:"refreshed",source:"file")
+})
+await stale.release()
+let other = try? await old.value
+try await Task.sleep(nanoseconds: 25_000_000)
+let diskAfterRefresh = try await sharedService.load(trackId:"same", title:"Fixture", artist:"Unit", duration:6,
+                                                    cacheDir:tempDir, localOnly:true)
+
+let stableID = "50ecc117-1ea6-4c63-b64d-bcc0a40e9ec6"
+let stableKey = stableID.replacingOccurrences(of: "-", with: "_")
+defaults.set(175, forKey:"mora.lyricsOffset." + stableKey)
+let preserved = sharedService.savedOffsetMs(for:stableID) == 175
+let longPrefix = String(repeating:"f", count:128)
+let independent = NativeLyricsService.cacheKey(for:"a:b") != NativeLyricsService.cacheKey(for:"a-b") &&
+    NativeLyricsService.cacheKey(for:longPrefix+"1") != NativeLyricsService.cacheKey(for:longPrefix+"2")
+sharedService.saveOffsetMs(543, for:"a:b")
+let independentOffset = sharedService.savedOffsetMs(for:"a-b") == 0
+print("Lyrics concurrency: lookups=\(lookups) detached=\(leftWhileHeld) offset=\(surviving.offsetMs)",
+      "cancelled=\(cancelledOwner) disk=\(diskAfterCancel.status) refreshed=\(diskAfterRefresh.plain)",
+      "other=\(other?.plain ?? "-") uuid=\(preserved) keys=\(independent) distinctOffsets=\(independentOffset)")
+check(leftWhileHeld && lookups == 1 && surviving.plain == "old", "one observer cancels promptly without killing the other")
+check(surviving.offsetMs == 375, "use the current offset, even if changed during the request")
+check(cancelledOwner && diskAfterCancel.status == "none", "a cancelled last listener cannot warm disk with late lyrics")
+check(fresh.plain == "refreshed" && other?.plain == fresh.plain && diskAfterRefresh.plain == fresh.plain,
+      "a superseded result reaches neither a listener nor disk")
+check(preserved && independent && independentOffset, "preserve library UUIDs but isolate ambiguous keys")
+
 print("Native lyrics: LRC, karaoke phases, playback clock, repeated seek, Station guard, cleaning, matching, Whisper, retries, sidecar and cache passed")

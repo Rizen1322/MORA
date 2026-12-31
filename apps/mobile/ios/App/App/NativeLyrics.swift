@@ -570,17 +570,24 @@ final class NativeLyricsService {
     private static let maxResponseBytes = 2 << 20
     private static let totalDeadlineSeconds: TimeInterval = 12
 
+    private struct RequestKey: Hashable {
+        let recording: String
+        let file: URL?
+    }
     private final class InFlightJob {
-        let task: Task<NativeLyricsResult, Error>
-        var waiters = 0
-        init(_ task: Task<NativeLyricsResult, Error>) { self.task = task }
+        let refresh: Bool
+        var task: Task<Void, Never>?
+        var waiters: [UUID: CheckedContinuation<NativeLyricsResult, Error>] = [:]
+        init(refresh: Bool) { self.refresh = refresh }
     }
 
     private let fetch: Fetch
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var fixtures: [String: NativeLyricsResult] = [:]
-    private var inFlight: [String: InFlightJob] = [:]
+    private var inFlight: [RequestKey: InFlightJob] = [:]
+    // Never hold the waiter lock over filesystem work or task cancellation.
+    private let diskLock = NSLock()
 
     init(fetch: @escaping Fetch = NativeLyricsService.urlSessionFetch, defaults: UserDefaults = .standard) {
         self.fetch = fetch
@@ -606,9 +613,15 @@ final class NativeLyricsService {
     }
 
     static func cacheKey(for id: String) -> String {
-        let replaced = id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "_" }
-        let s = String(replaced)
-        return s.isEmpty ? "_" : String(s.prefix(128))
+        // Preserve offsets and offline files for existing library UUIDs.
+        // Arbitrary external IDs can differ only by punctuation or a long suffix.
+        if UUID(uuidString: id) != nil {
+            return id.replacingOccurrences(of: "-", with: "_")
+        }
+        if id.utf8.count <= 64, !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
+            return id
+        }
+        return "native-" + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     func savedOffsetMs(for trackId: String) -> Double {
@@ -644,6 +657,7 @@ final class NativeLyricsService {
     func load(trackId: String, title: String, artist: String, album: String = "", duration: Double,
               refresh: Bool = false, audioFile: URL? = nil, cacheDir: URL? = nil, localOnly: Bool = false,
               yandexFallback: (@Sendable () async throws -> NativeLyricsResult?)? = nil) async throws -> NativeLyricsResult {
+        try Task.checkCancellation()
         if let hit = fixture(for: trackId) {
             var copy = hit
             copy.offsetMs = savedOffsetMs(for: trackId)
@@ -654,8 +668,10 @@ final class NativeLyricsService {
         let key = Self.cacheKey(for: trackId)
         let offset = savedOffsetMs(for: trackId)
         let cacheFile = cacheDir?.appendingPathComponent("\(key).json")
+        let jobKey = RequestKey(recording: trackId, file: cacheFile)
 
-        if !refresh || localOnly, let cacheFile, let cached = readCached(file: cacheFile) {
+        if localOnly || (!refresh && !locked({ inFlight[jobKey]?.refresh == true })),
+           let cacheFile, let cached = readCached(file: cacheFile) {
             var result = cached
             result.offsetMs = offset
             return result
@@ -668,52 +684,68 @@ final class NativeLyricsService {
             return result
         }
 
-        let jobKey = "\(key)|\(refresh ? "1" : "0")"
-        let job = locked { () -> InFlightJob in
-            if let existing = inFlight[jobKey] {
-                existing.waiters += 1
-                return existing
-            }
-            let created = Task { () -> NativeLyricsResult in
-                let found: NativeLyricsResult
-                if let audioFile, let sidecar = NativeLyricsParser.sidecarLyrics(audioFile: audioFile) {
-                    found = sidecar
-                } else if let result = try await yandexFallback?() {
-                    found = result
-                } else {
-                    found = try await self.findLyrics(title: title, artist: artist, album: album, duration: duration)
+        let waiterID = UUID()
+        var result: NativeLyricsResult = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiter in
+                var cancelled = false
+                let superseded = locked { () -> Task<Void, Never>? in
+                    guard !Task.isCancelled else { cancelled = true; return nil }
+                    let previous = inFlight[jobKey]
+                    if let previous, !refresh || previous.refresh {
+                        previous.waiters[waiterID] = waiter
+                        return nil
+                    }
+                    let job = InFlightJob(refresh: refresh)
+                    // An explicit refresh supersedes an ordinary lookup. Migrate
+                    // listeners so none of them can display the older result.
+                    if let previous {
+                        job.waiters = previous.waiters
+                        previous.waiters.removeAll()
+                    }
+                    job.waiters[waiterID] = waiter
+                    inFlight[jobKey] = job
+                    job.task = Task {
+                        let outcome: Result<NativeLyricsResult, Error>
+                        do {
+                            try Task.checkCancellation()
+                            let found: NativeLyricsResult
+                            if let audioFile, let sidecar = NativeLyricsParser.sidecarLyrics(audioFile: audioFile) {
+                                found = sidecar
+                            } else if let value = try await yandexFallback?() {
+                                found = value
+                            } else {
+                                try Task.checkCancellation()
+                                found = try await self.findLyrics(title: title, artist: artist, album: album, duration: duration)
+                            }
+                            try Task.checkCancellation()
+                            if let cacheFile { self.writeCache(found, to: cacheFile, key: jobKey, owner: job) }
+                            outcome = .success(found)
+                        } catch { outcome = .failure(error) }
+                        let listeners: [CheckedContinuation<NativeLyricsResult, Error>] = self.locked {
+                            guard self.inFlight[jobKey] === job else { return [] }
+                            self.inFlight.removeValue(forKey: jobKey)
+                            return Array(job.waiters.values)
+                        }
+                        for listener in listeners { listener.resume(with: outcome) }
+                    }
+                    return previous?.task
                 }
-                if let cacheFile {
-                    self.writeCache(found, to: cacheFile)
-                }
-                return found
+                superseded?.cancel()
+                if cancelled { waiter.resume(throwing: CancellationError()) }
             }
-            let entry = InFlightJob(created)
-            entry.waiters = 1
-            inFlight[jobKey] = entry
-            return entry
-        }
-        var released = false
-        let releaseWaiter: (Bool) -> Task<NativeLyricsResult, Error>? = { allowCancel in
-            self.locked {
-                guard !released else { return nil }
-                released = true
-                guard self.inFlight[jobKey] === job else { return nil }
-                job.waiters = max(0, job.waiters - 1)
-                if job.waiters == 0 {
-                    self.inFlight.removeValue(forKey: jobKey)
-                    return allowCancel ? job.task : nil
-                }
-                return nil
-            }
-        }
-        defer { _ = releaseWaiter(false) }
-        var result = try await withTaskCancellationHandler {
-            try await job.task.value
         } onCancel: {
-            releaseWaiter(true)?.cancel()
+            let (listener, worker) = self.locked { () -> (CheckedContinuation<NativeLyricsResult, Error>?, Task<Void, Never>?) in
+                guard let job = self.inFlight[jobKey],
+                      let listener = job.waiters.removeValue(forKey: waiterID) else { return (nil, nil) }
+                guard job.waiters.isEmpty else { return (listener, nil) }
+                self.inFlight.removeValue(forKey: jobKey)
+                return (listener, job.task)
+            }
+            worker?.cancel()
+            listener?.resume(throwing: CancellationError())
         }
-        result.offsetMs = offset
+        try Task.checkCancellation()
+        result.offsetMs = savedOffsetMs(for: trackId)
         return result
     }
 
@@ -947,7 +979,7 @@ final class NativeLyricsService {
         return parsed
     }
 
-    private func writeCache(_ result: NativeLyricsResult, to file: URL) {
+    private func writeCache(_ result: NativeLyricsResult, to file: URL, key: RequestKey, owner: InFlightJob) {
         let fm = FileManager.default
         let dir = file.deletingLastPathComponent()
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -956,7 +988,11 @@ final class NativeLyricsService {
             "lyrics": result.toDictionary(),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        // .atomic already replaces the target via a sibling temporary file.
+        // Serialize commits, not lookups. A late provider cannot write over
+        // a newer refresh, even if it ignores cancellation.
+        diskLock.lock()
+        defer { diskLock.unlock() }
+        guard locked({ inFlight[key] === owner }) else { return }
         try? data.write(to: file, options: .atomic)
     }
 
