@@ -379,4 +379,81 @@ func verifyRotatingCatalog() async throws {
 }
 try await verifyRotatingCatalog()
 
+final class CatalogClock {
+    private let lock = NSLock()
+    private var current = 100.0
+    func read() -> Double { lock.withLock { current } }
+    func advance(_ seconds: Double) { lock.withLock { current += seconds } }
+}
+
+func verifyCooldowns() async throws {
+    let date = Date(timeIntervalSince1970: 784111775)
+    let delay = NativeYandexCatalog.retryDelay
+    check(delay("Sun, 06 Nov 1994 08:49:37 GMT", date) == 2, "HTTP date")
+    check(delay("Sun, 06 Nov 1994 08:49:34 GMT", date) == 0, "past date")
+    check(delay(" 17 ", date) == 17 && delay("0", date) == 0, "delta seconds")
+    for invalid in ["+12", "1.2", "-30", "bad value", String(repeating: "9", count: 129)] {
+        check(delay(invalid, date) == nil, "invalid Retry-After ignored")
+    }
+    let clock = CatalogClock()
+    let calls = CatalogCallLog()
+    let client = NativeYandexCatalog(credentialsLoader: { ("local", "https://catalog.invalid") },
+        fetch: { request, _ in
+            calls.append(("GET", request.url!.path, ""))
+            let query = request.url!.query ?? ""
+            if query.contains("text=limit") { throw NativeYandexCatalog.refusal(429, retryAfter: "4") }
+            if query.contains("text=busy") { throw NativeYandexCatalog.refusal(503, retryAfter: "2") }
+            if request.url!.path == "/account/status" {
+                return (200, jsonData(["result": ["account": ["uid": 1]]]))
+            }
+            return (200, jsonData(["result": [:] as [String: Any]]))
+        }, uptime: { clock.read() })
+    func expect(_ name: String, _ code: Int, _ delay: Int) async {
+        do { _ = try await client.search(name); fail("cooldown not applied") }
+        catch let failure as NativeYandexCatalog.Failure {
+            check(failure.statusCode == code && failure.retryAfterSeconds == delay, "cooldown \(name)")
+        } catch { fail("unexpected cooldown error") }
+    }
+    _ = try await client.search("cached")
+    await expect("limit", 429, 4)
+    clock.advance(1.25)
+    await expect("next", 429, 3)
+    _ = try await client.search("cached")
+    check(calls.count == 2, "cached search remains available during 429")
+    client.invalidate()
+    await expect("next", 429, 3)
+    clock.advance(2.75)
+    _ = try await client.search("next")
+    check(calls.count == 3, "expiry allows exactly one fresh request")
+    await expect("busy", 503, 2)
+    await expect("other", 503, 2)
+    _ = try await client.homeTracks()
+    check(calls.count == 6, "503 for search does not block likes")
+    client.clear()
+    _ = try await client.search("other")
+    check(calls.count == 7, "replacement account does not inherit cooldown")
+}
+try await verifyCooldowns()
+
+func verifyTransportErrors() async {
+    let cases: [(URLError.Code, NativeYandexCatalog.Failure.Network)] = [
+        (.notConnectedToInternet, .offline), (.networkConnectionLost, .connection),
+        (.cannotFindHost, .dns), (.dnsLookupFailed, .dns), (.timedOut, .timeout),
+        (.secureConnectionFailed, .tls), (.serverCertificateUntrusted, .tls),
+        (.dataLengthExceedsMaximum, .oversized)
+    ]
+    for (code, category) in cases {
+        let client = NativeYandexCatalog(credentialsLoader: { ("local", "https://catalog.invalid") },
+            fetch: { _, _ in throw URLError(code, userInfo: [NSLocalizedDescriptionKey: "private-url"]) })
+        do { _ = try await client.search("test"); fail("transport failure ignored") }
+        catch let failure as NativeYandexCatalog.Failure {
+            check(failure.network == category && !failure.message.contains("private-url"), "sanitized \(category)")
+        } catch { fail("unexpected transport failure") }
+    }
+    for url in ["https://test.invalid?key=bad", "https://a:b@test.invalid", "https://test.invalid/#id", "http://test.invalid"] {
+        check(NativeYandexCatalog.checkedApiBase(url) == nil, "unsafe credential destination")
+    }
+}
+await verifyTransportErrors()
+
 print("Native Yandex catalog: search, home, artist/album pagination, HTML stripping, image security and 401 refresh passed")

@@ -1,10 +1,81 @@
 import Foundation
 import CoreFoundation
 
-private final class NativeYandexRedirectBlocker: NSObject, URLSessionTaskDelegate {
+/// Shared ephemeral session. Bound both declared size and received bytes
+/// (including chunked or compressed responses) before parsing any metadata.
+private final class NativeYandexHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct Transfer {
+        let limit: Int
+        let waiter: CheckedContinuation<(Int, Data), Error>
+        var data = Data()
+    }
+    private let lock = NSLock()
+    private var transfers: [Int: Transfer] = [:]
+
+    func fetch(_ task: URLSessionDataTask, limit: Int) async throws -> (Int, Data) {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiter in
+                let registered = lock.withLock {
+                    guard !Task.isCancelled else { return false }
+                    transfers[task.taskIdentifier] = Transfer(limit: limit, waiter: waiter)
+                    return true
+                }
+                if registered { task.resume() }
+                else {
+                    task.cancel()
+                    waiter.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            self.finish(task, error: CancellationError())
+            task.cancel()
+        }
+    }
+
+    private func finish(_ task: URLSessionTask, error: Error?) {
+        guard let item = lock.withLock({ transfers.removeValue(forKey: task.taskIdentifier) }) else { return }
+        if let error { item.waiter.resume(throwing: error) }
+        else { item.waiter.resume(returning: ((task.response as? HTTPURLResponse)?.statusCode ?? 0, item.data)) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finish(task, error: error)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let limit = lock.withLock({ transfers[dataTask.taskIdentifier]?.limit }) else {
+            completionHandler(.cancel)
+            return
+        }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            // No provider error body (which can include user data) is needed.
+            let after = http.value(forHTTPHeaderField: "Retry-After")
+            finish(dataTask, error: NativeYandexCatalog.refusal(http.statusCode, retryAfter: after))
+            completionHandler(.cancel)
+        } else if response.expectedContentLength > Int64(limit) {
+            finish(dataTask, error: URLError(.dataLengthExceedsMaximum))
+            completionHandler(.cancel)
+        } else { completionHandler(.allow) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let id = dataTask.taskIdentifier
+        let exceeded = lock.withLock {
+            guard let remaining = transfers[id].map({ $0.limit - $0.data.count }) else { return false }
+            guard data.count <= remaining else { return true }
+            transfers[id]?.data.append(data)
+            return false
+        }
+        if exceeded {
+            finish(dataTask, error: URLError(.dataLengthExceedsMaximum))
+            dataTask.cancel()
+        }
     }
 }
 
@@ -15,6 +86,9 @@ final class NativeYandexCatalog {
     struct Failure: LocalizedError {
         let statusCode: Int
         let message: String
+        enum Network: String { case offline, connection, dns, timeout, tls, oversized }
+        var network: Network? = nil
+        var retryAfterSeconds: Int? = nil
         var errorDescription: String? { message }
     }
 
@@ -45,6 +119,8 @@ final class NativeYandexCatalog {
 
     private let credentialsLoader: CredentialsLoader
     private let fetch: Fetch
+    private let uptime: () -> TimeInterval
+    private var cooldowns: [String: (until: TimeInterval, failure: Failure)] = [:]
     private let lock = NSLock()
     private var creds: CredCache?
     private var cache: [String: CacheEntry] = [:]
@@ -73,9 +149,11 @@ final class NativeYandexCatalog {
     private var generation = 0
     private var cacheGeneration = 0
 
-    init(credentialsLoader: @escaping CredentialsLoader, fetch: @escaping Fetch = NativeYandexCatalog.urlSessionFetch) {
+    init(credentialsLoader: @escaping CredentialsLoader, fetch: @escaping Fetch = NativeYandexCatalog.urlSessionFetch,
+         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.credentialsLoader = credentialsLoader
         self.fetch = fetch
+        self.uptime = uptime
     }
 
     private func locked<T>(_ work: () throws -> T) rethrows -> T {
@@ -90,6 +168,7 @@ final class NativeYandexCatalog {
             generation &+= 1
             cacheGeneration &+= 1
             creds = nil
+            cooldowns.removeAll()
             cache.removeAll()
             cacheOrder.removeAll()
             return (pages.detach(), credentials.detach())
@@ -484,15 +563,23 @@ final class NativeYandexCatalog {
         if error is Failure || error is CancellationError { return error }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
-            switch ns.code {
-            case NSURLErrorCancelled:
+            switch URLError.Code(rawValue: ns.code) {
+            case .cancelled:
                 return CancellationError()
-            case NSURLErrorNotConnectedToInternet:
-                return Failure(statusCode: 503, message: "Нет подключения к интернету")
-            case NSURLErrorTimedOut:
-                return Failure(statusCode: 504, message: "Яндекс Музыка не ответила вовремя. Повторите запрос")
-            case NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost:
-                return Failure(statusCode: 503, message: "Не удалось связаться с Яндекс Музыкой. Проверьте сеть")
+            case .notConnectedToInternet:
+                return Failure(statusCode: 503, message: "Нет подключения к интернету", network: .offline)
+            case .timedOut:
+                return Failure(statusCode: 504, message: "Яндекс Музыка не ответила вовремя. Повторите запрос", network: .timeout)
+            case .networkConnectionLost, .cannotConnectToHost:
+                return Failure(statusCode: 503, message: "Не удалось связаться с Яндекс Музыкой. Проверьте сеть", network: .connection)
+            case .cannotFindHost, .dnsLookupFailed:
+                return Failure(statusCode: 503, message: "Не удалось найти сервер Яндекс Музыки. Проверьте сеть", network: .dns)
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+                 .clientCertificateRejected, .clientCertificateRequired:
+                return Failure(statusCode: 502, message: "Не удалось установить защищённое соединение с Яндекс Музыкой", network: .tls)
+            case .dataLengthExceedsMaximum:
+                return Failure(statusCode: 502, message: "Яндекс Музыка вернула слишком большой ответ", network: .oversized)
             default: break
             }
         }
@@ -607,6 +694,7 @@ final class NativeYandexCatalog {
             return nil
         }, store: { loaded in
             if self.creds?.id != loaded.id {
+                self.cooldowns.removeAll()
                 self.cache.removeAll()
                 self.cacheOrder.removeAll()
             }
@@ -644,30 +732,84 @@ final class NativeYandexCatalog {
             request.httpBody = Data(Self.formEncode(formBody).utf8)
         }
 
-        let (status, data) = try await fetch(request, Self.maxResponseBytes)
+        let data = try await fetchPage(request, cred: cred)
         try Task.checkCancellation()
         guard locked({ creds?.id == cred.id }) else { throw CancellationError() }
-        guard (200..<300).contains(status) else {
-            let message: String
-            switch status {
-            case 401: message = "Токен не принят. Подключите Яндекс Музыку заново"
-            case 403: message = "Яндекс Музыка ограничила доступ к этому разделу"
-            case 404: message = "Раздел Яндекс Музыки не найден"
-            case 429: message = "Слишком много запросов к Яндекс Музыке. Попробуйте позже"
-            case 500...599: message = "Яндекс Музыка временно недоступна. Попробуйте позже"
-            default: message = "Яндекс Музыка не выполнила запрос"
-            }
-            throw Failure(statusCode: (400...599).contains(status) ? status : 502, message: message)
-        }
-        guard data.count <= Self.maxResponseBytes else {
-            throw Failure(statusCode: 502, message: "Яндекс Музыка вернула слишком большой ответ")
-        }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               json["error"] == nil,
               let result = json["result"] else {
-            throw Failure(statusCode: 502, message: "Яндекс Музыка не выполнила запрос (HTTP \(status))")
+            throw Failure(statusCode: 502, message: "Яндекс Музыка вернула некорректный ответ")
         }
         return result
+    }
+
+    /// RFC 9110 §10.2.3. Decimal delta-seconds or HTTP-date, never arbitrary
+    /// provider text. An explicit zero means there is no additional delay.
+    static func retryDelay(_ header: String?, now: Date = Date()) -> Int? {
+        guard let field = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !field.isEmpty, field.utf8.count <= 128 else { return nil }
+        let cap = Int(Int32.max)
+        if field.utf8.allSatisfy({ (48...57).contains($0) }) { return min(cap, Int(field) ?? cap) }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        parser.isLenient = false
+        for format in ["EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy"] {
+            parser.dateFormat = format
+            if let date = parser.date(from: field) { return Int(max(0, min(Double(cap), ceil(date.timeIntervalSince(now))))) }
+        }
+        return nil
+    }
+
+    static func refusal(_ status: Int, retryAfter: String? = nil) -> Failure {
+        let message: String
+        switch status {
+        case 401: message = "Токен не принят. Подключите Яндекс Музыку заново"
+        case 403: message = "Яндекс Музыка ограничила доступ к этому разделу"
+        case 404: message = "Раздел Яндекс Музыки не найден"
+        case 429: message = "Слишком много запросов к Яндекс Музыке. Попробуйте позже"
+        case 500...599: message = "Яндекс Музыка временно недоступна. Попробуйте позже"
+        default: message = "Яндекс Музыка не выполнила запрос"
+        }
+        let delay = status == 429 || status == 503 ? retryDelay(retryAfter) : nil
+        return Failure(statusCode: (400...599).contains(status) ? status : 502, message: message,
+                       retryAfterSeconds: delay ?? (status == 429 ? 12 : nil))
+    }
+
+    private func fetchPage(_ request: URLRequest, cred: CredCache) async throws -> Data {
+        // Rate limits apply to this account, maintenance to this endpoint
+        // family. Neither blocks cached reads or requests for another service.
+        let family = request.url?.pathComponents.dropFirst().first ?? ""
+        try locked {
+            guard creds?.id == cred.id else { throw CancellationError() }
+            let time = uptime()
+            for key in ["*", family] {
+                guard let hold = cooldowns[key] else { continue }
+                guard time < hold.until else { cooldowns.removeValue(forKey: key); continue }
+                var failure = hold.failure
+                failure.retryAfterSeconds = Int(ceil(hold.until - time))
+                throw failure
+            }
+        }
+        do {
+            try Task.checkCancellation()
+            let (status, data) = try await fetch(request, Self.maxResponseBytes)
+            guard (200..<300).contains(status) else { throw Self.refusal(status) }
+            guard data.count <= Self.maxResponseBytes else { throw URLError(.dataLengthExceedsMaximum) }
+            return data
+        } catch let failure as Failure {
+            try Task.checkCancellation()
+            try locked {
+                guard creds?.id == cred.id else { throw CancellationError() }
+                if let delay = failure.retryAfterSeconds, delay > 0, [429, 503].contains(failure.statusCode) {
+                    let key = failure.statusCode == 429 ? "*" : family
+                    let until = uptime() + Double(delay)
+                    if let existing = cooldowns[key], existing.until > until { return }
+                    cooldowns[key] = (until, failure)
+                }
+            }
+            throw failure
+        }
     }
 
     private func callResult(_ cred: CredCache, method: String, path: String) async -> Result<Any, Error> {
@@ -949,18 +1091,21 @@ final class NativeYandexCatalog {
         return pairs.map { "\(esc($0.0))=\(esc($0.1))" }.joined(separator: "&")
     }
 
-    private static let sharedRedirectBlocker = NativeYandexRedirectBlocker()
+    private static let transport = NativeYandexHTTP()
     private static let sharedSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
         configuration.httpMaximumConnectionsPerHost = 4
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 22
-        return URLSession(configuration: configuration, delegate: sharedRedirectBlocker, delegateQueue: nil)
+        return URLSession(configuration: configuration, delegate: transport, delegateQueue: nil)
     }()
 
     private static func urlSessionFetch(_ request: URLRequest, _ limit: Int) async throws -> (Int, Data) {
-        let (data, response) = try await sharedSession.data(for: request)
-        return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+        try await transport.fetch(sharedSession.dataTask(with: request), limit: limit)
     }
 }
