@@ -91,20 +91,28 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
 
   app.get('/api/settings', async () => getSettings(db));
 
+  let issuedFilterWrite = 0;
+  let committedFilterWrite = 0;
   app.put<{ Body: Partial<AppSettings> }>('/api/settings', async (req, reply) => {
-    const cur = getSettings(db);
     const b = req.body ?? {};
+    const filterWrite = b.wave?.yandexSeeds !== undefined ? ++issuedFilterWrite : 0;
     if (b.wave?.yandexSeeds !== undefined) {
       const seeds = b.wave.yandexSeeds;
       if (!Array.isArray(seeds) || seeds.length > 12 || seeds.some((seed) => typeof seed !== 'string' || seed.length > 120)) return reply.code(400).send({ error: 'Некорректные настройки Яндекс-волны' });
       if (seeds.length) {
         try {
-          const { groups } = await providers.yandex.waveSettings();
+          const { groups } = await whileConnected(reply, signal => providers.yandex.waveSettings(signal));
           const available = new Set(groups.flatMap((g) => g.values.map((v) => v.seed)));
           if (seeds.some((seed) => !available.has(seed)) || groups.some((g) => g.values.filter((v) => seeds.includes(v.seed)).length > 1)) return reply.code(400).send({ error: 'Яндекс не поддерживает выбранные настройки волны' });
-        } catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
+        } catch (e) { return waveFailure(reply, e); }
+      }
+      if (filterWrite < committedFilterWrite) {
+        return reply.code(409).send({ error: 'Фильтры Волны уже изменились', providerCode: 'cancelled' });
       }
     }
+    // Merge only after asynchronous validation. A download or AutoMix edit
+    // can complete while the service is returning its allowed filter values.
+    const cur = getSettings(db);
     const a = { ...cur.automix, ...(b.automix ?? {}) };
     const y = { ...cur.yandex, ...(b.yandex ?? {}) };
     const next: AppSettings = {
@@ -188,7 +196,10 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       },
     };
     kvSet(db, 'settings', { ...next, version: 2 });
-    if (b.wave?.yandexSeeds !== undefined) providers.yandex.resetWaveSession();
+    if (filterWrite) {
+      committedFilterWrite = filterWrite;
+      providers.yandex.resetWaveSession();
+    }
     if (next.yandex.autoImportLikes !== cur.yandex.autoImportLikes) {
       s.yandexLikesImport.resetAutomatic();
       if (next.yandex.autoImportLikes) void s.yandexLikesImport.checkNew().catch(() => {});
@@ -380,8 +391,8 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
   });
 
   app.get('/api/providers/yandex/wave/settings', async (_req, reply) => {
-    try { return await providers.yandex.waveSettings(); }
-    catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
+    try { return await whileConnected(reply, signal => providers.yandex.waveSettings(signal)); }
+    catch (e) { return waveFailure(reply, e); }
   });
 
   app.get('/api/providers/yandex/likes', async (_req, reply) => {

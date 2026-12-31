@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
+import { YandexRequestError } from '../src/providers/yandex.ts';
 import { backupSettings } from '../src/library-backup.ts';
 
 it('notifies other clients only after settings are accepted and saved', async () => {
@@ -104,4 +105,63 @@ it('merges partial native EQ edits without resetting other tone or playback sett
     expect(eq.json().sound).toMatchObject({ ...sound, tone: { ...sound.tone, enabled: false, gains } });
     expect((await app.app.inject('/api/settings')).json().sound.tone.gains).toEqual(gains);
   } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+const restrictions = { groups: [{ id: 'mood', name: 'Fixture', values: [{ name: 'Light', seed: 'settingMood:light' }] }] };
+
+it.each(['parallel patch', 'newer reset'] as const)('does not roll back a %s during provider validation', async kind => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-seeds-race-'));
+  const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const check = vi.spyOn(app.services.providers.yandex, 'waveSettings').mockImplementation(async () => {
+    await pending;
+    return restrictions;
+  });
+  const reset = vi.spyOn(app.services.providers.yandex, 'resetWaveSession');
+  const put = async (payload: Record<string, unknown>) => app.app.inject({ method: 'PUT', url: '/api/settings', payload });
+  try {
+    const initial = (await app.app.inject('/api/settings')).json();
+    const slow = put({ wave: { yandexSeeds: ['settingMood:light'] } });
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+    const enabled = !initial.automix.enabled;
+    const wifiOnly = !initial.downloads.wifiOnly;
+    const fast = await put({ automix: { enabled }, downloads: { wifiOnly },
+      wave: { mood: 'calm', ...(kind === 'newer reset' ? { yandexSeeds: [] } : {}) } });
+    expect(fast.statusCode).toBe(200);
+    release();
+    const older = await slow;
+    const after = (await app.app.inject('/api/settings')).json();
+    expect(after).toMatchObject({ automix: { enabled }, downloads: { wifiOnly },
+      wave: { mood: 'calm', yandexSeeds: kind === 'newer reset' ? [] : ['settingMood:light'] } });
+    expect(older.statusCode).toBe(kind === 'newer reset' ? 409 : 200);
+    if (kind === 'newer reset') expect(older.json().providerCode).toBe('cancelled');
+    expect(reset).toHaveBeenCalledOnce();
+  } finally {
+    release(); check.mockRestore(); reset.mockRestore();
+    await app.close(); fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('retains safe provider status and Retry-After while loading and saving Wave filters', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-seeds-retry-'));
+  const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
+  const check = vi.spyOn(app.services.providers.yandex, 'waveSettings');
+  try {
+    for (const [status, code] of [[401, 'auth'], [429, 'rate_limit'], [503, 'service']] as const) {
+      check.mockRejectedValue(new YandexRequestError(status, code, 'Fixture', status === 401 ? undefined : 9));
+      for (const response of [await app.app.inject('/api/providers/yandex/wave/settings'),
+        await app.app.inject({ method: 'PUT', url: '/api/settings', payload: { wave: { yandexSeeds: ['settingMood:light'] } } })]) {
+        expect(response.statusCode).toBe(status);
+        expect(response.json()).toMatchObject({ providerCode: code, error: 'Fixture' });
+        expect(response.headers['retry-after']).toBe(status === 401 ? undefined : '9');
+      }
+    }
+    check.mockRejectedValue(new Error('private fixture string'));
+    const unexpected = await app.app.inject('/api/providers/yandex/wave/settings');
+    expect(unexpected.statusCode).toBe(502);
+    expect(unexpected.body).not.toContain('private fixture string');
+  } finally {
+    check.mockRestore(); await app.close(); fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

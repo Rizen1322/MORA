@@ -135,7 +135,7 @@ export class YandexProvider implements Provider {
   private covers = new Map<string, Promise<string | null>>();
   private reactionGeneration = 0;
   private connectAttempt = 0;
-  private rotorCooldown?: { status: 429 | 503; until: number };
+  private waveCooldowns: Partial<Record<'rotor' | 'filters', { status: 429 | 503; until: number }>> = {};
   private reactionSnapshotVersion = 0;
   private reactionAccounts = new Map<string, Promise<string>>();
   private reactionSnapshot: { key: string; expiresAt: number; values: Map<string, ReactionValue> } | null = null;
@@ -271,9 +271,12 @@ export class YandexProvider implements Provider {
 
   private resetReactionConnection(): void {
     this.waveSettingsCache = undefined;
+    const oldFilters = this.waveSettingsLifetime;
+    this.waveSettingsLifetime = new AbortController();
     this.resetWaveSession();
     this.reactionGeneration++;
-    this.rotorCooldown = undefined;
+    this.waveCooldowns = {};
+    oldFilters.abort();
     this.feedbackSessions.clear();
     this.playIds.clear();
     this.reactionAccounts.clear();
@@ -395,8 +398,9 @@ export class YandexProvider implements Provider {
     if (!token) throw new YandexRequestError(401, 'auth', 'Подключите Яндекс Музыку');
     const rotor = p.startsWith('/rotor/session/') && (p.endsWith('/new') || p.endsWith('/tracks'));
     const connection = this.reactionGeneration;
-    const cooldown = this.rotorCooldown;
-    if (rotor && cooldown && cooldown.until > Date.now()) {
+    const scope = rotor ? 'rotor' : p.startsWith('/rotor/wave/settings?') ? 'filters' : undefined;
+    const cooldown = scope && this.waveCooldowns[scope];
+    if (cooldown && cooldown.until > Date.now()) {
       throw this.busy(cooldown.status, Math.ceil((cooldown.until - Date.now()) / 1000));
     }
     const r = await httpJson<{ result: T; error?: { name: string; message: string } }>(`${this.base}${p}`, {
@@ -428,9 +432,10 @@ export class YandexProvider implements Provider {
     if (r.status === 403) throw new YandexRequestError(403, 'denied', 'У аккаунта нет доступа к этому действию в Яндекс Музыке');
     if (r.status === 429 || r.status === 503) {
       const delay = retryDelay(r.retryAfter) ?? (r.status === 429 ? 12 : undefined);
-      if (rotor && delay && connection === this.reactionGeneration) {
+      if (scope && delay && connection === this.reactionGeneration) {
         const until = Date.now() + delay * 1000;
-        if (!this.rotorCooldown || this.rotorCooldown.until < until) this.rotorCooldown = { status: r.status, until };
+        const active = this.waveCooldowns[scope];
+        if (!active || active.until < until) this.waveCooldowns[scope] = { status: r.status, until };
       }
       throw this.busy(r.status, delay);
     }
@@ -763,6 +768,8 @@ export class YandexProvider implements Provider {
   }
 
   private waveSettingsCache?: { at: number; groups: YandexWaveSetting[] };
+  private waveSettingsLifetime = new AbortController();
+  private readonly waveSettingsReads = new SharedPreparation<{ groups: YandexWaveSetting[] }, number>();
 
   /** Browse recommendations without importing audio, touching the playback buffer, or sending feedback. */
   async wavePreview(seeds: string[] = [], signal?: AbortSignal): Promise<ExternalTrack[]> {
@@ -786,18 +793,48 @@ export class YandexProvider implements Provider {
   }
 
   /** Labels and serialized seeds belong to the provider, never approximate local moods. */
-  async waveSettings(): Promise<{ groups: YandexWaveSetting[] }> {
-    if (this.waveSettingsCache && Date.now() - this.waveSettingsCache.at < 300_000) return { groups: this.waveSettingsCache.groups };
+  async waveSettings(signal?: AbortSignal): Promise<{ groups: YandexWaveSetting[] }> {
+    signal?.throwIfAborted();
+    const cached = this.waveSettingsCache;
+    if (cached && Date.now() >= cached.at && Date.now() - cached.at < 300_000) return { groups: cached.groups };
     const generation = this.reactionGeneration;
-    const r = await this.call<{ settingRestrictions?: Record<string, { name?: string; possibleValues?: { name?: string; serializedSeed?: string; unspecified?: boolean }[] }> }>(
-      'GET', '/rotor/wave/settings?seeds=user%3Aonyourwave');
-    const groups = Object.entries(r.settingRestrictions ?? {}).flatMap(([id, group]) => {
-      const values = (group.possibleValues ?? []).flatMap((v) =>
-        typeof v.name === 'string' && typeof v.serializedSeed === 'string' && /^setting[A-Za-z]+:[a-zA-Z0-9_-]{1,80}$/.test(v.serializedSeed)
-          ? [{ name: v.name.slice(0, 120), seed: v.serializedSeed }] : []);
-      return values.length ? [{ id, name: group.name || id, values }] : [];
+    const account = this.waveSettingsLifetime.signal;
+    const read = (listener: AbortSignal) => this.waveSettingsReads.run(generation, { signal: listener },
+      worker => this.readWaveSettings(generation, worker));
+    if (!signal) return read(account);
+    // The JSC polyfill for AbortSignal.any retains listeners after success.
+    // Detach both listeners when the caller leaves, including cache misses.
+    const subscriber = new AbortController();
+    const cancel = () => subscriber.abort(signal.aborted ? signal.reason : account.reason);
+    account.addEventListener('abort', cancel, { once: true });
+    signal.addEventListener('abort', cancel, { once: true });
+    try { return await read(subscriber.signal); }
+    finally {
+      account.removeEventListener('abort', cancel);
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  private async readWaveSettings(generation: number, signal: AbortSignal): Promise<{ groups: YandexWaveSetting[] }> {
+    const r = await this.call<{ settingRestrictions?: Record<string, { name?: string; possibleValues?: { name?: string; serializedSeed?: string }[] }> }>(
+      'GET', '/rotor/wave/settings?seeds=user%3Aonyourwave', undefined, undefined, false, signal);
+    signal.throwIfAborted();
+    if (generation !== this.reactionGeneration) throw new DOMException('Подключение изменилось', 'AbortError');
+    if (!r?.settingRestrictions || typeof r.settingRestrictions !== 'object' || Array.isArray(r.settingRestrictions)) {
+      throw new YandexRequestError(502, 'invalid_response', 'Не удалось прочитать фильтры Яндекс Музыки');
+    }
+    const groups = Object.entries(r.settingRestrictions).flatMap(([id, group]) => {
+      if (!id || !Array.isArray(group?.possibleValues)) return [];
+      const seen = new Set<string>();
+      const values = group.possibleValues.flatMap(v => {
+        if (typeof v?.name !== 'string' || !v.name.trim() || typeof v.serializedSeed !== 'string' ||
+            !/^setting[A-Za-z]+:[a-zA-Z0-9_-]{1,80}$/.test(v.serializedSeed) || seen.has(v.serializedSeed)) return [];
+        seen.add(v.serializedSeed);
+        return [{ name: v.name.slice(0, 120), seed: v.serializedSeed }];
+      });
+      const name = typeof group.name === 'string' && group.name.length ? group.name.slice(0, 120) : id;
+      return values.length ? [{ id, name, values }] : [];
     });
-    if (generation !== this.reactionGeneration) throw new Error("Аккаунт Яндекса изменился");
     this.waveSettingsCache = { at: Date.now(), groups };
     return { groups };
   }

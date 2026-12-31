@@ -26,7 +26,7 @@ function makeProvider(libOverrides: Partial<Library> = {}) {
     ...libOverrides,
   } as unknown as Library;
   const provider = new YandexProvider(
-    { load: () => ({ secret: { token: 'fixture-token' } }) } as unknown as ProviderStore,
+    { load: () => ({ secret: { token: 'fixture-token' } }), clear: () => {} } as unknown as ProviderStore,
     library,
     { dataDir: 'unused', ffmpeg: '', ffprobe: '' } as AppConfig,
   );
@@ -414,4 +414,82 @@ it.each(['dns', 'tls', 'offline', 'connection', 'timeout'])('separates %s from a
     vi.unstubAllEnvs();
     fetch.mockRestore();
   }
+});
+
+describe('Yandex Wave filter transport', () => {
+  const data = { settingRestrictions: { mood: { name: 'Mood', possibleValues: [
+    { name: 'Light', serializedSeed: 'settingMood:light' },
+    { name: 'Not a setting', serializedSeed: 'track:1' },
+  ] } } };
+  const spy = (p: YandexProvider) => vi.spyOn(p as unknown as { call: (...args: unknown[]) => Promise<unknown> }, 'call');
+  it('shares the filter read but cancellation belongs to each screen', async () => {
+    const { provider } = makeProvider();
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const api = spy(provider).mockImplementation(async () => { await waiting; return data; });
+    const caller = new AbortController();
+    const cancelled = provider.waveSettings(caller.signal).catch(e => e);
+    const others = Array.from({ length: 16 }, () => provider.waveSettings());
+    await vi.waitFor(() => expect(api).toHaveBeenCalled());
+    caller.abort();
+    release();
+    const values = await Promise.all(others);
+    expect(api).toHaveBeenCalledOnce();
+    expect(await cancelled).toMatchObject({ name: 'AbortError' });
+    expect(values.every(v => v.groups[0].values.length === 1)).toBe(true);
+    expect((api.mock.calls[0][5] as AbortSignal).aborted).toBe(false);
+    await provider.waveSettings();
+    expect(api).toHaveBeenCalledOnce();
+  });
+
+  it.each(['last subscriber', 'account disconnected'])('retires a delayed filter response after %s', async how => {
+    const { provider } = makeProvider();
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const api = spy(provider).mockImplementationOnce(async () => { await waiting; return data; })
+      .mockResolvedValue({ settingRestrictions: {} });
+    const caller = new AbortController();
+    const read = provider.waveSettings(caller.signal).catch(e => e);
+    await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+    if (how === 'last subscriber') caller.abort();
+    else await provider.disconnect();
+    release();
+    expect(await read).toMatchObject({ name: 'AbortError' });
+    expect((api.mock.calls[0][5] as AbortSignal).aborted).toBe(true);
+    expect((await provider.waveSettings()).groups).toEqual([]);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an invalid envelope or duplicate setting options', async () => {
+    const { provider } = makeProvider();
+    const api = spy(provider).mockResolvedValueOnce({}).mockResolvedValueOnce({ settingRestrictions: {
+      broken: null, valid: { possibleValues: [null, ...data.settingRestrictions.mood.possibleValues,
+        data.settingRestrictions.mood.possibleValues[0]] },
+    } });
+    await expect(provider.waveSettings()).rejects.toMatchObject({ providerCode: 'invalid_response' });
+    expect(await provider.waveSettings()).toEqual({ groups: [
+      { id: 'valid', name: 'valid', values: [{ name: 'Light', seed: 'settingMood:light' }] },
+    ] });
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it('respects Retry-After on filters independently of the rotor', async () => {
+    vi.stubEnv('YANDEX_API_BASE', 'http://127.0.0.1:1');
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('{}', { status: 429, headers: { 'Retry-After': '15' } }))
+      .mockResolvedValueOnce(Response.json({ result: { radioSessionId: 's', batchId: 'b', sequence: [{ track: makeTrack(17) }] } }))
+      .mockResolvedValueOnce(Response.json({ result: data }));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10000);
+    try {
+      const { provider } = makeProvider();
+      await expect(provider.waveSettings()).rejects.toMatchObject({ status: 429, retryAfterSeconds: 15 });
+      clock.mockReturnValue(13000);
+      await expect(provider.waveSettings()).rejects.toMatchObject({ status: 429, retryAfterSeconds: 12 });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect((await provider.wave(null, [], { count: 1 })).items).toHaveLength(1);
+      clock.mockReturnValue(25001);
+      expect((await provider.waveSettings()).groups).toHaveLength(1);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally { clock.mockRestore(); fetch.mockRestore(); vi.unstubAllEnvs(); }
+  });
 });
