@@ -41,6 +41,26 @@ async function fixture(count = 6) {
 }
 
 describe('durable complete Yandex likes import', () => {
+
+  it.each(['paused', 'error', 'done'] as const)('recovers interrupted claims in a %s snapshot without repeating completed positions', async (state) => {
+    const f = await fixture(4);
+    f.job.start();
+    await f.job.settled();
+    const db = f.a.services.db;
+    // iOS can terminate after the pause state is saved, before either in-flight task drains.
+    const saved = kvGet<Record<string, unknown>>(db, 'yandex.likes-import', {});
+    kvSet(db, 'yandex.likes-import', { ...saved, state });
+    q(db, "UPDATE yandex_likes_import_items SET state='preparing',track_id=NULL WHERE position >= 2").run();
+    f.calls.length = 0;
+    const recovered = f.make();
+    expect(recovered.status()).toMatchObject({ state: 'paused', preparing: 0, done: 2, total: 4 });
+    recovered.resume();
+    await recovered.settled();
+    expect(f.calls).toEqual(f.ids.slice(2));
+    expect(recovered.status()).toMatchObject({ state: 'done', preparing: 0, done: 4, total: 4 });
+    expect(q(db, "SELECT 1 FROM sqlite_master WHERE type='index' AND name='yandex_import_pending'").get()).toBeTruthy();
+  });
+
   it('separates duplicate recordings, unavailable tracks and retryable failures', async () => {
     const f = await fixture(1);
     f.ids.push(f.ids[0], 'unavailable', 'fault');

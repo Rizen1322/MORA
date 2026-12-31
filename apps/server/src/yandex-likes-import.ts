@@ -21,12 +21,20 @@ export class YandexLikesImport {
     db.exec(`CREATE TABLE IF NOT EXISTS yandex_likes_import_items (
       job_id TEXT NOT NULL, position INTEGER NOT NULL, external_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', track_id TEXT,
       PRIMARY KEY(job_id, position));
+      CREATE INDEX IF NOT EXISTS yandex_import_pending ON yandex_likes_import_items(job_id, position) WHERE state='pending';
       CREATE INDEX IF NOT EXISTS yandex_import_done ON yandex_likes_import_items(job_id, track_id) WHERE state='done';`);
     this.job = kvGet<Job | null>(db, KEY, null);
-    if (this.job && ['running', 'listing'].includes(this.job.state)) {
-      this.job.state = 'paused'; this.job.message = 'Импорт приостановлен после перезапуска. Можно продолжить.';
-      q(db, "UPDATE yandex_likes_import_items SET state='pending' WHERE job_id=? AND state='preparing'").run(this.job.id);
-      this.save();
+    const job = this.job;
+    if (job && job.state !== 'cancelled') {
+      // A pause is persisted before the two active workers drain. Termination
+      // in that window must not permanently skip their positions on resume.
+      tx(db, () => {
+        const orphaned = q(db, "UPDATE yandex_likes_import_items SET state='pending', track_id=NULL WHERE job_id=? AND state='preparing'").run(job.id);
+        if (!orphaned.changes && job.state !== 'running' && job.state !== 'listing') return;
+        job.state = 'paused';
+        job.message = 'Импорт приостановлен после перезапуска. Можно продолжить.';
+        this.save();
+      });
     }
   }
   private checking?: Promise<string[]>;
