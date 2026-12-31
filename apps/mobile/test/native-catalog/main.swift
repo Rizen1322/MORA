@@ -476,3 +476,28 @@ let sessions = try await withThrowingTaskGroup(of: String.self) { group in
 }
 check(sessions.count == 128 && !sessions.contains(""), "concurrent searches get independent sessions")
 check(sessions.filter { parallelCatalog.searchSession($0) != nil }.count == 24, "concurrent eviction stays bounded")
+
+// The credential can change while a server result is being joined to the
+// local library. Never republish a former user's search session after clear.
+let staleState = NativeCatalogState()
+let hit: NativeCatalogState.Request = { _, _, _ in
+    ["tracks": [["id": "42:1", "title": "Fixture"]]]
+}
+do {
+    _ = try await staleState.searchYandex(query: "fixture", scope: "track", more: false,
+        previousSession: nil, request: hit, localLookup: { _, _ in
+            staleState.clearYandex()
+            return nil
+        })
+    fail("old account search published after metadata join")
+} catch is CancellationError {}
+let cancelled = Task {
+    try await staleState.searchPublic(source: "youtube", query: "fixture", request: { _, _, _ in
+        withUnsafeCurrentTask { $0?.cancel() }
+        return ["items": []]
+    })
+}
+do {
+    _ = try await cancelled.value
+    fail("cancelled public search published")
+} catch is CancellationError {}

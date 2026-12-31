@@ -97,7 +97,9 @@ enum NativeSourcesState {
         let body = try account.credentials(values)
         let raw = try await request("POST", "/api/providers/yandex/connect", body)
         guard raw["ok"] as? Bool == true, let info = raw["info"] as? [String: Any] else { throw Failure(message: "Не удалось подтвердить подключение") }
-        return try NativeSourceAccount(info)
+        let confirmed = try NativeSourceAccount(info)
+        guard confirmed.connected else { throw Failure(message: "Яндекс Музыка не подтвердила подключение") }
+        return confirmed
     }
     static func disconnect(request: Request) async throws {
         let raw = try await request("POST", "/api/providers/yandex/disconnect", nil)

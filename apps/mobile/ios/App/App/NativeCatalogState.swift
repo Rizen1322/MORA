@@ -127,8 +127,9 @@ final class NativeCatalogState {
         return nil
     }
 
-    private func store(_ key: String, data: [String: Any]) {
+    private func store(_ key: String, data: [String: Any], generation: Int) {
         stateLock.lock(); defer { stateLock.unlock() }
+        guard !Task.isCancelled, generation == _pageGeneration else { return }
         if cache[key] == nil && cache.count >= 40,
            let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key {
             cache.removeValue(forKey: oldest)
@@ -169,7 +170,7 @@ final class NativeCatalogState {
             latest["allTracks"] = Self.unique(tracks) { ($0["externalId"] ?? $0["id"]) as? String ?? "" }
             latest["trackPage"] = page
             latest["hasMoreTracks"] = result.more
-            store(key, data: latest)
+            store(key, data: latest, generation: pageGen)
             return
         }
         let nextPage = (data["page"] as? NSNumber)?.intValue ?? 0
@@ -191,7 +192,7 @@ final class NativeCatalogState {
         data["albums"] = merged
         data["hasMoreAlbums"] = more["hasMoreAlbums"] as? Bool ?? false
         data["page"] = nextPage + 1
-        if pageGen == pageGeneration { store(key, data: data) }
+        store(key, data: data, generation: pageGen)
     }
 
     /// One user action drains the provider cursor. Only materialize the SwiftUI rows once.
@@ -247,7 +248,7 @@ final class NativeCatalogState {
                     }
                     let loaded = try await yandex.playlistPage(id)
                     guard yandexGeneration == account else { throw CancellationError() }
-                    if pageGen == pageGeneration { store(key, data: loaded) }
+                    store(key, data: loaded, generation: pageGen)
                     data = loaded
                 }
                 let playlist = data["playlist"] as? [String: Any] ?? [:]
@@ -273,7 +274,7 @@ final class NativeCatalogState {
                     if let yandex { loaded = try await yandex.albumPage(id) }
                     else { loaded = try await request("GET", "/api/catalog/yandex/albums/\(enc)", nil) }
                     guard yandexGeneration == account else { throw CancellationError() }
-                    if pageGen == pageGeneration { store(key, data: loaded) }
+                    store(key, data: loaded, generation: pageGen)
                     data = loaded
                 }
                 let album = data["album"] as? [String: Any] ?? [:]
@@ -304,7 +305,7 @@ final class NativeCatalogState {
                 else { loaded = try await request("GET", "/api/catalog/yandex/artists/\(enc)?page=0&sort=year", nil) }
                 guard yandexGeneration == account else { throw CancellationError() }
                 loaded["page"] = 0
-                if pageGen == pageGeneration { store(key, data: loaded) }
+                store(key, data: loaded, generation: pageGen)
                 data = loaded
             }
             let artist = data["artist"] as? [String: Any] ?? [:]
@@ -367,14 +368,14 @@ final class NativeCatalogState {
             }
             try Task.checkCancellation()
             if let nativePage, !(nativePage["tracks"] as? [Any] ?? []).isEmpty || !(nativePage["title"] as? String ?? "").isEmpty {
-                if pageGen == pageGeneration { store(key, data: nativePage) }
+                store(key, data: nativePage, generation: pageGen)
                 data = nativePage
             } else {
                 let url = source == "soundcloud"
                     ? "/api/catalog/soundcloud/artists/\(enc)"
                     : "/api/catalog/public/\(kind == "artist" ? "artists" : "albums")/\(enc)"
                 let loaded = try await request("GET", url, nil)
-                if pageGen == pageGeneration { store(key, data: loaded) }
+                store(key, data: loaded, generation: pageGen)
                 data = loaded
             }
         }
@@ -432,6 +433,7 @@ final class NativeCatalogState {
             return fixture
         }
         let validScope = ["track", "artist", "album", "playlist"].contains(scope) ? scope : "all"
+        let account = yandexGeneration
         let previous: SearchSession?
         if more {
             guard let previousSession, let prev = searchSession(previousSession) else {
@@ -450,7 +452,6 @@ final class NativeCatalogState {
             throw NSError(domain: "NativeCatalogState", code: 4, userInfo: [NSLocalizedDescriptionKey: "Слишком много страниц результатов"])
         }
 
-        let account = yandexGeneration
         let found: [String: Any]
         if let yandex {
             found = cleanQuery.isEmpty ? try await yandex.home() : try await yandex.search(cleanQuery, page: nextPage, type: validScope)
@@ -492,8 +493,10 @@ final class NativeCatalogState {
             items: mergedTracks, artists: mergedArtists, albums: mergedAlbums, playlists: mergedPlaylists, more: hasMore,
             context: ["type": "search", "label": label]
         )
-        storeSession(session)
-        return renderSearchSession(session, lookup: localLookup)
+        try storeSession(session, account: account)
+        let rendered = renderSearchSession(session, lookup: localLookup)
+        guard !Task.isCancelled, account == yandexGeneration else { throw CancellationError() }
+        return rendered
     }
 
     /// Runs public search (`ytmusic`, `youtube`, `soundcloud`) via the JSC server search route,
@@ -551,7 +554,7 @@ final class NativeCatalogState {
             more: false,
             context: ["type": "search", "label": label]
         )
-        storeSession(session)
+        try storeSession(session)
         return renderSearchSession(session, lookup: combinedLookup)
     }
 
@@ -583,8 +586,10 @@ final class NativeCatalogState {
         return renderSearchSession(session, lookup: lookup)
     }
 
-    private func storeSession(_ session: SearchSession) {
+    private func storeSession(_ session: SearchSession, account: Int? = nil) throws {
         stateLock.lock(); defer { stateLock.unlock() }
+        try Task.checkCancellation()
+        if let account, account != _yandexGeneration { throw CancellationError() }
         searchSessions[session.id] = session
         searchSessionOrder.removeAll { $0 == session.id }
         searchSessionOrder.append(session.id)

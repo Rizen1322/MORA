@@ -56,6 +56,8 @@ api.response = ["ok": true, "info": connected]
 let result = try run { try await NativeSourcesState.connect(account, values: ["token": "fixture"], request: api.request) }
 require(result.connected && result.name == "Fixture listener", "Connection uses the returned account")
 require(api.calls.last?.path == "/api/providers/yandex/connect" && api.calls.last?.method == "POST", "Connection endpoint")
+api.response = ["ok": true, "info": provider]
+rejects { _ = try run { try await NativeSourcesState.connect(account, values: ["token": "fixture"], request: api.request) } }
 api.error = NativeSourcesState.Failure(message: "Token rejected")
 rejects { _ = try run { try await NativeSourcesState.connect(account, values: ["token": "rejected"], request: api.request) } }
 api.error = nil; api.response = ["ok": true]
