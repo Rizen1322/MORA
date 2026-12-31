@@ -241,11 +241,44 @@ struct NativePlayerState: Equatable {
     /// A late host manifest must not advertise entries that Next can no longer select.
     /// Use the same entry ids as the Wave controller, even for repeated recordings.
     mutating func alignWaveUpcoming(_ order: [(entryId: String, trackId: String)]) {
-        let rows = Dictionary(upcoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        upcoming = order.compactMap { entry in
-            guard let row = rows[entry.entryId], row.trackId == entry.trackId else { return nil }
-            return row
+        mergeUpcoming(order, metadata: { _, _ in nil })
+    }
+
+    /// The requested order can be newer than the prepared window. Both
+    /// recordings and their adjacency must still match to show a transition.
+    mutating func mergeUpcoming<Rows: Collection>(_ order: Rows,
+        metadata: (String, String) -> NativePlayerRow?, includeExtra: (String) -> Bool = { _ in false })
+    where Rows.Element == (entryId: String, trackId: String) {
+        var available = Dictionary(upcoming.enumerated().map { ($0.element.id, $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+        var output: [NativePlayerRow] = []
+        output.reserveCapacity(order.count)
+        var previous = (entryId: entryId, trackId: trackId)
+        func appendPlanned(_ i: Int) {
+            let row = upcoming[i]
+            let preceded = i == 0 ? (entryId, trackId) : (upcoming[i - 1].id, upcoming[i - 1].trackId)
+            if preceded == previous {
+                output.append(row)
+            } else {
+                output.append(NativePlayerRow(id: row.id, trackId: row.trackId, title: row.title, artist: row.artist,
+                                              automix: false, cover: row.cover, artwork: row.artwork))
+            }
         }
+        for entry in order {
+            if let i = available.removeValue(forKey: entry.entryId), upcoming[i].trackId == entry.trackId {
+                appendPlanned(i)
+            } else if let row = metadata(entry.entryId, entry.trackId) {
+                output.append(row)
+            }
+            previous = entry
+        }
+        // Ordinary queues may still have prepared extras from the manifest.
+        // Wave uses the default predicate, excluding all such extras.
+        for (i, row) in upcoming.enumerated() where available[row.id] == i && includeExtra(row.trackId) {
+            appendPlanned(i)
+            previous = (row.id, row.trackId)
+        }
+        upcoming = output
     }
 
     /// The «Далее» pill; nil hides it.

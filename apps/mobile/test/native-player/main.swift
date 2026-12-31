@@ -247,3 +247,29 @@ precondition(waveform.count == 72 && waveform.last == 1 && waveform.first == 0.0
 for index in 0..<39 { _ = waveformCache.store([0, 1], recording: "n\(index)") }
 precondition(waveformCache["a"] == nil && waveformCache["b"] == waveform)
 print("Scrubber: active request identity, native notifications, 72 peaks and bounded cache")
+
+// Repeated recordings, moved pairs and late manifests must be resolved by
+// entry ID plus track ID. Only the original adjacent pair keeps its plan.
+let booked = (1...5).map {
+    NativePlayerRow(id:"q\($0)", trackId:"t\($0)", title:"planned\($0)", artist:"Unit", automix:true,
+                    mixLabel:"test", plannedStyle:"beat", cover:"cover", artwork:nil)
+}
+func projectedRows(_ desired: [(entryId:String, trackId:String)], extra: Bool = false) -> [NativePlayerRow] {
+    var model = NativePlayerState()
+    model.entryId = "q0"
+    model.trackId = "t0"
+    model.upcoming = booked
+    model.mergeUpcoming(desired, metadata: { id, track in
+        NativePlayerRow(id:id, trackId:track, title:"library", artist:"Unit", automix:false, cover:nil, artwork:nil)
+    }, includeExtra: { extra && $0 != "t4" })
+    return model.upcoming
+}
+let movedRows = projectedRows([("q3","t3"),("q1","t1"),("q2","t2")])
+precondition(movedRows.map(\.id) == ["q3","q1","q2"] && movedRows.map(\.automix) == [false,false,true])
+precondition(movedRows[0].mixLabel == nil && movedRows[0].plannedStyle == nil && movedRows[0].cover == "cover")
+let reboundRows = projectedRows([("q1","different"),("q2","t2"),("dup","t2")],extra:true)
+precondition(reboundRows.map(\.trackId) == ["different","t2","t2","t3","t5"])
+precondition(reboundRows[0].title == "library" && reboundRows.allSatisfy { !$0.automix })
+precondition(projectedRows([("q1","t1"),("q2","t2")]) == Array(booked.prefix(2)))
+precondition(projectedRows([]).isEmpty)
+print("Requested queue: crossed recordings, changed order, real plan adjacency and Wave tail")

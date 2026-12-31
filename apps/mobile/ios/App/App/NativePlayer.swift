@@ -832,26 +832,24 @@ final class NativePlayerModel: ObservableObject {
                     "currentTrack": ["trackId": restored.id, "title": restored.title, "artist": restored.artist]])
             }
             let stationAnchor = MainActor.assumeIsolated { StationSelection.shared.apply(to: &next) }
-            // Show the requested queue immediately, while native resolves/copies its sources in batches.
-            if stationAnchor == nil, let store = NativeShellStore.shared, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
-                let planned = Dictionary(next.upcoming.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                let known = Set(store.queue.dropFirst(at + 1).map(\.entryId))
-                let predecessors = Dictionary(zip(next.upcoming.map(\.id), [next.entryId] + next.upcoming.map(\.id)), uniquingKeysWith: { first, _ in first })
-                var previous = next.entryId
-                next.upcoming = store.queue.dropFirst(at + 1).compactMap { entry in
-                    defer { previous = entry.entryId }
-                    if var row = planned[entry.entryId] {
-                        if predecessors[entry.entryId] != previous { row.plannedStyle = nil }
-                        return row
+            if stationAnchor == nil {
+                MainActor.assumeIsolated {
+                    let store = NativeShellStore.shared
+                    let queue = NativeQueueController.shared
+                    let wave = StationSelection.shared.device == nil && queue.handlesWaveNext && queue.currentEntry?.entryId == next.entryId
+                    let metadata: (String, String) -> NativePlayerRow? = { entry, id in
+                        guard let track = store?.byId[id] else { return nil }
+                        return NativePlayerRow(id: entry, trackId: id, title: track.title, artist: track.artist,
+                                               automix: false, cover: track.cover, artwork: nil)
                     }
-                    guard let track = store.byId[entry.trackId] else { return nil }
-                    return NativePlayerRow(id: entry.entryId, trackId: track.id, title: track.title, artist: track.artist, automix: false, cover: track.cover, artwork: nil)
-                } + next.upcoming.filter { !known.contains($0.id) && store.reaction($0.trackId) >= 0 }
-            }
-            MainActor.assumeIsolated {
-                let queue = NativeQueueController.shared
-                if StationSelection.shared.device == nil, queue.handlesWaveNext, queue.currentEntry?.entryId == next.entryId {
-                    next.alignWaveUpcoming(queue.entries.dropFirst(queue.index + 1).map { ($0.entryId, $0.trackId) })
+                    if wave {
+                        // Only the controller knows which entries Wave can actually advance to.
+                        let order = queue.entries.dropFirst(queue.index + 1).lazy.map { (entryId: $0.entryId, trackId: $0.trackId) }
+                        next.mergeUpcoming(order, metadata: metadata)
+                    } else if let store, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
+                        let order = store.queue.dropFirst(at + 1).lazy.map { (entryId: $0.entryId, trackId: $0.trackId) }
+                        next.mergeUpcoming(order, metadata: metadata, includeExtra: { store.reaction($0) >= 0 })
+                    }
                 }
             }
             let nextReaction = MainActor.assumeIsolated { StationSelection.shared.changedTrack } ? 0 : (NativeShellStore.shared?.reaction(next.trackId) ?? 0)
