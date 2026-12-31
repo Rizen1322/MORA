@@ -2807,9 +2807,9 @@ final class NativeShellStore: ObservableObject {
         guard timer == nil, UIApplication.shared.applicationState != .background else { return }
         if !syncedSettingsOnce && sharedLibrary {
             syncedSettingsOnce = true
-            let manager = NativeDownloadManager.shared
-            let revision = manager.settingsRevision
             Task { @MainActor in
+                let manager = NativeDownloadManager.shared
+                let revision = manager.settingsRevision
                 guard let raw = try? await NativeServerApp.request("GET", "/api/settings") else {
                     self.syncedSettingsOnce = false
                     return
