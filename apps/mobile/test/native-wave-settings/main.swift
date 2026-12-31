@@ -148,3 +148,53 @@ check(updated.seeds == ["c"], "automatic choice clears one restriction")
 let known = NativeTrack(["id":"old","playCount":3])!
 let ordered = NativeWaveState.ranked([["libraryTrackId":"old"],["title":"new"]], filters: tuning, library:["old":known])
 check(ordered.first?["title"] as? String == "new", "discovery ranking")
+
+// The tuning sheet must not repopulate a retired account's choices, or
+// carry an unconsumed write over to the next account.
+do {
+    let filters = NativeWaveState()
+    let options: [[String: Any]] = [["id": "mood", "values": [["name": "Before", "seed": "a"]]]]
+    _ = try await filters.tuning(yandex: true) { _, path, _ in
+        if path == "/api/settings" { return ["wave": ["yandexSeeds": ["a"]]] }
+        return ["groups": options]
+    }
+    let sample = NativeWaveState.Filters(["yandexSeeds": ["a"]])
+    check(filters.labels(sample, yandex: true) == ["Before"], "before account change")
+    try await filters.save(sample, yandex: false, request: request)
+    try await filters.save(sample, yandex: true, request: request)
+    filters.accountChanged()
+    check(filters.labels(sample, yandex: true) == ["Фильтр"], "labels retired with account")
+    check(filters.takeChanges() == ["own", "online"], "unrelated local changes survive account switch")
+    check(!filters.consumeChange(), "atomic consumption")
+    do {
+        _ = try await filters.tuning(yandex: true) { _, path, _ in
+            if path == "/api/settings" { return ["wave": ["yandexSeeds": ["a"]]] }
+            filters.accountChanged()
+            return ["groups": options]
+        }
+        fail("retired filter response accepted")
+    } catch is CancellationError {}
+    check(filters.labels(sample, yandex: true) == ["Фильтр"], "late groups not cached")
+    do {
+        try await filters.save(sample, yandex: true) { _, _, _ in
+            filters.accountChanged()
+            return [:]
+        }
+        fail("retired filter write scheduled another retune")
+    } catch is CancellationError {}
+    check(!filters.consumeChange(), "no stale change")
+    do {
+        _ = try await filters.execute("yandexSeed", ["group": ["a"], "value": "b"]) { method, _, _ in
+            check(method == "GET", "no stale PUT after disconnect")
+            filters.accountChanged()
+            return ["wave": ["yandexSeeds": ["a"]]]
+        }
+        fail("old seed edit survived disconnect")
+    } catch is CancellationError {}
+    for source in ["own", "duo", "yandex"] {
+        let a = NativeWaveState.TuningKey(catalog: source, retry: 0, generation: 1)
+        let b = NativeWaveState.TuningKey(catalog: source, retry: 0, generation: 2)
+        check((a != b) == (source == "yandex"), "account invalidation scope")
+    }
+}
+print("Native Wave filter account ownership passed")

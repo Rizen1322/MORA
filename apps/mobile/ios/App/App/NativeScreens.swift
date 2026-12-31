@@ -4017,12 +4017,17 @@ struct MoraGlowWaveSheet: View {
     @State private var original = NativeWaveState.Filters()
     @State private var draft = NativeWaveState.Filters()
     @State private var drafts: [Bool: NativeWaveState.Filters] = [:]
-    @State private var ready = false
+    @State private var draftAccount: Int?
+    @State private var loadedKey: NativeWaveState.TuningKey?
+    private var ready: Bool { loadedKey == tuningKey }
     @State private var saving = false
     @State private var error: String?
     @State private var retry = 0
     @State private var detent = PresentationDetent.fraction(0.84)
 
+    private var tuningKey: NativeWaveState.TuningKey {
+        .init(catalog: catalog, retry: retry, generation: store.catalog.yandexGeneration)
+    }
     private var own: Bool { catalog == "own" }
     private var ya: Bool { catalog == "yandex" }
     private var source: NativeWaveSource { own ? .own : ya ? .yandex : .online }
@@ -4106,7 +4111,7 @@ struct MoraGlowWaveSheet: View {
                         title(MoraFeed(rawValue: catalog)?.title ?? "Моя коллекция")
                         MoraWaveSegments(options: feeds, value: catalog) { choice in
                             if ready { drafts[ya] = draft }
-                            ready = false
+                            loadedKey = nil
                             catalog = choice
                         }
                     }
@@ -4136,40 +4141,77 @@ struct MoraGlowWaveSheet: View {
         }
         .onChange(of: store.ui.wave.yandex) { _, linked in if !linked && ya { catalog = "duo" } }
         .onChange(of: store.offline) { _, offline in if offline { catalog = "own" } }
-        .task(id: "\(catalog)-\(retry)") {
-            guard !catalog.isEmpty else { return }
+        .task(id: tuningKey) { [tuningKey] in
+            guard !catalog.isEmpty, tuningKey == self.tuningKey else { return }
             error = nil
-            ready = false
+            loadedKey = nil
             do {
                 let result = try await store.wave.tuning(yandex: ya) { try await NativeServerApp.request($0, $1, body: $2) }
-                try Task.checkCancellation()
+                guard !Task.isCancelled, tuningKey == self.tuningKey else { return }
+                if ya, draftAccount != tuningKey.account {
+                    drafts[true] = nil
+                    draftAccount = tuningKey.account
+                }
                 original = result.0
                 draft = drafts[ya] ?? original
                 groups = result.1
-                ready = true
+                loadedKey = tuningKey
             } catch {
-                if !Task.isCancelled { self.error = "Не удалось загрузить настройки волны." }
+                guard !Task.isCancelled, tuningKey == self.tuningKey else { return }
+                self.error = filterError(error, fallback: "Не удалось загрузить настройки волны.")
             }
         }
     }
 
     @MainActor private func save() async {
-        guard ready, !saving, !ya || store.ui.wave.yandex else { return }
+        guard ready, !saving, !ya || store.ui.wave.yandex, own || !store.offline else { return }
         saving = true
+        error = nil
         defer { saving = false }
         let queue = NativeQueueController.shared
         let request = queue.waveRequestId
+        let selected = tuningKey
+        let target = source
+        let changed = draft != original
         do {
-            if draft != original {
+            if changed {
                 try await store.wave.save(draft, yandex: ya) { try await NativeServerApp.request($0, $1, body: $2) }
-                store.waveSettingsDismissed(request: request)
             }
-            if !own { saved = catalog }
-            store.waveSource = source
+            // A path update can select the local tab while the write is in flight.
+            // Only an explicit Apply on that tab may switch the playing queue.
+            let current = selected == tuningKey && (own || !store.offline) && (!ya || store.ui.wave.yandex)
+            let ownsQueue = request == queue.waveRequestId
+            if changed {
+                store.waveSettingsDismissed(request: request,
+                    retune: current && ownsQueue && queue.waveSource == target.rawValue)
+            }
+            guard current else { return }
+            guard ownsQueue else { dismiss(); return }
+            if !own { saved = selected.catalog }
+            store.waveSource = target
             if own, request == queue.waveRequestId, let active = queue.waveSource, active != "own",
                NativeMixHost.shared.snapshot["playing"] as? Bool == true { store.run("wave", ["source": "own"]) }
             dismiss()
-        } catch { self.error = "Не удалось сохранить настройки. Попробуйте ещё раз." }
+        } catch {
+            guard selected == tuningKey, request == queue.waveRequestId, !Task.isCancelled else { return }
+            self.error = filterError(error, fallback: "Не удалось сохранить настройки. Попробуйте ещё раз.")
+        }
+    }
+
+    private func filterError(_ error: Error, fallback: String) -> String {
+        guard let failure = error as? NativeServer.RequestFailure else { return fallback }
+        switch failure.providerCode {
+        case "auth": return "Войдите в Яндекс Музыку заново, чтобы изменить фильтры."
+        case "denied": return "Настройки Волны недоступны для этого аккаунта."
+        case "rate_limit", "service":
+            if let delay = failure.retryAfterSeconds, delay > 0 {
+                return "Яндекс Музыка временно недоступна. Повторите через " + String(delay) + " с."
+            }
+            return fallback
+        case "offline": return "Нет сети. Фильтры можно будет изменить после подключения."
+        case "timeout", "connection", "dns": return "Яндекс Музыка не отвечает. Повторите попытку позже."
+        default: return fallback
+        }
     }
 }
 

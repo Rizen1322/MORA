@@ -1837,14 +1837,16 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
-    @MainActor func waveSettingsDismissed(request: Int) {
-        let sources = wave.changedSources
-        guard wave.consumeChange() else { return }
+    @MainActor func waveSettingsDismissed(request: Int, retune: Bool = true) {
+        let sources = wave.takeChanges()
+        guard !sources.isEmpty else { return }
         let qc = NativeQueueController.shared
-        if request == qc.waveRequestId, let source = qc.waveSource, sources.contains(source) {
-            qc.retuneWave(source: source, basis: qc.waveBasis)
+        if request == qc.waveRequestId {
+            canUndoWave = false
+            if retune, let source = qc.waveSource, sources.contains(source) {
+                qc.retuneWave(source: source, basis: qc.waveBasis)
+            }
         }
-        canUndoWave = false
         Task { await refreshWaveFilters() }
     }
 
@@ -1860,6 +1862,7 @@ final class NativeShellStore: ObservableObject {
         let resetFilters = undo ? old?.filters != nil : filters
         let initialBasis = qc.waveSource == source ? qc.waveBasis : nil
         let request = qc.waveRequestId
+        let account = catalog.yandexGeneration
         waveResetBusy = true
         Task { @MainActor in
             defer { waveResetBusy = false }
@@ -1867,10 +1870,12 @@ final class NativeShellStore: ObservableObject {
                 var previous: NativeWaveState.Filters?
                 if resetFilters {
                     await refreshWaveFilters()
+                    guard qc.waveRequestId == request, source != "yandex" || catalog.yandexGeneration == account else { return }
                     previous = homeFilters
                     let target: NativeWaveState.Filters = undo ? (old?.filters ?? .init()) : .init()
                     let patch = target.patch(yandex: source == "yandex")
                     let raw = try await NativeServerApp.request("PUT", "/api/settings", body: ["wave": patch])
+                    guard source != "yandex" || catalog.yandexGeneration == account else { return }
                     filterRead &+= 1
                     if let updated = raw["wave"] as? [String: Any] { homeFilters = .init(updated) }
                     else { await refreshWaveFilters() }
@@ -1924,6 +1929,7 @@ final class NativeShellStore: ObservableObject {
             likesCheck?.task.cancel()
             likesCheck = nil
             catalog.clearYandex()
+            wave.accountChanged()
             if changed {
                 NativeQueueController.shared.yandexAccountChanged(linked: linked)
             }
@@ -2296,6 +2302,7 @@ final class NativeShellStore: ObservableObject {
         }
         if next.wave.yandex != ui.wave.yandex {
             catalog.clearYandex()
+            wave.accountChanged()
             libraryOrAccountChanged = true
             prefetchArtistPhotosIfNeeded()
         }

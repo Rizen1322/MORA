@@ -6,6 +6,17 @@ import Foundation
 final class NativeWaveState {
     typealias Request = (_ method: String, _ path: String, _ body: [String: Any]?) async throws -> [String: Any]
 
+    struct TuningKey: Equatable {
+        let catalog: String
+        let retry: Int
+        let account: Int
+        init(catalog: String, retry: Int, generation: Int) {
+            self.catalog = catalog
+            self.retry = retry
+            account = catalog == "yandex" ? generation : 0
+        }
+    }
+
     struct Filters: Equatable {
         var seeds: [String] = []
         var mood = "normal"
@@ -60,22 +71,26 @@ final class NativeWaveState {
     }
 
     func tuning(yandex: Bool, request: Request) async throws -> (Filters, [Group]) {
+        let account = accountGeneration
         let result = try await request("GET", "/api/settings", nil)
+        try Task.checkCancellation()
         guard let raw = result["wave"] as? [String: Any] else { throw URLError(.cannotParseResponse) }
         guard yandex else { return (Filters(raw), []) }
+        guard account == accountGeneration else { throw CancellationError() }
         let response = try await request("GET", "/api/providers/yandex/wave/settings", nil)
         try Task.checkCancellation()
         let rows = response["groups"] as? [[String: Any]] ?? []
         let groups = rows.compactMap(Group.init)
-        cachedYandexGroups = rows
         guard !groups.isEmpty else { throw URLError(.resourceUnavailable) }
+        try remember(rows, account: account)
         return (Filters(raw), groups)
     }
 
     func save(_ draft: Filters, yandex: Bool, request: Request) async throws {
+        let account = accountGeneration
+        try Task.checkCancellation()
         _ = try await request("PUT", "/api/settings", ["wave": draft.patch(yandex: yandex)])
-        changedSources.formUnion(yandex ? ["yandex"] : ["own", "online"])
-        changed = true
+        try markChange(yandex: yandex, account: account)
     }
 
     // Public catalog search returns no reliable BPM. Prefer explicit mixes and
@@ -109,10 +124,44 @@ final class NativeWaveState {
         return labels
     }
 
-    private var cachedYandexGroups: [[String: Any]]?
-    /// A tuning write happened: the next dismissal must rebuild the wave with these values.
-    private var changed = false
-    private(set) var changedSources = Set<String>()
+    private let stateLock = NSLock()
+    private var generation = 0
+    private var accountGeneration: Int { stateLock.withLock { generation } }
+    private var lastGroups: (rows: [[String: Any]], uptime: TimeInterval)?
+    private var cachedYandexGroups: [[String: Any]]? {
+        stateLock.withLock {
+            guard let lastGroups, ProcessInfo.processInfo.systemUptime - lastGroups.uptime < 300 else { return nil }
+            return lastGroups.rows
+        }
+    }
+    private var changes = Set<String>()
+    var changedSources: Set<String> { stateLock.withLock { changes } }
+
+    func accountChanged() {
+        stateLock.withLock {
+            generation &+= 1
+            lastGroups = nil
+            changes.remove("yandex")
+        }
+    }
+
+    private func remember(_ rows: [[String: Any]], account: Int) throws {
+        try stateLock.withLock {
+            guard account == generation, !Task.isCancelled else { throw CancellationError() }
+            if !rows.isEmpty { lastGroups = (rows, ProcessInfo.processInfo.systemUptime) }
+        }
+    }
+
+    private func markChange(yandex: Bool, account: Int) throws {
+        try stateLock.withLock {
+            guard !yandex || account == generation else { throw CancellationError() }
+            changes.formUnion(yandex ? ["yandex"] : ["own", "online"])
+        }
+    }
+
+    func takeChanges() -> Set<String> {
+        stateLock.withLock { defer { changes.removeAll() }; return changes }
+    }
 
     static func handles(_ path: String) -> Bool {
         path == "/wave"
@@ -126,14 +175,18 @@ final class NativeWaveState {
         guard ["own", "online", "yandex"].contains(source) else {
             throw NSError(domain: "NativeWaveState", code: 1, userInfo: [NSLocalizedDescriptionKey: "Неизвестный источник волны"])
         }
+        let account = accountGeneration
         let settings = try await request("GET", "/api/settings", nil)
+        try Task.checkCancellation()
         let wave = settings["wave"] as? [String: Any] ?? [:]
-        let section = try await tuningSection(source: source, wave: wave, request: request)
+        let section = try await tuningSection(source: source, wave: wave, account: account, request: request)
         return ["title": "Настроить волну", "sections": [section]]
     }
 
     func page(source explicitSource: String?, ui: NativeUiState, byId: [String: NativeTrack], libraryCount: Int, request: Request) async throws -> [String: Any] {
+        let account = accountGeneration
         let settings = try await request("GET", "/api/settings", nil)
+        try Task.checkCancellation()
         let wave = settings["wave"] as? [String: Any] ?? [:]
         let yandex = ui.wave.yandex
         let active = ui.wave.active?.rawValue
@@ -176,7 +229,7 @@ final class NativeWaveState {
             stageRows.append(["kind": "text", "title": err, "tone": "error"])
         }
 
-        var tuning = try await tuningSection(source: resolvedSource, wave: wave, request: request)
+        var tuning = try await tuningSection(source: resolvedSource, wave: wave, account: account, request: request)
         tuning["title"] = "Настроить звучание"
 
         var nowRows: [[String: Any]] = []
@@ -246,9 +299,11 @@ final class NativeWaveState {
         return page
     }
 
-    func consumeChange() -> Bool { defer { changed = false; changedSources.removeAll() }; return changed }
+    func consumeChange() -> Bool { !takeChanges().isEmpty }
 
     func execute(_ name: String, _ args: [String: Any], request: Request) async throws -> String? {
+        let account = accountGeneration
+        try Task.checkCancellation()
         if name == "set" {
             guard let group = args["group"] as? String, group == "wave",
                   let key = args["key"] as? String, !key.isEmpty else {
@@ -259,38 +314,39 @@ final class NativeWaveState {
                 value = mapped
             }
             _ = try await request("PUT", "/api/settings", ["wave": [key: value]])
-            changedSources.formUnion(name == "yandexSeed" ? ["yandex"] : ["own", "online"])
-            changed = true
+            try markChange(yandex: key == "yandexSeeds", account: account)
             return nil
         }
         if name == "yandexSeed" {
             let group = Set(args["group"] as? [String] ?? [])
             let picked = (args["value"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let current = try await request("GET", "/api/settings", nil)
+            guard account == accountGeneration, !Task.isCancelled else { throw CancellationError() }
             let wave = current["wave"] as? [String: Any] ?? [:]
             var seeds = (wave["yandexSeeds"] as? [String] ?? []).filter { !group.contains($0) }
             if !picked.isEmpty { seeds.append(picked) }
             _ = try await request("PUT", "/api/settings", ["wave": ["yandexSeeds": seeds]])
-            changedSources.formUnion(name == "yandexSeed" ? ["yandex"] : ["own", "online"])
-            changed = true
+            try markChange(yandex: true, account: account)
             return nil
         }
         throw NSError(domain: "NativeWaveState", code: 3, userInfo: [NSLocalizedDescriptionKey: "Неизвестное действие волны"])
     }
 
-    private func tuningSection(source: String, wave: [String: Any], request: Request) async throws -> [String: Any] {
+    private func tuningSection(source: String, wave: [String: Any], account: Int, request: Request) async throws -> [String: Any] {
         var rows: [[String: Any]] = []
         if source == "yandex" {
+            guard account == accountGeneration else { throw CancellationError() }
             let groups: [[String: Any]]?
             if let cachedYandexGroups {
                 groups = cachedYandexGroups
             } else if let response = try? await request("GET", "/api/providers/yandex/wave/settings", nil),
                       let loaded = response["groups"] as? [[String: Any]] {
-                cachedYandexGroups = loaded
+                try remember(loaded, account: account)
                 groups = loaded
             } else {
                 groups = nil
             }
+            guard !Task.isCancelled, account == accountGeneration else { throw CancellationError() }
             let seeds = Set(wave["yandexSeeds"] as? [String] ?? [])
             if let groups {
                 if groups.isEmpty {
