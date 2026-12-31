@@ -836,7 +836,7 @@ final class NativePlayerModel: ObservableObject {
             }
             let stationAnchor = MainActor.assumeIsolated { StationSelection.shared.apply(to: &next) }
             // Show the requested queue immediately, while native resolves/copies its sources in batches.
-            if let store = NativeShellStore.shared, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
+            if stationAnchor == nil, let store = NativeShellStore.shared, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
                 let planned = Dictionary(next.upcoming.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 let known = Set(store.queue.dropFirst(at + 1).map(\.entryId))
                 let predecessors = Dictionary(zip(next.upcoming.map(\.id), [next.entryId] + next.upcoming.map(\.id)), uniquingKeysWith: { first, _ in first })
@@ -1864,6 +1864,7 @@ private struct IconButton: View {
         }
         state.blending = false
         state.mixStart = nil
+        state.upcoming = []
         return NativePlaybackAnchor(position: playback.position, rate: playback.playing ? 1 : 0, uptime: sampleUptime)
     }
 
@@ -1876,12 +1877,18 @@ private struct IconButton: View {
 
     private func enqueue(_ action: String?, time: Double? = nil) {
         let prior = pending, session = generation
+        let expectedTrack = action == "seekto" ? playback?.id : nil
         let ticket = UUID()
         last = ticket
         pending = Task { @MainActor in
-            await prior?.value
+            if let prior {
+                // Clearing a handoff cancels the entire serial chain, including
+                // a seek still waiting for its identity probe on the speaker.
+                await withTaskCancellationHandler(operation: { await prior.value }, onCancel: { prior.cancel() })
+            }
             guard generation == session, let device else { return }
             defer { if last == ticket { pending = nil } }
+            guard !Task.isCancelled, expectedTrack == nil || playback?.id == expectedTrack else { return }
             do {
                 if connection == nil {
                     let socket = try await device.connect(oauth: Self.credentials())
@@ -1891,7 +1898,8 @@ private struct IconButton: View {
                 guard let socket = connection else { return }
                 let result: Station.Playback
                 if let action, let current = playback {
-                    result = try await Station.control(action, current: current, time: time, send: socket.send)
+                    let command = action == "toggle" ? (current.playing ? "pause" : "play") : action
+                    result = try await Station.control(command, current: current, time: time, send: socket.send)
                 } else {
                     guard let fresh = Station.Playback(try await socket.send(["command": "ping"])) else {
                         throw Station.Failure.unconfirmed
@@ -1904,6 +1912,11 @@ private struct IconButton: View {
                 problem = nil
             } catch {
                 guard generation == session else { return }
+                if case Station.Failure.moved(let fresh) = error {
+                    playback = fresh
+                    problem = "На Станции уже играет другой трек"
+                    return
+                }
                 if !(error is Station.Failure) { connection?.close(); connection = nil }
                 problem = "Станция не подтвердила состояние. Проверьте Wi-Fi или выберите iPhone."
                 if action == nil { nextPoll = Date().addingTimeInterval(5) }

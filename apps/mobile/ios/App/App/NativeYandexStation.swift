@@ -90,7 +90,8 @@ struct NativeYandexStation: Identifiable {
     // Only retry state reads. A second next/prev could skip an extra track.
     static func control(_ action: String, current: Playback, time: Double? = nil,
                         send: (JSON) async throws -> JSON) async throws -> Playback {
-        var payload: JSON
+        try Task.checkCancellation()
+        let payload: JSON
         switch action {
         case "pause": payload = ["command": "stop"]
         case "play": payload = ["command": "play"]
@@ -98,17 +99,25 @@ struct NativeYandexStation: Identifiable {
         case "previoustrack": payload = ["command": "prev"]
         case "seekto":
             guard let time, time.isFinite, (0..<86400).contains(time) else { throw Failure.changed }
+            // A rewind addresses whatever the speaker plays now. Check before
+            // sending it, even if the last status poll was only a moment ago.
+            let frame = try await send(["command": "ping"])
+            try Task.checkCancellation()
+            guard let fresh = Playback(frame) else { throw Failure.unconfirmed }
+            guard fresh.id == current.id else { throw Failure.moved(fresh) }
+            guard fresh.duration == 0 || time <= fresh.duration else { throw Failure.changed }
             payload = ["command": "rewind", "position": time]
         default: throw Failure.changed
         }
         var result = try await send(payload)
         for attempt in 0...8 {
+            try Task.checkCancellation()
             if let value = Playback(result) {
                 switch action {
                 case "pause", "play":
                     if value.playing == (action == "play") { return value }
                 case "seekto":
-                    guard value.id == current.id else { throw Failure.changed }
+                    guard value.id == current.id else { throw Failure.moved(value) }
                     if let time, abs(value.position - time) <= 2 { return value }
                 default:
                     if value.id != current.id || value.position + 1 < current.position { return value }
@@ -121,7 +130,7 @@ struct NativeYandexStation: Identifiable {
         throw Failure.unconfirmed
     }
 
-    enum Failure: Error { case access, offline, changed, unconfirmed }
+    enum Failure: Error { case access, offline, changed, unconfirmed, moved(Playback) }
 
     static func api(_ device: NativeYandexStation? = nil, oauth: String, households: Bool = false) async throws -> JSON {
         var url = URLComponents()

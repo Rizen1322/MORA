@@ -114,11 +114,44 @@ Task {
             }
             precondition(commands == [expected, "ping"] && other.id == "456")
         }
+        commands.removeAll()
         let sought = try await Station.control("seekto", current: paused, time: 18.5) { payload in
-            precondition(payload["command"] as? String == "rewind" && payload["position"] as? Double == 18.5)
+            commands.append(payload["command"] as! String)
+            if commands.count == 2 { precondition(payload["position"] as? Double == 18.5) }
             return frame("123", playing: false)
         }
-        precondition(sought == paused)
+        precondition(sought == paused && commands == ["ping", "rewind"])
+        for changedBefore in [false, true] {
+            commands.removeAll()
+            do {
+                _ = try await Station.control("seekto", current: current, time: 18.5) { payload in
+                    commands.append(payload["command"] as! String)
+                    return frame(changedBefore || commands.count > 1 ? "456" : "123", playing: true)
+                }
+                preconditionFailure("Acknowledged a seek on another track")
+            } catch Station.Failure.moved(let fresh) {
+                precondition(fresh.id == "456")
+                precondition(commands == (changedBefore ? ["ping"] : ["ping", "rewind"]))
+            }
+        }
+        commands.removeAll()
+        do {
+            _ = try await Station.control("seekto", current: current, time: 2) { payload in
+                commands.append(payload["command"] as! String)
+                return direct
+            }
+            preconditionFailure("A status code cannot identify a recording")
+        } catch Station.Failure.unconfirmed { precondition(commands == ["ping"]) }
+        let cancelledSeek = Task {
+            try await Station.control("seekto", current: paused, time: 2) { payload in
+                precondition(payload["command"] as? String == "ping")
+                withUnsafeCurrentTask { $0?.cancel() }
+                return frame("123", playing: false)
+            }
+        }
+        do { _ = try await cancelledSeek.value; preconditionFailure("Cancelled seek went through") }
+        catch is CancellationError {}
+        print("Station seek verification, stale reply and cancellation passed")
         print("Station pause, resume, seek, skip and paused return passed")
         print("Station discovery, exact track, handoff, return and unconfirmed playback passed")
         exit(0)
