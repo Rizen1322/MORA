@@ -47,7 +47,7 @@ final class NativeServer {
         var errorDescription: String? { message }
     }
     /// Diagnostics (MoraAudioPlugin.diagnosticReport): what each request, download and long JS call cost.
-    /// Paths only, never query strings or bodies. Guarded by its own lock so a busy `queue` never blocks a report.
+    /// Only allowlisted route labels, sizes and timings. Reporting never waits for JavaScript.
     private let traceLock = NSLock()
     private var traceLines: [String] = []
     private var requestStart: [Int: (path: String, at: Double, bytes: Int)] = [:]
@@ -157,7 +157,10 @@ final class NativeServer {
     /// replies never land on the new page's requests with the same ids.
     func attach(_ handler: @escaping ([String: Any]) -> Void) {
         queue.async {
-            for id in self.open { self.receive(["t": "abort", "id": Double(id)]) }
+            for id in self.open {
+                self.requestStart.removeValue(forKey: id)
+                self.receive(["t": "abort", "id": Double(id)])
+            }
             self.open.removeAll()
             self.onMessage = handler
             if let error = self.bootError { handler(["t": "boot-error", "error": error]) }
@@ -173,12 +176,17 @@ final class NativeServer {
             var outgoing = message
             if outgoing["t"] as? String == "req", let id = (outgoing["id"] as? NSNumber)?.intValue {
                 self.open.insert(id)
-                self.requestStart[id] = ("\(outgoing["method"] ?? "") \((outgoing["url"] as? String ?? "").split(separator: "?").first ?? "")", ProcessInfo.processInfo.systemUptime, 0)
+                self.requestStart[id] = (NativeRequestTrace.local(outgoing), ProcessInfo.processInfo.systemUptime, 0)
                 if let headers = outgoing["headers"] as? [String: Any] {
                     outgoing["headers"] = headers.filter { $0.key.lowercased() != "x-mora-native" }
                 }
             }
-            self.timed("message \(outgoing["t"] ?? "")") { self.receive(outgoing) }
+            if outgoing["t"] as? String == "abort", let id = (outgoing["id"] as? NSNumber)?.intValue {
+                // MiniFastify.abort does not owe us a final end message.
+                self.open.remove(id)
+                self.requestStart.removeValue(forKey: id)
+            }
+            self.timed("message") { self.receive(outgoing) }
         }
     }
 
@@ -210,7 +218,7 @@ final class NativeServer {
                     }
                     let id = self.nextNativeId; self.nextNativeId -= 1
                     self.nativeReplies[id] = NativeReply(gate: gate)
-                    self.requestStart[id] = ("\(method) \(path.split(separator: "?").first ?? "")", started, 0)
+                    self.requestStart[id] = (NativeRequestTrace.local(method, path), started, 0)
                     var headers: [String: String] = ["x-mora-native": self.internalToken]
                     if text != nil { headers["content-type"] = "application/json" }
                     guard !gate.isFinished else {
@@ -320,7 +328,7 @@ final class NativeServer {
             guard let self else { return }
             let text = "\(value?.toString() ?? "?")\n\(value?.forProperty("stack")?.toString() ?? "")"
             self.log("error", "uncaught: \(text)")
-            self.note("js uncaught \(String((value?.toString() ?? "?").prefix(160)))")
+            self.note("js uncaught")
             // a throw while the script loads is a failed boot; the worker's boot().catch covers the async part
             if self.loading { self.failBoot(text) }
         }
@@ -410,11 +418,9 @@ final class NativeServer {
     }
 
     private func log(_ level: String, _ text: String) {
-        #if DEBUG
-        NSLog("[server %@] %@", level, text)
-        #else
-        if level == "error" || level == "warn" { NSLog("[server %@] %@", level, String(text.prefix(2000))) }
-        #endif
+        // Exceptions and provider diagnostics can include authenticated URLs,
+        // account data or local paths. Neither OS logs nor shared traces need them.
+        if level == "error" || level == "warn" { NSLog("[server %@] %d bytes", level, text.utf8.count) }
     }
 
     // MARK: - host
@@ -734,24 +740,25 @@ final class NativeServer {
 
     private static func friendlyErrorMessage(_ error: Error) -> String {
         if let rf = error as? RequestFailure { return rf.message }
-        let ns = error as NSError
-        if ns.domain == NSURLErrorDomain {
-            switch ns.code {
-            case NSURLErrorNotConnectedToInternet: return "Нет подключения к интернету"
-            case NSURLErrorTimedOut: return "Превышено время ожидания ответа"
-            case NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost:
-                return "Не удалось выполнить сетевой запрос"
-            default: break
-            }
+        guard (error as NSError).domain == NSURLErrorDomain else { return error.localizedDescription }
+        switch NativeNetworkFailure.category(error) {
+        case "offline": return "Нет подключения к интернету"
+        case "timeout": return "Превышено время ожидания ответа"
+        case "dns": return "Не удалось найти сервер"
+        case "tls": return "Не удалось установить защищённое соединение"
+        case "cancelled": return "Запрос отменён"
+        default: return "Не удалось выполнить сетевой запрос"
         }
-        return error.localizedDescription
     }
 
     private func reply(_ id: Any, _ result: Result<Any, Error>) {
         queue.async {
             switch result {
             case .success(let value): self.send(["t": "rpc-res", "id": id, "ok": true, "value": value])
-            case .failure(let error): self.send(["t": "rpc-res", "id": id, "ok": false, "error": Self.friendlyErrorMessage(error)])
+            case .failure(let error):
+                var result: [String: Any] = ["t": "rpc-res", "id": id, "ok": false, "error": Self.friendlyErrorMessage(error)]
+                if let category = NativeNetworkFailure.category(error) { result["networkCode"] = category }
+                self.send(result)
             }
         }
     }
@@ -799,7 +806,7 @@ final class NativeServer {
         if let body = args["body"] as? String { request.httpBody = Data(body.utf8) }
         else if let body = args["body"] as? Data { request.httpBody = body }
         let key = Int(id as? Double ?? 0)
-        let fetchStart = ProcessInfo.processInfo.systemUptime, label = "\(url.host ?? "") \(url.path.prefix(60))"
+        let fetchStart = ProcessInfo.processInfo.systemUptime, label = NativeRequestTrace.remote(url)
         let redirect = args["redirect"] as? String ?? "follow"
         let maximum = 128 * 1024 * 1024
         let requestedLimit = (args["maxBytes"] as? NSNumber)?.doubleValue ?? Double(maximum)
@@ -840,7 +847,7 @@ final class NativeServer {
         let finish = { (error: String?, result: Any?) in
             self.queue.async {
                 guard self.analyses.removeValue(forKey: job) != nil, !flag.isSet else { return } // cancelled
-                self.note("analysis \(error ?? "done")")
+                self.note(error == nil ? "analysis done" : "analysis failed")
                 self.timed("analysis result") { _ = done.call(withArguments: [error.map { $0 as Any } ?? NSNull(), self.js(result)]) }
             }
         }
@@ -983,5 +990,58 @@ private final class NativeReplyGate: @unchecked Sendable {
         guard let completion else { return } // cancellation before installation
         beforeResume()
         completion.resume(with: result)
+    }
+}
+
+/// Map identifiers and unrecognized route components to fixed labels. Never
+/// include arbitrary hosts, signed paths, query strings or fragments.
+enum NativeRequestTrace {
+    private static let components: Set<Substring> = [
+        "api", "health", "library", "settings", "history", "queue", "tracks", "analysis", "lyrics", "cover",
+        "mobile", "native-sources", "yandex-credentials", "providers", "yandex", "wave", "next", "warm",
+        "feedback", "connect", "disconnect", "search", "users", "likes", "dislikes", "import", "downloads",
+        "playlists", "artists", "albums", "plays", "reactions", "account", "status", "rotor", "session", "new",
+        "radio", "public", "prepare", "play-audio", "automix", "plan", "mix-now", "covers", "versions",
+    ]
+
+    private static func route(_ path: String) -> String {
+        let parts = path.prefix(512).prefix { $0 != "?" && $0 != "#" }.split(separator: "/").prefix(7)
+        return "/" + parts.map { components.contains($0) ? String($0) : ":id" }.joined(separator: "/")
+    }
+
+    static func local(_ message: [String: Any]) -> String {
+        local(message["method"] as? String ?? "", message["url"] as? String ?? "")
+    }
+
+    static func local(_ method: String, _ path: String) -> String {
+        let verb = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].contains(method) ? method : "REQUEST"
+        return verb + " " + route(path)
+    }
+
+    static func remote(_ url: URL) -> String {
+        switch url.host?.lowercased() {
+        case "api.music.yandex.net", "api.music.yandex.ru": return "yandex " + route(url.path)
+        case "avatars.yandex.net", "avatars.mds.yandex.net", "music-avatars.music.yandex.net": return "cover"
+        case "lrclib.net": return "lyrics"
+        default: return "external"
+        }
+    }
+}
+
+enum NativeNetworkFailure {
+    static func category(_ error: Error) -> String? {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return nil }
+        switch URLError.Code(rawValue: ns.code) {
+        case .cancelled: return "cancelled"
+        case .notConnectedToInternet: return "offline"
+        case .networkConnectionLost, .cannotConnectToHost: return "connection"
+        case .cannotFindHost, .dnsLookupFailed: return "dns"
+        case .timedOut: return "timeout"
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+             .clientCertificateRejected, .clientCertificateRequired: return "tls"
+        default: return nil
+        }
     }
 }

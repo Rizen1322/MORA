@@ -60,6 +60,13 @@ _ = wait("ready") { $0["t"] as? String == "ready" }
 
 let health = request("GET", "/api/health")
 assert(health.status == 200, "health \(health)")
+let external = URL(string: "https://api.music.yandex.net/rotor/session/private123/tracks?private=1")!
+precondition(NativeRequestTrace.remote(external) == "yandex /rotor/session/:id/tracks")
+precondition(NativeRequestTrace.remote(URL(string: "https://private123.invalid/file")!) == "external")
+precondition(NativeRequestTrace.local("GET", "/api/tracks/private123/lyrics?private=1") == "GET /api/tracks/:id/lyrics")
+precondition(NativeNetworkFailure.category(URLError(.secureConnectionFailed)) == "tls")
+precondition(NativeNetworkFailure.category(URLError(.cannotFindHost)) == "dns")
+precondition(NativeNetworkFailure.category(URLError(.networkConnectionLost)) == "connection")
 let library = request("GET", "/api/library")
 assert(library.status == 200 && library.text == #"{"tracks":[]}"#, "library \(library)")
 let put = request("PUT", "/api/settings", #"{"ui":{"motion":"full"}}"#)

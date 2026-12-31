@@ -49,9 +49,9 @@ function fixture() {
     remove(type, fn);
   };
   const request = () => realm.httpJson('https://fixture.invalid/metadata', { signal, timeoutMs: 2300 });
-  function reply(id: number, ok = true) {
+  function reply(id: number, ok = true, networkCode?: string) {
     const body = new realm.TextEncoder().encode('{"ready":true}').buffer;
-    realm.onRpcResult({ t: 'rpc-res', id, ok, value: { status: 200, body, headers: {} }, error: 'fixture unavailable' });
+    realm.onRpcResult({ t: 'rpc-res', id, ok, value: { status: 200, body, headers: {} }, error: 'fixture unavailable', networkCode });
   }
   function expire() {
     for (const id of [...timers.keys()]) { timers.delete(id); realm.__moraTimer(id); }
@@ -76,6 +76,12 @@ describe('iOS provider request lifetime', () => {
     f.reply(f.sent[0].id, false);
     await expect(result).rejects.toThrow('fixture unavailable');
     expect(f.sent[0].args?.timeoutMs).toBe(2300);
+    expect(f.timers.size + f.listeners.size).toBe(0);
+  });
+  it.each(['dns', 'tls', 'offline', 'connection', 'timeout'])('preserves the URLSession %s category', async networkCode => {
+    const f = fixture(), result = f.request();
+    f.reply(f.sent[0].id, false, networkCode);
+    await expect(result).rejects.toMatchObject({ networkCode });
     expect(f.timers.size + f.listeners.size).toBe(0);
   });
   it('cancels native work once, preserves caller reason and ignores a late reply', async () => {

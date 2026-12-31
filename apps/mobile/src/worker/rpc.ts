@@ -13,7 +13,8 @@ export function onRpcResult(msg: Extract<ToWorker, { t: 'rpc-res' }>): void {
   if (!p) return;
   pending.delete(msg.id);
   if (msg.ok) p.resolve(msg.value);
-  else p.reject(new Error(msg.error));
+  else if (msg.networkCode === 'cancelled') p.reject(new DOMException('Request cancelled', 'AbortError'));
+  else p.reject(Object.assign(new Error(msg.error), { networkCode: msg.networkCode }));
 }
 
 function call<T>(op: 'fetch' | 'decode', args: FetchArgs | DecodeArgs, transfer: Transferable[], signal?: AbortSignal): Promise<T> {

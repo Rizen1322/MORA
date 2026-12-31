@@ -7,7 +7,7 @@ export type ToWorker =
   | { t: 'req'; id: number; method: string; url: string; headers: Record<string, string>; body: Body }
   | { t: 'abort'; id: number }
   | { t: 'rpc-res'; id: number; ok: true; value: unknown }
-  | { t: 'rpc-res'; id: number; ok: false; error: string }
+  | { t: 'rpc-res'; id: number; ok: false; error: string; networkCode?: 'dns' | 'tls' | 'offline' | 'connection' | 'timeout' | 'cancelled' }
   | { t: 'lifecycle'; state: 'background' | 'foreground' }
   /** The phone is hot (thermal state serious+) or in Low Power Mode: skip optional work. */
   | { t: 'power'; saver: boolean }

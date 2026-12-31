@@ -379,3 +379,19 @@ it('rejects a delayed account verification after disconnect without saving it', 
   expect(save).not.toHaveBeenCalled();
   expect(clear).toHaveBeenCalledOnce();
 });
+
+it.each(['dns', 'tls', 'offline', 'connection', 'timeout'])('separates %s from an API refusal without logging the URL', async networkCode => {
+  vi.stubEnv('YANDEX_API_BASE', 'http://127.0.0.1:1');
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(
+    Object.assign(new Error('fixture private parameters'), { networkCode }));
+  try {
+    const { provider } = makeProvider();
+    const request = provider.wave(null, [], { count: 1 });
+    await expect(request).rejects.toMatchObject({ providerCode: networkCode });
+    await expect(request).rejects.not.toThrow('private parameters');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllEnvs();
+    fetch.mockRestore();
+  }
+});
