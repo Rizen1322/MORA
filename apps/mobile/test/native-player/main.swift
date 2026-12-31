@@ -229,3 +229,21 @@ precondition(NativePlayerState.plannedStyle(["transition": ["method": "gapless"]
 precondition(NativePlayerState.plannedStyle(["transition": ["method": "fallback_crossfade"]]) == nil)
 precondition(NativePlayerState.plannedStyle([:]) == nil)
 precondition(NativePlayerState.plannedStyle(["transition": ["method": "beatmatch_blend"], "plan": ["debug": ["djLab": ["style": "beat-gate-cut"]]]]) == "Бит-гейт")
+
+// Optional waveform: no request for a hidden or inactive scrubber. Scope
+// samples to the recording (not a parent library ID with a new binding).
+for (id, enabled, active) in [("a", false, true), ("a", true, false), ("", true, true), ("..", true, true)] {
+    precondition(NativeWaveformRequest(recording: id, enabled: enabled, active: active, revision: 1) == nil)
+}
+let initialWaveform = NativeWaveformRequest(recording: "a", enabled: true, active: true, revision: 0)
+let nativeWaveform = NativeWaveformRequest(recording: "a", enabled: true, active: true, revision: 1)
+precondition(initialWaveform != nil && nativeWaveform != nil && initialWaveform != nativeWaveform)
+let waveformCache = NativeWaveformCache()
+precondition(waveformCache.store([.infinity, -1, .nan], recording:"a").isEmpty && waveformCache["a"] == nil)
+precondition(waveformCache.store([0.1, 0.5, 0.0], recording:"a") == [0.2, 1.0, 0.08])
+precondition(waveformCache["b"] == nil)
+let waveform = waveformCache.store((1...720).map(Double.init), recording:"b")
+precondition(waveform.count == 72 && waveform.last == 1 && waveform.first == 0.08)
+for index in 0..<39 { _ = waveformCache.store([0, 1], recording: "n\(index)") }
+precondition(waveformCache["a"] == nil && waveformCache["b"] == waveform)
+print("Scrubber: active request identity, native notifications, 72 peaks and bounded cache")

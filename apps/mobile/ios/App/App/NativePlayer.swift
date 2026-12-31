@@ -678,16 +678,13 @@ final class NativePlayerModel: ObservableObject {
     @Published private(set) var artwork: UIImage?
     @Published private(set) var blurredArtwork: UIImage?
     @Published private(set) var nextArtwork: UIImage?
-    @Published private(set) var peaks: [Double] = []
     @Published private(set) var mixingNow = false
     @Published var ratingChip: (logId: Int, styleName: String)?
     @Published private(set) var ratingBusy = false
     @Published private(set) var artists: [NativeCatalogLink] = []
     @Published private(set) var albumPath: String?
     private var navigationTrack = ""
-    private var peaksTrack = ""
-    private var peaksCache: [String: [Double]] = [:]
-    private var peaksOrder: [String] = []
+    private let waveformCache = NativeWaveformCache()
     private var nextArtworkKey = ""
     private var lastBlendStyleName: String?
     private var ratingDismissTask: Task<Void, Never>?
@@ -890,7 +887,6 @@ final class NativePlayerModel: ObservableObject {
                 self.state = next
             }
             if next.trackId != self.navigationTrack { self.loadNavigation(next.trackId) }
-            if next.trackId != self.peaksTrack { self.loadPeaksIfNeeded(next.trackId) }
             self.loadNextArtworkIfNeeded(next.upcoming.first)
             let libraryTrack = NativeShellStore.shared?.byId[next.trackId]
             // NativeMixHost.reply always delivers playerState on DispatchQueue.main.
@@ -1106,53 +1102,25 @@ final class NativePlayerModel: ObservableObject {
             }
         }
     }
-    fileprivate func loadPeaksIfNeeded(_ id: String, nativeOnly: Bool = false) {
-        if nativeOnly && (state.trackId != id || !peaks.isEmpty) { return }
-        peaksTrack = id
-        if !id.isEmpty, let cached = peaksCache[id] { peaks = cached; return }
-        if !peaks.isEmpty { peaks = [] }
-        guard !id.isEmpty, NativeShellStore.shared?.sharedLibrary == true else { return }
-        let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
-        Task { @MainActor [weak self] in
-            guard self?.state.trackId == id else { return }
-            let res = nativeOnly ? nil : try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis")
+    @MainActor fileprivate func waveform(_ request: NativeWaveformRequest) async -> [Double] {
+        let id = request.recording
+        guard !Task.isCancelled, NativeShellStore.shared?.sharedLibrary == true else { return [] }
+        if let cached = waveformCache[id] { return cached }
+
+        var values: [Double] = []
+        if request.revision > 0 {
+            values = await NativeMixAnalysis.cachedPeaks(for: id)
+        } else if let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) {
+            let res = try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis")
+            guard !Task.isCancelled else { return [] }
             let analysis = res?["analysis"] as? [String: Any]
-            var doubles = (analysis?["peaks"] as? [NSNumber])?.map(\.doubleValue) ?? []
-            if doubles.isEmpty {
-                doubles = await NativeMixAnalysis.cachedPeaks(for: id)
-                guard self?.state.trackId == id, self?.peaks.isEmpty == true else { return }
-            }
-            guard let self, !doubles.isEmpty else { return }
-            let downsampled = Self.downsamplePeaks(doubles.filter { $0.isFinite && $0 >= 0 }, targetBars: 72)
-            self.peaksCache[id] = downsampled
-            self.peaksOrder.removeAll { $0 == id }
-            self.peaksOrder.append(id)
-            if self.peaksOrder.count > 40 {
-                self.peaksCache.removeValue(forKey: self.peaksOrder.removeFirst())
-            }
-            if self.state.trackId == id { self.peaks = downsampled }
+            values = (analysis?["peaks"] as? [NSNumber])?.map(\.doubleValue) ?? []
+            if values.isEmpty { values = await NativeMixAnalysis.cachedPeaks(for: id) }
         }
+        guard !Task.isCancelled else { return [] }
+        return waveformCache.store(values, recording: id)
     }
-    private static func downsamplePeaks(_ input: [Double], targetBars: Int) -> [Double] {
-        guard !input.isEmpty, targetBars > 0 else { return [] }
-        if input.count <= targetBars {
-            let peakMax = max(0.001, input.max() ?? 1)
-            return input.map { min(1, max(0.08, $0 / peakMax)) }
-        }
-        var out: [Double] = []
-        out.reserveCapacity(targetBars)
-        let step = Double(input.count) / Double(targetBars)
-        var maxPeak = 0.001
-        for i in 0..<targetBars {
-            let lo = min(input.count - 1, Int(Double(i) * step))
-            let hi = min(input.count, max(lo + 1, Int(Double(i + 1) * step)))
-            var m = 0.0
-            for j in lo..<hi { if input[j] > m { m = input[j] } }
-            out.append(m)
-            if m > maxPeak { maxPeak = m }
-        }
-        return out.map { min(1, max(0.08, $0 / maxPeak)) }
-    }
+
     private func loadNextArtworkIfNeeded(_ nextRow: NativePlayerRow?) {
         let key = "\(nextRow?.id ?? "")|\(nextRow?.trackId ?? "")"
         guard key != nextArtworkKey else { return }
@@ -2221,6 +2189,7 @@ struct NativePlayerView: View {
     @State private var panel: PlayerPanel = .cover
     @State private var partyQueueOpen = false
     @AppStorage("mora.player.party.lyricsFont") private var partyLyricsFont: NativeLayoutFont = .system
+    @AppStorage("mora.player.waveformScrubber") private var useWaveformScrubber = false
     @State private var lyricsRefreshToken = 0
     @State private var coverDragOffset: CGFloat = 0
     @State private var swipeDirection: Int = 0
@@ -2365,9 +2334,6 @@ struct NativePlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stop() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in model.start() }
-        .onReceive(NotificationCenter.default.publisher(for: NativeMixAnalysis.peaksReady)) { notice in
-            if let id = notice.object as? String { model.loadPeaksIfNeeded(id, nativeOnly: true) }
-        }
     }
 
     @ViewBuilder private func portraitBody(_ s: NativePlayerState) -> some View {
@@ -2458,8 +2424,10 @@ struct NativePlayerView: View {
 
     private func scrubber(_ state: NativePlayerState) -> some View {
         let entry = state.entryId, stationTrack = station.playback?.id
-        return NativeScrubber(state: state, clock: model.clock, pending: model.scrub, peaks: station.changedTrack ? [] : model.peaks,
-                              primaryInk: primaryInk, accent: accent) { time in
+        let recording = NativeShellStore.shared?.byId[state.trackId]?.binding ?? state.trackId
+        return NativeScrubber(state: state, clock: model.clock, pending: model.scrub,
+                              recording: recording, useWaveformScrubber: useWaveformScrubber && !station.changedTrack,
+                              loadWaveform: model.waveform, primaryInk: primaryInk, accent: accent) { time in
             model.seek(to: time, expectedEntry: entry, stationTrack: stationTrack)
         }
             .id("\(entry)|\(stationTrack ?? "")")
@@ -2669,6 +2637,12 @@ struct NativePlayerView: View {
             Button("Перейти к исполнителю", systemImage: "music.mic") { model.open("artist") }
             Button("Перейти к альбому", systemImage: "square.stack") { model.open("album") }.disabled(model.albumPath == nil)
             if let url = URL(string: "mora://track/" + s.trackId), !s.trackId.isEmpty { ShareLink(item: url) { Label("Поделиться треком", systemImage: "square.and.arrow.up") } }
+            if NativeShellStore.shared?.sharedLibrary == true {
+                Toggle(isOn: $useWaveformScrubber) {
+                    Label("Волна на шкале времени", systemImage: "waveform")
+                }
+                .accessibilityIdentifier("mora.full.waveform")
+            }
             Button("Звук и эквалайзер", systemImage: "slider.vertical.3") { model.navigate("/sound") }
         }
     }
@@ -4026,18 +4000,25 @@ private struct NativeScrubber: View {
     let state: NativePlayerState
     @ObservedObject var clock: NativePlayerClock
     let pending: Double?
-    var peaks: [Double] = []
+    let recording: String
+    let useWaveformScrubber: Bool
+    let loadWaveform: @MainActor (NativeWaveformRequest) async -> [Double]
+    @State private var localSample: (id: String, values: [Double])?
+    @State private var ready: (id: String, revision: UInt)?
     var primaryInk: Color = .white
     let accent: Color
     let seek: (Double) -> Void
     @GestureState private var drag: Double?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("mora.player.waveformScrubber") private var useWaveformScrubber = false
 
     var body: some View {
         let duration: Double = max(state.duration, 1)
         let isDragging: Bool = drag != nil
+        let request = NativeWaveformRequest(recording: recording, enabled: useWaveformScrubber,
+                                            active: scenePhase == .active && state.duration > 0,
+                                            revision: ready?.id == recording ? ready?.revision ?? 0 : 0)
+        let peaks = localSample?.id == recording ? localSample?.values ?? [] : []
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: clock.anchor.rate == 0 || scenePhase != .active || isDragging || pending != nil)) { _ in
             let live: Double = min(state.duration, clock.anchor.projected())
             let shown: Double = drag ?? pending ?? live
@@ -4090,6 +4071,16 @@ private struct NativeScrubber: View {
                 guard state.duration > 0 else { return }
                 seek(min(state.duration, max(0, shown + (direction == .increment ? 10 : -10))))
             }
+        }
+        .task(id: request) { @MainActor in
+            guard let request, peaks.isEmpty else { return }
+            let values = await loadWaveform(request)
+            guard !Task.isCancelled, !values.isEmpty else { return }
+            localSample = (request.recording, values)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NativeMixAnalysis.peaksReady)) { notice in
+            guard let request, peaks.isEmpty, notice.object as? String == request.recording else { return }
+            ready = (request.recording, request.revision &+ 1)
         }
         .disabled(state.duration <= 0)
     }

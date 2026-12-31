@@ -333,3 +333,54 @@ struct NativeSleepStep {
         return Self(remaining: max(0, left), entryId: state.entryId, gain: gain, finished: finished)
     }
 }
+
+/// A waveform is a rendering option, independent of AutoMix analysis.
+struct NativeWaveformRequest: Equatable {
+    let recording: String
+    let revision: UInt
+
+    init?(recording: String, enabled: Bool, active: Bool, revision: UInt) {
+        guard enabled, active, !recording.isEmpty, recording != ".", recording != ".." else { return nil }
+        self.recording = recording
+        self.revision = revision
+    }
+}
+
+/// Scoped to one player. Read and written by the scrubber on the main actor.
+final class NativeWaveformCache {
+    private var cache: [String: [Double]] = [:]
+    private var order: [String] = []
+
+    subscript(_ recording: String) -> [Double]? { cache[recording] }
+
+    func store(_ values: [Double], recording: String) -> [Double] {
+        let sample = Self.downsamplePeaks(values.filter { $0.isFinite && $0 >= 0 }, targetBars: 72)
+        guard !sample.isEmpty else { return [] }
+        cache[recording] = sample
+        order.removeAll { $0 == recording }
+        order.append(recording)
+        if order.count > 40 { cache.removeValue(forKey: order.removeFirst()) }
+        return sample
+    }
+
+    private static func downsamplePeaks(_ input: [Double], targetBars: Int) -> [Double] {
+        guard !input.isEmpty, targetBars > 0 else { return [] }
+        if input.count <= targetBars {
+            let peakMax = max(0.001, input.max() ?? 1)
+            return input.map { min(1, max(0.08, $0 / peakMax)) }
+        }
+        var out: [Double] = []
+        out.reserveCapacity(targetBars)
+        let step = Double(input.count) / Double(targetBars)
+        var maxPeak = 0.001
+        for i in 0..<targetBars {
+            let lo = min(input.count - 1, Int(Double(i) * step))
+            let hi = min(input.count, max(lo + 1, Int(Double(i + 1) * step)))
+            var m = 0.0
+            for j in lo..<hi { if input[j] > m { m = input[j] } }
+            out.append(m)
+            if m > maxPeak { maxPeak = m }
+        }
+        return out.map { min(1, max(0.08, $0 / maxPeak)) }
+    }
+}
