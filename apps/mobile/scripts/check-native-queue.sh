@@ -29,6 +29,7 @@ else
     scenarios+=(artist-auth artist-rate artist-service artist-empty artist-network artist-prepare artist-success artist-interrupt artist-lookup-401 artist-lookup-429 artist-lookup-empty artist-superseded)
     scenarios+=(track-source track-offline track-malformed track-foreign-session artist-legacy)
     scenarios+=(smart-replace smart-failed smart-empty smart-update smart-joined smart-offline smart-rehit)
+    scenarios+=(bound-old bound-unavailable bound-current bound-manifest bound-direct bound-changed bound-wave bound-orphan bound-same)
     scenarios+=(api-auth api-denied api-limited api-service api-empty api-refill api-refill-auth)
     scenarios+=(empty-restore large-save large-shuffle)
     scenarios+=(selection-rollback selection-remove selection-dislike selection-move selection-append)

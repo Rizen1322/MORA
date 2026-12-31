@@ -222,6 +222,7 @@ final class NativeMixHost {
     var firstPCM: Double?
     var expectedAudio: Data?
     private var attachedFile: URL?
+    var attachedRecording: String? { attachedFile?.lastPathComponent }
     // The test decoder accepts only the PCM16 mono probe written below. Drive the
     // shipping stereo renderer to its first non-silent block, without an audio device.
     private func renderProbe() throws {
@@ -755,6 +756,56 @@ enum NativeServer {
     }
 }
 
+@MainActor private func checkRecordingSelection(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
+    let manager = NativeDownloadManager.shared, host = NativeMixHost.shared, store = NativeShellStore.shared!
+    let provider = NativeServerApp.fixture!
+    let identity = "saved-a", asset = "saved-b"
+    let context = NativeQueueController.Context(type: "liked", id: "liked", label: "Test")
+    let online = scenario == "bound-direct"
+    let ready = ["bound-current", "bound-manifest"].contains(scenario)
+    let orphan = scenario == "bound-orphan"
+    let original = orphan || scenario == "bound-same"
+    let changed = scenario == "bound-changed"
+    manager.install(ready ? [identity, asset] : [identity])
+    var info = ["id": identity, "provider": "yandex"]
+    if !original && !changed { info["binding"] = asset }
+    store.byId[identity] = orphan ? nil : NativeTrack(info)
+    var offered = [String]()
+    NativeServerApp.fixture = { path, body in
+        guard path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
+              var row = rows.first, row["trackId"] as? String == identity else { return try await provider(path, body) }
+        offered = body["nativeFiles"] as? [String] ?? []
+        if changed {
+            store.byId[identity] = NativeTrack(["id": identity, "binding": asset])
+            row["source"] = ["kind": "upload", "trackId": identity]
+        } else if scenario == "bound-old" {
+            row["source"] = ["kind": "upload", "trackId": identity]
+        } else if ready && offered.contains(asset) && scenario == "bound-manifest" {
+            row["source"] = ["kind": "upload", "trackId": asset]
+        } else if online && body["offlineOnly"] as? Bool == false {
+            row["source"] = ["kind": "fixture"]
+        } else if scenario == "bound-current" || orphan {
+            throw URLError(.timedOut)
+        } else {
+            return ["items": []]
+        }
+        return ["items": [row]]
+    }
+    host.measureLocalPCM = true
+    var failed = false
+    do {
+        if scenario == "bound-wave" { try await queue.startWave(source: "yandex", offline: true) }
+        else { try await queue.play(trackIds: [identity], at: 0, context: context) }
+    } catch { failed = true }
+    print("offered=\(offered) starts=\(host.starts) file=\(host.attachedRecording ?? "-")")
+    if ready || original {
+        return !failed && host.starts == [identity] && host.firstPCM != nil &&
+            host.attachedRecording == (ready ? "fixture.wav" : "other.wav") && offered == [ready ? asset : identity]
+    }
+    if online { return !failed && host.starts == [identity] && host.firstPCM == nil && offered.isEmpty }
+    return host.starts.isEmpty && host.firstPCM == nil && queue.currentEntry == nil
+}
+
 @MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, store = NativeShellStore.shared!
     let refill = scenario.hasPrefix("api-refill")
@@ -937,6 +988,8 @@ enum NativeServer {
         return try await checkTrackRadio(scenario, queue)
     case "smart-replace", "smart-failed", "smart-empty", "smart-update", "smart-joined", "smart-offline", "smart-rehit":
         return try await checkSmartPrefetch(scenario, queue)
+    case "bound-old", "bound-unavailable", "bound-current", "bound-manifest", "bound-direct", "bound-changed", "bound-wave", "bound-orphan", "bound-same":
+        return try await checkRecordingSelection(scenario, queue)
     case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
         return try await checkAPIFailure(scenario, queue)
     case "empty-restore":

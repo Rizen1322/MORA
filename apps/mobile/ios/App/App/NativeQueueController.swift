@@ -72,7 +72,11 @@ import Foundation
         let available = Set(native)
         let store = NativeShellStore.shared
         let offline = localOnly || batch.allSatisfy { available.contains($0.trackId) || store?.byId[$0.trackId]?.offline == true }
-        var files = native
+        // Queue IDs identify the song. The attached file belongs to the chosen
+        // recording, which may change while the manifest is being assembled.
+        let recordings = Dictionary(batch.map { ($0.trackId, recordingID($0.trackId)) },
+                                    uniquingKeysWith: { first, _ in first })
+        var files = native.compactMap { recordings[$0] }
         // The audible download may have no library row, even when the new tail is online.
         if !available.contains(previous), store?.byId[previous] == nil,
            NativeDownloadManager.shared.localFile(previous) != nil { files.append(previous) }
@@ -100,17 +104,19 @@ import Foundation
         let byEntry = Dictionary(rows.compactMap { row in (row["entryId"] as? String).map { ($0, row) } },
                                  uniquingKeysWith: { first, _ in first })
         manifest["items"] = batch.compactMap { entry -> [String: Any]? in
+            guard let recording = recordings[entry.trackId], recording == recordingID(entry.trackId) else { return nil }
             if let row = byEntry[entry.entryId], row["trackId"] as? String == entry.trackId,
                let source = row["source"] as? [String: Any], let kind = source["kind"] as? String,
                kind != "unavailable", (!offline && !available.contains(entry.trackId) || kind == "upload"),
-               kind != "upload" || (source["trackId"] as? String ?? entry.trackId) == (store?.byId[entry.trackId]?.binding ?? entry.trackId) {
+               kind != "upload" || (source["trackId"] as? String ?? entry.trackId) == recording {
                 return row
             }
             guard available.contains(entry.trackId),
-                  let job = NativeDownloadManager.shared.jobs.first(where: { $0.trackId == entry.trackId && $0.state == .done }) else { return nil }
-            return ["trackId": entry.trackId, "entryId": entry.entryId, "title": job.title, "artist": job.artist,
-                    "duration": job.duration, "mixingAllowed": false,
-                    "source": ["kind": "upload", "trackId": entry.trackId]]
+                  let job = NativeDownloadManager.shared.jobs.first(where: { $0.trackId == recording && $0.state == .done }) else { return nil }
+            let metadata = store?.byId[entry.trackId]
+            return ["trackId": entry.trackId, "entryId": entry.entryId, "title": metadata?.title ?? job.title,
+                    "artist": metadata?.artist ?? job.artist, "duration": job.duration, "mixingAllowed": false,
+                    "source": ["kind": "upload", "trackId": recording]]
         }
         return manifest
     }
@@ -1638,8 +1644,12 @@ import Foundation
         stalledWaveTask = (interrupted, task)
     }
 
+    private func recordingID(_ trackId: String) -> String {
+        NativeShellStore.shared?.byId[trackId]?.binding ?? trackId
+    }
+
     private func isDownloaded(_ trackId: String) -> Bool {
-        NativeDownloadManager.shared.localFile(trackId) != nil || NativeShellStore.shared?.byId[trackId]?.offline == true
+        NativeShellStore.shared?.byId[trackId]?.offline == true || NativeDownloadManager.shared.localFile(recordingID(trackId)) != nil
     }
 
     private func pruneUndownloadedFuture() {
@@ -2066,6 +2076,7 @@ import Foundation
             if retunedWave.isEmpty, !paused, pausedSince(control) { throw CancellationError() }
         }
         let started = ProcessInfo.processInfo.systemUptime
+        let recording = recordingID(entry.trackId)
         let nativeFiles = downloadedIds(for: [entry.trackId])
         let target = replacement?.context ?? context
         let downloads = target.type == "library" && target.id == "downloads"
@@ -2106,6 +2117,7 @@ import Foundation
         let resolved = try await resolveUploadSources([item], sessionId: sid)
         guard canPrepare() else { return false }
         try respectPause()
+        guard recording == recordingID(entry.trackId) else { throw CancellationError() }
         guard let preparedItem = resolved.first else {
             throw NSError(domain: "NativeQueue", code: 5, userInfo: [NSLocalizedDescriptionKey: "Файл трека недоступен"])
         }
@@ -2443,7 +2455,7 @@ import Foundation
             guard onlyYandex, let track = store?.byId[id] else { return true }
             return track.provider == "yandex"
         }
-        let ready = manager.jobs.filter { $0.state == .done && eligible($0.trackId) }
+        let ready = manager.jobs.filter { $0.state == .done && eligible($0.trackId) && recordingID($0.trackId) == $0.trackId }
         var verified = Set<String>()
         // Prefer fresh downloads. A single saved track can loop until service returns.
         for job in ready.shuffled() where !excluding.contains(job.trackId) {
@@ -3035,7 +3047,7 @@ import Foundation
     }
 
     private func downloadedIds(for trackIds: [String]) -> [String] {
-        trackIds.filter { NativeDownloadManager.shared.localFile($0) != nil }
+        trackIds.filter { NativeDownloadManager.shared.localFile(recordingID($0)) != nil }
     }
 
     private func hostReply(_ call: (@escaping NativeMixHost.Reply) -> Void) async throws -> [String: Any] {
