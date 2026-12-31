@@ -1917,7 +1917,8 @@ import Foundation
         let movedInQueue = found != index
         if movedInQueue || idx != previousHostIndex {
             if movedInQueue { rescuedEndedEntryId = nil }
-            finishPlay(reason: idx == previousHostIndex + 1 ? "transition" : "skip")
+            let automatic = idx == previousHostIndex + 1 && snapshot["manualAdvance"] as? Bool != true
+            finishPlay(reason: automatic ? "transition" : "skip")
             index = found
             finishWaveRecoveryIfNeeded()
             if let entry = currentEntry { beginPlay(entry) }
@@ -2081,6 +2082,8 @@ import Foundation
         windowContinuation = nil
         let waveTimeout = startsWave ? Self.waveTimeout : nil
         let host = NativeMixHost.shared
+        let prior = host.snapshot
+        let heardToEnd = prior["ended"] as? Bool == true && prior["entryId"] as? String == activePlayEntry?.entryId
         let skipAnchor = pendingSkip?.validity === owner ? host.snapshot : nil
         func canPrepare() -> Bool {
             guard !owner.cancelled, rev == revision, station == waveRequestId else { return false }
@@ -2217,7 +2220,7 @@ import Foundation
         finishWaveRecoveryIfNeeded()
         confirmFallback(host.snapshot)
 
-        finishPlay(reason: "skip")
+        finishPlay(reason: heardToEnd ? "finished" : "skip")
         // Only an accepted entry may advance the provider cursor. Submit
         // radioStarted before this session's trackStarted, including retunes.
         if let rotor {
@@ -3013,8 +3016,8 @@ import Foundation
         activePlayEntry = nil
         if let finishedEntry, finishedEntry.yandexOwner == yandexAccountRevision, let sid = finishedEntry.yandexSessionId, !sid.isEmpty, let yid = finishedEntry.yandexId, !yid.isEmpty {
             let type: String?
-            if reason == "transition" || reason == "ended" || playedSec >= 30 { type = "trackFinished" }
-            else if reason == "skip" { type = "skip" }
+            if reason == "skip" { type = "skip" }
+            else if reason == "transition" || reason == "finished" || playedSec >= 30 { type = "trackFinished" }
             else { type = nil }
             if let type {
                 sendYandexFeedback(sessionId: sid, batchId: finishedEntry.yandexBatchId, event: [

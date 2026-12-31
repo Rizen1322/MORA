@@ -41,6 +41,9 @@ final class NativeMixHost {
     private var presented: Int64 = 0
     private var marks: [NativeMixMark] = []
     private var index = 0
+    // The first publication for a manual skip can beat the command reply.
+    // Keep its origin on the destination through same-entry seeks and resumes.
+    private var manualAdvance = false
     private var position = 0.0
     private var blend: NativeMixBlend?
     private var wantsPlaying = false
@@ -178,6 +181,7 @@ final class NativeMixHost {
                 (wantsPlaying || (ended && !waveContinuationPaused)),
             "entryId": tracks.indices.contains(index) ? tracks[index]["entryId"] as? String ?? "" : ""]
         var result = state
+        if manualAdvance { result["manualAdvance"] = true }
         if failed && interruptedWaveStream { result["streamInterrupted"] = true }
         if wantsPlaying, renderer?.starved == true, tracks.indices.contains(index),
            tracks[index]["growing"] as? Bool == true { result["streamStarved"] = true }
@@ -447,6 +451,7 @@ final class NativeMixHost {
                 self.mediaResetPending = false
                 if self.engine == nil { try self.buildGraph(); self.underruns = 0; self.maxRenderMs = 0 }
                 self.preparing = false; self.failed = false
+                self.manualAdvance = false
                 try self.select(index: start, position: position, playing: config["paused"] as? Bool != true)
                 self.prune()
                 if self.targets.isEmpty { self.installTargets() }
@@ -843,7 +848,8 @@ final class NativeMixHost {
                             if kind == "finished" && !job.hasRemaining {
                                 // Failed sources left the target unreachable: land on the furthest prepared song.
                                 if self.pendingSkips > 0 && self.tracks.count - 1 > self.index {
-                                    do { try self.select(index: self.tracks.count - 1, position: 0, playing: self.wantsPlaying || self.continueWhenPrepared) }
+                                    do { try self.select(index: self.tracks.count - 1, position: 0,
+                                                         playing: self.wantsPlaying || self.continueWhenPrepared, manual: true) }
                                     catch { self.fail(); return }
                                 }
                                 self.skipTarget = -1
@@ -906,7 +912,8 @@ final class NativeMixHost {
             if wanted {
                 if requested { controlRevision += 1 }
                 try select(index: at, position: 0,
-                           playing: (wantsPlaying || continueWhenPrepared) && !interrupted && !mediaResetPending)
+                           playing: (wantsPlaying || continueWhenPrepared) && !interrupted && !mediaResetPending,
+                           manual: requested || pendingSkips > 0)
             }
             else {
                 publish("prepared")
@@ -1044,7 +1051,7 @@ final class NativeMixHost {
             self.reply(completion, .success(self.snapshot))
         }
     }
-    private func select(index: Int, position: Double, playing: Bool) throws {
+    private func select(index: Int, position: Double, playing: Bool, manual: Bool = false) throws {
         // Reject unavailable navigation before stopping the audible graph.
         guard available(index) else { throw Failure.invalid }
         if engine == nil && playing && !interrupted && !mediaResetPending { try buildGraph() }
@@ -1053,6 +1060,7 @@ final class NativeMixHost {
         player?.stop(); engine?.pause()
         pending = 0; rendered = 0; queued = 0; completed = 0; presented = 0; marks.removeAll(); done = false; ended = false; levelBlocks.removeAll()
         lastLogFrame = -1
+        if self.index != index { manualAdvance = manual }
         self.index = index; self.position = position; self.blend = nil; self.skipTarget = -1; self.continueWhenPrepared = false
         self.pendingMixNow = false; self.pendingMixNowStyle = nil
         if tracks.indices.contains(index), let eid = tracks[index]["entryId"] as? String, !eid.isEmpty {
@@ -1147,7 +1155,9 @@ final class NativeMixHost {
         }
         presented = max(presented, min(queued, max(0, audible)))
         guard let at = marks.lastIndex(where: { $0.frame <= presented }) else { return }
-        let a = marks[at]; index = a.index; position = a.position; blend = a.blend
+        let a = marks[at]
+        if index != a.index { manualAdvance = false }
+        index = a.index; position = a.position; blend = a.blend
         if at + 1 < marks.count {
             let b = marks[at + 1]
             if b.index == a.index && b.frame > a.frame {
@@ -1448,7 +1458,7 @@ final class NativeMixHost {
                     }
                 case "nexttrack":
                     if self.pendingSkips == 0 && self.tracks.indices.contains(destination) {
-                        try self.select(index: destination, position: 0, playing: self.wantsPlaying || self.continueWhenPrepared)
+                        try self.select(index: destination, position: 0, playing: self.wantsPlaying || self.continueWhenPrepared, manual: true)
                     } else {
                         // Keep the current audible track running until the target is ready; each press moves it one further.
                         // Stopping the engine here could suspend preparation in the background.
@@ -1464,7 +1474,7 @@ final class NativeMixHost {
                 case "previoustrack":
                     let previous = self.position > 3 ? self.index : self.index - 1
                     guard self.available(previous) else { throw Failure.invalid }
-                    try self.select(index: previous, position: 0, playing: self.wantsPlaying)
+                    try self.select(index: previous, position: 0, playing: self.wantsPlaying, manual: true)
                 case "seekto":
                     guard let time, time.isFinite else { throw Failure.invalid }
                     let limit = NativeMixTimeline.seekLimit(self.tracks[self.index], sampleRate: self.sr)

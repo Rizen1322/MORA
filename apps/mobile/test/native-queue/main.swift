@@ -159,6 +159,7 @@ final class NativeMixHost {
             prepared.removeFirst(at + 1)
             let index = (snapshot["index"] as? Int ?? 0) + at + 1
             snapshot["entryId"] = next
+            snapshot["manualAdvance"] = true
             selections.append(next)
             snapshot["index"] = index
             snapshot["count"] = index + 1 + prepared.count
@@ -398,6 +399,7 @@ enum NativeServer {
     let host = NativeMixHost.shared, provider = NativeServerApp.fixture!
     var feedback = 0, firstRequest = false, preview: [String: Any]?
     var liked = [String]()
+    var endings = [String](), completed: [[String: Any]] = []
     let album = NativeQueueController.Context(type: "album", id: "original", label: "Fixture")
     NativeServerApp.fixture = { path, body in
         switch path {
@@ -409,8 +411,14 @@ enum NativeServer {
             return ["sessionId": "former", "batchId": "previous", "items": items]
         case "/api/providers/yandex/feedback":
             feedback += 1
+            if let event = body["event"] as? [String: Any], let type = event["type"] as? String,
+               type == "skip" || type == "trackFinished" { endings.append(type) }
             if let event = body["event"] as? [String: Any], event["type"] as? String == "like",
                let id = event["trackId"] as? String { liked.append(id) }
+            return [:]
+        case "/api/plays": return ["id": 42]
+        case "/api/plays/42":
+            completed.append(body)
             return [:]
         case "/api/mobile/native-sources":
             if let rows = body["entries"] as? [[String: Any]], rows.first?["trackId"] as? String == "unavailable" {
@@ -427,6 +435,31 @@ enum NativeServer {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         return predicate()
+    }
+    if scenario.hasPrefix("feedback-") {
+        try await queue.startWave(source: "yandex", offline: false)
+        guard try await wait({ host.prepared.count == 3 && feedback >= 2 }),
+              let current = queue.currentEntry, let target = host.prepared.first else { return false }
+        let manual = scenario != "feedback-natural"
+        switch scenario {
+        case "feedback-natural":
+            host.snapshot["index"] = 1
+            host.snapshot["entryId"] = target
+            host.snapshot["manualAdvance"] = nil
+            queue.syncFromHost(host.snapshot)
+        case "feedback-publish":
+            // A native publication can reach the MainActor before the command reply.
+            host.skipPrepared(from: current.entryId, to: target) { _ in }
+            queue.syncFromHost(host.snapshot)
+        default:
+            try await queue.command("nexttrack")
+        }
+        queue.syncFromHost(host.snapshot)
+        guard try await wait({ !endings.isEmpty && !completed.isEmpty }) else { return false }
+        let logged = completed.first?["endReason"] as? String
+        print("events=\(endings) logged=\(logged ?? "-")")
+        return endings == [manual ? "skip":"trackFinished"] && completed.count == 1 &&
+            logged == (manual ? "skip":"transition") && queue.currentEntry?.entryId == target
     }
     if scenario == "bulk-feedback" {
         try await queue.startWave(source: "yandex", offline: false)
@@ -1084,7 +1117,7 @@ enum NativeServer {
 
     switch scenario {
     #if !MORA_BASELINE
-    case "bulk-feedback", "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
+    case "feedback-next", "feedback-publish", "feedback-natural", "bulk-feedback", "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
         return try await checkStationOwnership(scenario, queue)
     case "catalog-download", "catalog-pause", "catalog-newer", "catalog-link", "catalog-tail", "catalog-tail-linked", "catalog-order", "catalog-radio", "catalog-cancel", "catalog-retune":
         return try await checkCatalogSelection(scenario, queue)
