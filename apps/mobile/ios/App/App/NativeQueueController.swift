@@ -510,6 +510,18 @@ import Foundation
         return try result.get()
     }
 
+    private func localCatalogSelection(_ row: [String: Any], provider: String) -> String? {
+        guard row["playable"] as? Bool != false, let store = NativeShellStore.shared else { return nil }
+        let external = (row["externalId"] ?? row["id"]) as? String ?? ""
+        let indexed = external.isEmpty ? nil : store.librarySnapshot?.remoteIndex["\(provider):\(external)"]
+        guard let id = indexed ?? (row["libraryTrackId"] as? String), !id.isEmpty,
+              id.utf8.count <= 512, let track = store.byId[id] ?? downloadedTrack(id),
+              track.binding == nil else { return nil }
+        if let path = store.librarySnapshot?.offlinePaths[id], track.ok,
+           NativeMediaLoader.sharedFile(path, root: NativeServerApp.root) != nil { return id }
+        return NativeDownloadManager.shared.localFile(id) == nil ? nil : id
+    }
+
     /// Resolve only the tapped row on the critical path. The following batches
     /// belong to that exact queue entry, even for a replay of the same song.
     func playCatalogQueue(_ ordered: [[String: Any]], defaultProvider: String, context: Context,
@@ -521,8 +533,10 @@ import Foundation
             (row["audioProvider"] as? String) ?? (row["provider"] as? String) ?? defaultProvider
         }
         let source = provider(first)
-        guard let firstId = try await resolveCatalogSelection(yandex: source == "yandex", retuning: replacing != nil,
-                                                              prepare: { try await prepare(first, source, true) }) else { return }
+        guard let firstId = try await resolveCatalogSelection(yandex: source == "yandex", retuning: replacing != nil, prepare: {
+            if replacing == nil, let local = self.localCatalogSelection(first, provider: source) { return local }
+            return try await prepare(first, source, true)
+        }) else { return }
         var paused = false
         if let replacing {
             let host = NativeMixHost.shared
@@ -537,7 +551,8 @@ import Foundation
         defer {
             if pendingRadioAnchor == entry.entryId && catalogTail?.anchor != entry.entryId { pendingRadioAnchor = nil }
         }
-        try await playEntries([entry], at: 0, context: context, startPaused: paused, requestedShuffle: shuffle)
+        try await playEntries([entry], at: 0, context: context, startPaused: paused,
+                              requestedShuffle: shuffle, catalogTap: replacing == nil)
         guard currentEntry == entry, ordered.count > 1 else { return }
         let task = Task { @MainActor in
             @MainActor func ownsTail() -> Bool {
@@ -656,7 +671,7 @@ import Foundation
 
     private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false,
                              keepWave: Bool = false, startPosition: Double = 0, requestedShuffle: Bool? = nil,
-                             rotor: [String: Any]? = nil) async throws {
+                             rotor: [String: Any]? = nil, catalogTap: Bool = false) async throws {
         guard !items.isEmpty else { return }
         if !keepWave {
             waveRequestId &+= 1
@@ -679,7 +694,7 @@ import Foundation
         let attempt = revision &+ 1
         let request = waveRequestId
         do {
-            try await startAt(targetIndex, paused: startPaused, startPosition: max(0, startPosition), replacement: next, rotor: rotor)
+            try await startAt(targetIndex, paused: startPaused, startPosition: max(0, startPosition), replacement: next, rotor: rotor, catalogTap: catalogTap)
         } catch {
             guard revision == attempt, waveRequestId == request else { return }
             if !keepWave {
@@ -2004,7 +2019,7 @@ import Foundation
               NativeMixHost.shared.snapshot["entryId"] as? String != nil else { return nil }
         let store = NativeShellStore.shared
         guard let track = store?.byId[entry.trackId] ?? downloadedTrack(entry.trackId),
-              track.ok, track.binding == nil else { return nil }
+              (track.ok || native), track.binding == nil else { return nil }
         var source = ["kind": "upload", "trackId": entry.trackId]
         if let path = store?.librarySnapshot?.offlinePaths[entry.trackId],
            NativeMediaLoader.sharedFile(path, root: NativeServerApp.root) != nil {
@@ -2023,7 +2038,7 @@ import Foundation
     @discardableResult
     private func startAt(_ targetIndex: Int, paused: Bool, startPosition: Double = 0,
                          retunedWave: [Entry] = [], validity: NativePreparationTicket? = nil,
-                         replacement: Replacement? = nil, rotor: [String: Any]? = nil) async throws -> Bool {
+                         replacement: Replacement? = nil, rotor: [String: Any]? = nil, catalogTap: Bool = false) async throws -> Bool {
         let candidates = replacement?.entries ?? entries
         guard validity?.cancelled != true, !retunedWave.isEmpty || candidates.indices.contains(targetIndex) else { return false }
         if let pendingSkip, pendingSkip.validity !== validity { cancelSkip() }
@@ -2083,7 +2098,7 @@ import Foundation
         let fallback = startsWave && waveFallbackActive && retunedWave.isEmpty
         let localOnly = downloads || fallback || (startsWave && waveOfflineOnly) || (NativeShellStore.shared?.offline ?? waveOffline)
         let ready = readySelection(entry, native: !nativeFiles.isEmpty,
-                                   eligible: target.type == "liked" || downloads || fallback, localOnly: localOnly)
+                                   eligible: catalogTap || target.type == "liked" || downloads || fallback, localOnly: localOnly)
         let offlineOnly = ready != nil || localOnly || !nativeFiles.isEmpty || NativeShellStore.shared?.byId[entry.trackId]?.offline == true
         let manifest: [String: Any]
         if let ready {

@@ -806,6 +806,49 @@ enum NativeServer {
     return host.starts.isEmpty && host.firstPCM == nil && queue.currentEntry == nil
 }
 
+@MainActor private func checkLocalCatalog(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
+    let provider = NativeServerApp.fixture!
+    let manager = NativeDownloadManager.shared, store = NativeShellStore.shared!, host = NativeMixHost.shared
+    let context = NativeQueueController.Context(type: scenario == "local-album" ? "album" : "search", id: nil, label: "Test")
+    try await queue.play(trackIds: ["start"], at: 0, context: context)
+    let anchor = queue.currentEntry
+    let id = "saved-b", key = "123", index = ["local-index", "local-mismatch", "local-pinned"].contains(scenario)
+    let damaged = scenario == "local-damaged", retune = scenario == "local-retune"
+    let remote = retune || ["local-remote", "local-expired", "local-binding"].contains(scenario)
+    var requested = 0, delayedManifest = 0
+    var item = ["provider": "yandex", "externalId": key]
+    if scenario != "local-index" { item["libraryTrackId"] = scenario == "local-mismatch" ? "saved-a" : id }
+    if index { store.librarySnapshot = .init(remoteIndex: ["yandex:" + key: id],
+                                              offlinePaths: scenario == "local-pinned" ? [id: "/data/fixture.wav"] : [:]) }
+    if scenario == "local-binding" { store.byId[id] = NativeTrack(["id": id, "provider": "yandex", "binding": "other"]) }
+    if scenario == "local-orphan" { store.byId[id] = nil; store.offline = true }
+    if scenario == "local-remote" || scenario == "local-pinned" { manager.install([]) }
+    if scenario == "local-expired" { manager.unreadable.insert(id) }
+    if damaged { try Data("invalid".utf8).write(to: NativeServerApp.root.appendingPathComponent("fixture.wav")) }
+    NativeServerApp.fixture = { path, body in
+        if path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
+           rows.first?["trackId"] as? String == id, host.firstPCM == nil {
+            delayedManifest += 1
+            try await Task.sleep(nanoseconds: 220_000_000)
+        }
+        return try await provider(path, body)
+    }
+    var failed = false
+    host.measureLocalPCM = true
+    do {
+        try await queue.playCatalogQueue([item], defaultProvider: "yandex", context: context, replacing: retune ? anchor : nil) { _, _, _ in
+            requested += 1
+            return "prepared-online"
+        }
+    } catch { failed = true }
+    print("preparations=\(requested) blocked=\(delayedManifest) pcm=\(host.firstPCM != nil) starts=\(host.starts)")
+    if remote { return !failed && requested == 1 && host.starts == ["start", "prepared-online"] && host.firstPCM == nil }
+    guard requested == 0, delayedManifest == 0 else { return false }
+    if damaged { return failed && host.firstPCM == nil && queue.currentEntry == anchor }
+    return !failed && host.firstPCM != nil && host.attachedRecording == "fixture.wav" &&
+        host.starts == ["start", id] && queue.currentEntry?.trackId == id && queue.context == context
+}
+
 @MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, store = NativeShellStore.shared!
     let refill = scenario.hasPrefix("api-refill")
@@ -990,6 +1033,8 @@ enum NativeServer {
         return try await checkSmartPrefetch(scenario, queue)
     case "bound-old", "bound-unavailable", "bound-current", "bound-manifest", "bound-direct", "bound-changed", "bound-wave", "bound-orphan", "bound-same":
         return try await checkRecordingSelection(scenario, queue)
+    case "local-search", "local-album", "local-orphan", "local-remote", "local-expired", "local-binding", "local-index", "local-mismatch", "local-retune", "local-damaged", "local-pinned":
+        return try await checkLocalCatalog(scenario, queue)
     case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
         return try await checkAPIFailure(scenario, queue)
     case "empty-restore":
