@@ -161,6 +161,7 @@ import Foundation
             }
             if let refillFailure, waveError == refillFailure.message { waveError = nil }
             refillFailure = nil
+            cancelCatalogLookup()
             cancelSelection()
             retuneTask?.cancel()
             retuneTask = nil
@@ -461,6 +462,111 @@ import Foundation
         try await playEntries(queue, at: startIndex, context: context, startPaused: startPaused, keepWave: keepWave, startPosition: startPosition)
     }
 
+    // Search, Home, albums and radio all resolve a provider ID before play().
+    // The queue owns that interval too. A cancelled provider may still reply.
+    private var catalogLookup: (id: UUID, yandex: Bool, retuning: Bool, cancel: () -> Void)?
+    private var catalogTail: (anchor: String, yandex: Bool, task: Task<Void, Never>)?
+    private var pendingRadioAnchor: String?
+
+    private func cancelCatalogLookup() {
+        catalogLookup?.cancel()
+        catalogLookup = nil
+    }
+
+    private func cancelCatalogTail() {
+        catalogTail?.task.cancel()
+        if pendingRadioAnchor == catalogTail?.anchor { pendingRadioAnchor = nil }
+        catalogTail = nil
+    }
+
+    func resolveCatalogSelection<Value>(yandex: Bool, retuning: Bool = false,
+                                         prepare: @escaping @MainActor () async throws -> Value) async throws -> Value? {
+        guard !Task.isCancelled else { return nil }
+        // A background filter refresh cannot supersede an explicit tap.
+        if retuning && (catalogLookup != nil || selectionValidity != nil || pendingSkip != nil || waveLoading) { return nil }
+        if waveLoading || retuneTask != nil || selectionValidity != nil || pendingSkip != nil {
+            waveRequestId &+= 1
+            waveLoading = false
+            onStateChange?()
+        }
+        cancelCatalogLookup()
+        let id = UUID(), anchor = currentEntry?.entryId
+        let control = NativeMixHost.shared.snapshot["controlRevision"] as? Int
+        let lookup = Task { @MainActor in
+            try Task.checkCancellation()
+            return try await prepare()
+        }
+        catalogLookup = (id, yandex, retuning, { lookup.cancel() })
+        defer { if catalogLookup?.id == id { catalogLookup = nil } }
+        let result = await withTaskCancellationHandler(operation: { await lookup.result }, onCancel: { lookup.cancel() })
+        guard !Task.isCancelled, catalogLookup?.id == id, currentEntry?.entryId == anchor,
+              retuning || !pausedSince(control) else { return nil }
+        return try result.get()
+    }
+
+    /// Resolve only the tapped row on the critical path. The following batches
+    /// belong to that exact queue entry, even for a replay of the same song.
+    func playCatalogQueue(_ ordered: [[String: Any]], defaultProvider: String, context: Context,
+                          shuffle: Bool? = nil, replacing: Entry? = nil,
+                          refresh: (@MainActor () async -> Void)? = nil,
+                          prepare: @escaping @MainActor ([String: Any], String, Bool) async throws -> String) async throws {
+        guard let first = ordered.first, replacing == nil || replacing == currentEntry else { return }
+        func provider(_ row: [String: Any]) -> String {
+            (row["audioProvider"] as? String) ?? (row["provider"] as? String) ?? defaultProvider
+        }
+        let source = provider(first)
+        guard let firstId = try await resolveCatalogSelection(yandex: source == "yandex", retuning: replacing != nil,
+                                                              prepare: { try await prepare(first, source, true) }) else { return }
+        var paused = false
+        if let replacing {
+            let host = NativeMixHost.shared
+            guard currentEntry == replacing, firstId != replacing.trackId, host.active,
+                  host.snapshot["entryId"] as? String == replacing.entryId else { return }
+            paused = host.snapshot["playing"] as? Bool != true
+        }
+        let entry = Entry(entryId: UUID().uuidString, trackId: firstId)
+        // Refill must not race the ordered radio results and interleave
+        // recommendations with them before the first batch even arrives.
+        if context.type == "online-radio", ordered.count > 1 { pendingRadioAnchor = entry.entryId }
+        defer {
+            if pendingRadioAnchor == entry.entryId && catalogTail?.anchor != entry.entryId { pendingRadioAnchor = nil }
+        }
+        try await playEntries([entry], at: 0, context: context, startPaused: paused, requestedShuffle: shuffle)
+        guard currentEntry == entry, ordered.count > 1 else { return }
+        let task = Task { @MainActor in
+            @MainActor func ownsTail() -> Bool {
+                !Task.isCancelled && self.catalogTail?.anchor == entry.entryId &&
+                    self.context == context && self.entries.contains { $0.entryId == entry.entryId }
+            }
+            defer {
+                if self.catalogTail?.anchor == entry.entryId {
+                    self.catalogTail = nil
+                    if self.pendingRadioAnchor == entry.entryId {
+                        self.pendingRadioAnchor = nil
+                        Task { @MainActor in await self.topUpWaveIfNeeded() }
+                    }
+                }
+            }
+            var remaining = ordered.dropFirst()
+            var count = 2
+            while !remaining.isEmpty, ownsTail() {
+                var ids: [String] = []
+                for item in remaining.prefix(count) {
+                    guard ownsTail() else { return }
+                    if let id = try? await prepare(item, provider(item), false) { ids.append(id) }
+                }
+                remaining = remaining.dropFirst(count)
+                count = 4
+                guard ownsTail() else { return }
+                if ids.isEmpty { continue }
+                await refresh?()
+                guard ownsTail() else { return }
+                try? await self.enqueue(trackIds: ids, next: false)
+            }
+        }
+        catalogTail = (entry.entryId, ordered.dropFirst().contains { provider($0) == "yandex" }, task)
+    }
+
     func reloadRecording(for trackId: String, playing: Bool) async throws {
         if currentEntry?.trackId == trackId {
             try await startAt(index, paused: !playing)
@@ -511,11 +617,21 @@ import Foundation
         let keepWave: Bool
     }
 
+    private static func source(for contextType: String) -> String? {
+        switch contextType {
+        case "yandex-wave": return "yandex"
+        case "online-radio": return "online"
+        case "wave": return "own"
+        default: return nil
+        }
+    }
+
     private func commit(_ next: Replacement) {
+        if let catalogTail, !next.entries.contains(where: { $0.entryId == catalogTail.anchor }) { cancelCatalogTail() }
         recoveryBoundary = nil
         if !next.keepWave {
             fallbackAttempt = nil
-            waveSource = nil
+            waveSource = Self.source(for: next.context.type)
             waveOfflineOnly = false
             waveFallbackActive = false
             yandexSessionId = nil
@@ -532,7 +648,8 @@ import Foundation
         shuffle = next.shuffle
     }
 
-    private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false, startPosition: Double = 0) async throws {
+    private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false,
+                             keepWave: Bool = false, startPosition: Double = 0, requestedShuffle: Bool? = nil) async throws {
         guard !items.isEmpty else { return }
         if !keepWave {
             waveRequestId &+= 1
@@ -541,7 +658,7 @@ import Foundation
         var queue = items
         var targetIndex = max(0, min(queue.count - 1, startIndex))
         var order: [String]?
-        let shuffled = context.type != "handoff" && shuffle
+        let shuffled = context.type != "handoff" && (requestedShuffle ?? shuffle)
         if shuffled && queue.count > 1 {
             let first = queue[targetIndex]
             var rest = queue.enumerated().filter { $0.offset != targetIndex }.map(\.element)
@@ -594,6 +711,7 @@ import Foundation
         guard let from = entries.firstIndex(where: { $0.entryId == entryId }) else {
             throw NSError(domain: "NativeQueue", code: 1, userInfo: [NSLocalizedDescriptionKey: "Трека уже нет в очереди"])
         }
+        if action == "jump" { cancelCatalogLookup() }
         cancelSkip()
         switch action {
         case "remove", "dislike":
@@ -853,6 +971,10 @@ import Foundation
         let host = NativeMixHost.shared
         let snapshot = host.snapshot
         let wantsToPlay = action == "play" || (action == "toggle" && snapshot["playing"] as? Bool != true)
+        if action == "nexttrack" || action == "previoustrack" || action == "seek" || action == "seekto" ||
+            (catalogLookup?.retuning != true && (action == "pause" || (action == "toggle" && !wantsToPlay))) {
+            cancelCatalogLookup()
+        }
         if wantsToPlay, !host.active || snapshot["failed"] as? Bool == true || snapshot["preparing"] as? Bool == true {
             if startingRevision == nil, entries.indices.contains(index) {
                 if snapshot["failed"] as? Bool == true, snapshot["entryId"] as? String == currentEntry?.entryId,
@@ -995,9 +1117,7 @@ import Foundation
         }
         restoredPosition = restoredActiveTrack ? restoredPos : 0
         waveOfflineOnly = saved["waveOfflineOnly"] as? Bool == true
-        if ctxType == "yandex-wave" { waveSource = "yandex" }
-        else if ctxType == "online-radio" { waveSource = "online" }
-        else if ctxType == "wave" { waveSource = "own" }
+        waveSource = Self.source(for: ctxType)
         if let source = waveSource, let id = ctxId, id != source {
             if let raw = UserDefaults.standard.data(forKey: Self.basisKey),
                let basis = try? JSONDecoder().decode(WaveBasis.self, from: raw),
@@ -1111,6 +1231,8 @@ import Foundation
     /// credential. The audio host owns its current file, position and prepared
     /// successors independently of these account-specific values.
     func yandexAccountChanged(linked: Bool) {
+        if catalogLookup?.yandex == true { cancelCatalogLookup() }
+        if catalogTail?.yandex == true { cancelCatalogTail() }
         let loadingYandex = pendingStation?.source == "yandex"
         if loadingYandex || (waveSource == "yandex" && !leavingWave && pendingStation == nil) {
             waveRequestId &+= 1
@@ -1201,6 +1323,7 @@ import Foundation
     func startWave(source: String, offline: Bool, offlineOnly: Bool = false, trackSeed: String? = nil, trackTitle: String? = nil) async throws {
         let chosen = (source == "yandex" || source == "online") ? source : "own"
         let useOffline = offlineOnly || offline
+        cancelCatalogLookup()
         if !waveLoading, waveError == nil, trackSeed == nil, waveSource == chosen, artistStationName == nil, waveOfflineOnly == offlineOnly, (NativeMixHost.shared.active || !entries.isEmpty) {
             if offlineOnly {
                 if NativeMixHost.shared.snapshot["playing"] as? Bool != true { try await command("play") }
@@ -2445,6 +2568,7 @@ import Foundation
     private func topUpWaveIfNeeded(force: Bool = false) async {
         let request = waveRequestId
         guard isWave, !waveLoading, retuneTask == nil, startingRevision == nil, toppingUpWave != request,
+              pendingRadioAnchor == nil || !entries.contains(where: { $0.entryId == pendingRadioAnchor }),
               (force || entries.count - 1 - index <= 2) else { return }
         toppingUpWave = request
         defer {
@@ -2624,7 +2748,9 @@ import Foundation
                 guard isCurrent() else { return }
                 waveFallbackActive = false
                 waveOffline = false
-                if recoveryBoundary == nil { context = waveContext(for: "online", offlineFallback: false) }
+                if recoveryBoundary == nil, context.type != "online-radio" {
+                    context = waveContext(for: "online", offlineFallback: false)
+                }
                 append(radioEntries)
                 return
             }
@@ -2748,6 +2874,7 @@ import Foundation
     }
 
     private func stopPlayback() {
+        cancelCatalogTail()
         revision &+= 1
         startingRevision = nil
         syncTask?.cancel()

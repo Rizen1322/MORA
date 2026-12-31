@@ -25,6 +25,7 @@ else
     scenarios+=(dislike missing-first filtered-recovery)
     scenarios+=(mixed-prepared mixed-retry mixed-lost mixed-failure selection-owner stale-skip)
     scenarios+=(account-relink account-disconnect account-pending account-unrelated station-overlap history-failure history-insert)
+    scenarios+=(catalog-download catalog-pause catalog-newer catalog-link catalog-tail catalog-tail-linked catalog-order catalog-radio catalog-cancel catalog-retune)
     scenarios+=(api-auth api-denied api-limited api-service api-empty api-refill api-refill-auth)
     scenarios+=(empty-restore large-save large-shuffle)
     scenarios+=(selection-rollback selection-remove selection-dislike selection-move selection-append)

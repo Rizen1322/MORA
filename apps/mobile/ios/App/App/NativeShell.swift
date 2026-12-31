@@ -1272,7 +1272,6 @@ final class NativeShellStore: ObservableObject {
     private(set) var librarySnapshot: NativeLibraryStore.Snapshot?
     private var savedIds: Set<String> = []
     private var libraryFailure: String?
-    private var catalogPlayGeneration = 0
     var playlistSort: [String: String] = [:]
     var diagnosticExport: (@MainActor () async throws -> URL)?
     @MainActor func exportDiagnostics() async throws -> URL {
@@ -1998,6 +1997,7 @@ final class NativeShellStore: ObservableObject {
             guard let id = res["trackId"] as? String, !id.isEmpty else { throw NativeLibraryActions.Failure(message: "Не удалось подготовить трек") }
             trackId = id
         }
+        try Task.checkCancellation()
         if batch { return trackId }
         if awaitRefresh {
             try? await refreshLibraryAfterMutation()
@@ -2013,8 +2013,6 @@ final class NativeShellStore: ObservableObject {
         let selected = rawTracks.indices.contains(startIndex) ? rawTracks[startIndex] : nil
         let playable = rawTracks.filter { $0["playable"] as? Bool != false }
         guard !playable.isEmpty else { return }
-        catalogPlayGeneration &+= 1
-        let gen = catalogPlayGeneration
 
         var ordered: [[String: Any]]
         if shuffle {
@@ -2036,46 +2034,10 @@ final class NativeShellStore: ObservableObject {
             ordered = tail.isEmpty ? playable : Array(tail)
         }
 
-        let first = ordered.removeFirst()
-        let firstProvider = (first["audioProvider"] as? String) ?? (first["provider"] as? String) ?? "yandex"
-        if firstProvider == "yandex" { primeYandex([first], tapped: true) }
-        let firstId = try await ensureCatalogTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
-        guard gen == catalogPlayGeneration else { return }
-        try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
-        guard gen == catalogPlayGeneration, let firstEntryId = NativeQueueController.shared.currentEntry?.entryId,
-              NativeQueueController.shared.currentEntry?.trackId == firstId else { return }
-        if shuffle != NativeQueueController.shared.shuffle {
-            try? await NativeQueueController.shared.setMode("shuffle")
-        }
-
-        guard !ordered.isEmpty else { return }
-        Task { @MainActor in
-            var remaining = ordered
-            var firstBatch = true
-            while !remaining.isEmpty {
-                let count = firstBatch ? 2 : 4
-                firstBatch = false
-                let chunk = Array(remaining.prefix(count))
-                remaining.removeFirst(chunk.count)
-                guard gen == self.catalogPlayGeneration,
-                      NativeQueueController.shared.context == context,
-                      NativeQueueController.shared.entries.contains(where: { $0.entryId == firstEntryId }) else { return }
-                var ids: [String] = []
-                for item in chunk {
-                    guard gen == self.catalogPlayGeneration else { return }
-                    let p = (item["audioProvider"] as? String) ?? (item["provider"] as? String) ?? "yandex"
-                    if let tid = try? await self.ensureCatalogTrack(item, provider: p, priority: 2, batch: true) {
-                        ids.append(tid)
-                    }
-                }
-                if !ids.isEmpty { try? await self.refreshLibraryAfterMutation() }
-                if !ids.isEmpty,
-                   gen == self.catalogPlayGeneration,
-                   NativeQueueController.shared.context == context,
-                   NativeQueueController.shared.entries.contains(where: { $0.entryId == firstEntryId }) {
-                    try? await NativeQueueController.shared.enqueue(trackIds: ids, next: false)
-                }
-            }
+        try await NativeQueueController.shared.playCatalogQueue(ordered, defaultProvider: "yandex", context: context,
+                                                                shuffle: shuffle, refresh: { try? await self.refreshLibraryAfterMutation() }) { row, provider, first in
+            if first && provider == "yandex" { self.primeYandex([row], tapped: true) }
+            return try await self.ensureCatalogTrack(row, provider: provider, priority: first ? 0 : 2, awaitRefresh: false, batch: !first)
         }
     }
 

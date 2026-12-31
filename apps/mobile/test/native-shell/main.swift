@@ -8,6 +8,11 @@ func albumAct(_ index: Int) -> NativePageAct? {
     NativePageAct(["name": "catalogPlay", "args": ["tracks": albumRows, "index": index] as [String: Any]])
 }
 precondition(albumAct(1)?.catalogTrack?["externalId"] as? String == "12")
+precondition(albumAct(0)?.catalogRowID != nil && albumAct(0)?.catalogRowID != albumAct(1)?.catalogRowID,
+             "Two same-title songs must not share a pending indicator")
+precondition(albumAct(0)?.catalogRowID == albumAct(0)?.catalogRowID && albumAct(-1)?.catalogRowID == nil)
+let otherSource = NativePageAct(["name": "catalogPlay", "args": ["tracks": [["externalId": "11", "audioProvider": "youtube"]], "index": 0] as [String: Any]])
+precondition(otherSource?.catalogRowID != nil && otherSource?.catalogRowID != albumAct(0)?.catalogRowID)
 precondition(albumAct(-1)?.catalogTrack == nil && albumAct(2)?.catalogTrack == nil)
 
 

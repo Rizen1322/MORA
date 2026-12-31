@@ -276,6 +276,19 @@ enum NativeRoute {
 
 /// A native page as the page describes it (apps/web/src/lib/native-pages.ts, `Screen`).
 struct NativePageAct {
+    struct CatalogRowID: Equatable {
+        let provider: String
+        let id: String
+        let index: Int
+    }
+
+    var catalogRowID: CatalogRowID? {
+        guard let row = catalogTrack, let index = args["index"] as? Int,
+              let id = (row["externalId"] ?? row["id"] ?? row["libraryTrackId"]) as? String, !id.isEmpty else { return nil }
+        let provider = (row["audioProvider"] as? String) ?? (row["provider"] as? String) ?? "yandex"
+        return CatalogRowID(provider: provider, id: id, index: index)
+    }
+
     var catalogTrack: [String: Any]? {
         guard name == "catalogPlay", let tracks = args["tracks"] as? [[String: Any]],
               let index = args["index"] as? Int, tracks.indices.contains(index) else { return nil }

@@ -460,6 +460,84 @@ enum NativeServer {
         queue.context == album && host.starts == ["album-a"] && feedback == 0
 }
 
+@MainActor private func checkCatalogSelection(_ scenario: String, _ q: NativeQueueController) async throws -> Bool {
+    let host = NativeMixHost.shared, provider = NativeServerApp.fixture!
+    let context = NativeQueueController.Context(type: "search", id: "source", label: "Test")
+    let radio = NativeQueueController.Context(type: "online-radio", id: "video", label: "Radio")
+    var held: CheckedContinuation<Void,Never>?
+    var cancelled = false, refreshes = 0, refills = 0
+    var lookedUp: [String] = []
+    NativeServerApp.fixture = { path, body in
+        if path == "/api/wave/next" || path.hasPrefix("/api/public/radio/") || path.hasPrefix("/api/search/ytmusic") {
+            refills += 1
+            return ["picks": [["id": "wrong-source"]], "items": []]
+        }
+        return try await provider(path, body)
+    }
+    @MainActor func play(_ ids: [String], replacing: NativeQueueController.Entry? = nil) async throws {
+        try await q.playCatalogQueue(ids.map { ["id": $0] }, defaultProvider: "yandex",
+                                     context: scenario == "catalog-radio" ? radio : context, replacing: replacing,
+                                     refresh: { refreshes += 1 }) { row, source, first in
+            guard let id = row["id"] as? String, source == "yandex", first == (id == ids.first) else { throw URLError(.badURL) }
+            lookedUp.append(id)
+            if id == "slow" {
+                // Deliberately ignore cancellation and return a usable ID late.
+                await withCheckedContinuation { held = $0 }
+                cancelled = Task.isCancelled
+            }
+            if id == "missing" { throw URLError(.fileDoesNotExist) }
+            return id
+        }
+    }
+    func wait(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<200 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
+        return condition()
+    }
+    try await q.play(trackIds: ["playing"], at: 0, context: context)
+    let original = q.currentEntry
+    let ordered = scenario == "catalog-order" || scenario == "catalog-radio"
+    let tail = scenario.hasPrefix("catalog-tail")
+    let retune = scenario == "catalog-retune"
+    let ids = ordered ? ["head", "slow", "b", "missing", "c", "d", "e", "f"] : tail ? ["shared", "slow", "third"] : ["slow"]
+    let pending = Task { @MainActor in try await play(ids, replacing: retune ? original : nil) }
+    guard try await wait({ held != nil }), let held else { return false }
+    var expected = ["playing"]
+    switch scenario {
+    case "catalog-download":
+        expected = ["saved-b", "saved-a"]
+        try await q.play(trackIds: expected, at: 0, context: .init(type: "library", id: "downloads", label: "Offline"))
+    case "catalog-link", "catalog-tail-linked":
+        if tail { expected = ["shared"] }
+        q.yandexAccountChanged(linked: true)
+    case "catalog-pause", "catalog-retune":
+        try await q.command("pause")
+        if retune { expected = ["slow"] }
+    case "catalog-tail":
+        expected = ["shared", "replacement"]
+        try await q.play(trackIds: expected, at: 0, context: context)
+    case "catalog-cancel":
+        pending.cancel()
+    case "catalog-newer":
+        expected = ["new"]
+        try await play(expected)
+    default:
+        expected = ids.filter { $0 != "missing" }
+        guard q.entries.map(\.trackId) == ["head"], refreshes == 0, refills == 0 else { held.resume(); return false }
+    }
+    held.resume()
+    try await pending.value
+    guard try await wait({ ordered ? q.entries.count == expected.count : (retune || cancelled) }) else { return false }
+    try await Task.sleep(nanoseconds: 10_000_000)
+    print("cancelled=\(cancelled) lookups=\(lookedUp) batches=\(refreshes) refills=\(refills)")
+    if ordered {
+        guard refreshes == 3, refills == 0, lookedUp == ids, (q.waveSource == "online") == (scenario == "catalog-radio") else { return false }
+    } else if !retune {
+        guard cancelled, refreshes == 0, !lookedUp.contains("third"), !host.starts.contains("slow") else { return false }
+    }
+    return q.entries.map(\.trackId) == expected && host.starts.last == expected.first &&
+        host.snapshot["playing"] as? Bool == (!retune && scenario != "catalog-pause")
+}
+
 @MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, store = NativeShellStore.shared!
     let refill = scenario.hasPrefix("api-refill")
@@ -634,6 +712,8 @@ enum NativeServer {
     #if !MORA_BASELINE
     case "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
         return try await checkStationOwnership(scenario, queue)
+    case "catalog-download", "catalog-pause", "catalog-newer", "catalog-link", "catalog-tail", "catalog-tail-linked", "catalog-order", "catalog-radio", "catalog-cancel", "catalog-retune":
+        return try await checkCatalogSelection(scenario, queue)
     case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
         return try await checkAPIFailure(scenario, queue)
     case "empty-restore":

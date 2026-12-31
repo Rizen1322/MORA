@@ -62,6 +62,7 @@ struct NativePageView: View {
     @State private var query = ""
     @State private var running = false
     @State private var loadingRowTitle: String?
+    @State private var catalogSelection: (token: UUID, row: NativePageAct.CatalogRowID?)?
     @State private var reload = 0
     @State private var confirm: (row: NativePageRow.Confirm, act: NativePageAct)?
     @State private var prompt: (row: NativePageRow.Prompt, act: NativePageAct)?
@@ -1009,7 +1010,8 @@ struct NativePageView: View {
             let isArtist = path?.hasPrefix("/artist/") == true || path?.hasPrefix("/catalog/artist/") == true || path?.hasPrefix("/public/artist/") == true || path?.hasPrefix("/soundcloud/artist/") == true
             let isAlbum = path?.hasPrefix("/album/") == true || path?.hasPrefix("/catalog/album/") == true || path?.hasPrefix("/public/album/") == true
             let isCurrent = store.isCurrentCatalogRow(act)
-            let isRowLoading = running && act != nil && loadingRowTitle == title
+            let isRowLoading = (running && act != nil && loadingRowTitle == title) ||
+                (catalogSelection?.row != nil && catalogSelection?.row == act?.catalogRowID)
             let itemContent = HStack(spacing: 12) {
                 Button {
                     if let path {
@@ -1021,7 +1023,7 @@ struct NativePageView: View {
                             store.go(path)
                         }
                     } else if let act {
-                        loadingRowTitle = title
+                        if !running && !(store.sharedLibrary && act.name == "catalogPlay") { loadingRowTitle = title }
                         run(act)
                     }
                 } label: {
@@ -1078,7 +1080,7 @@ struct NativePageView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(MoraRowPressStyle())
-                .disabled(path == nil && act == nil)
+                .disabled(path == nil && (act == nil || running))
                 // A catalog track has eight actions: inline they squeeze the title out of the row, so past two they go in a menu.
                 if actions.count > 2 {
                     Menu {
@@ -1237,8 +1239,23 @@ struct NativePageView: View {
     /// Local library actions use the native server; remaining actions use the page.
     private func run(_ act: NativePageAct, _ extra: [String: Any] = [:]) {
         guard !running else { return }
+        if let row = act.catalogRowID, row == catalogSelection?.row { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let args = act.args.merging(extra) { _, new in new }
+        if store.sharedLibrary && act.name == "catalogPlay" {
+            // Playback is replaceable. Never block a different row behind a
+            // slow lookup or reload this entire page just to clear its spinner.
+            let token = UUID()
+            catalogSelection = (token, act.catalogRowID)
+            Task { @MainActor in
+                defer { if catalogSelection?.token == token { catalogSelection = nil } }
+                do { _ = try await store.executeCatalogPageAction(act.name, args) }
+                catch {
+                    if catalogSelection?.token == token && !NativeShellStore.isCancelled(error) { store.show(Self.message(error)) }
+                }
+            }
+            return
+        }
         if store.sharedLibrary, NativeImportState.handles(activePath), act.name == "pickImport" {
             do { importPick = try store.imports.pick(args["position"] as? Int ?? -1) }
             catch { store.show(error.localizedDescription) }

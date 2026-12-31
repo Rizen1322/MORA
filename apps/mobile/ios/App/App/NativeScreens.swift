@@ -2,8 +2,6 @@ import SwiftUI
 import UIKit
 import CoreText
 
-@MainActor private var searchPlayGeneration = 0
-
 extension NativeShellStore {
     private static let publicArtistIdRegex = try! NSRegularExpression(pattern: #"^UC[\w-]{22}$"#)
     private static let publicAlbumIdRegex = try! NSRegularExpression(pattern: #"^MPRE[\w-]{6,80}$"#)
@@ -113,6 +111,7 @@ extension NativeShellStore {
             guard let id = res["trackId"] as? String, !id.isEmpty else { throw NativeLibraryActions.Failure(message: "Не удалось подготовить трек") }
             trackId = id
         }
+        try Task.checkCancellation()
         if awaitRefresh {
             try? await refreshLibraryAfterMutation()
         } else {
@@ -126,54 +125,15 @@ extension NativeShellStore {
                                            context: NativeQueueController.Context, replacing: NativeQueueController.Entry? = nil) async throws {
         let playable = rawTracks.filter { $0["playable"] as? Bool != false }
         guard !playable.isEmpty else { return }
-        searchPlayGeneration &+= 1
-        let gen = searchPlayGeneration
-        let station = NativeQueueController.shared.waveRequestId
 
         let clamped = max(0, min(rawTracks.count - 1, startIndex))
         let tail = rawTracks[clamped...].filter { $0["playable"] as? Bool != false }
-        var ordered = Array((tail.isEmpty ? playable : tail).prefix(25))
+        let ordered = Array((tail.isEmpty ? playable : tail).prefix(25))
 
-        let first = ordered.removeFirst()
-        let firstProvider = (first["audioProvider"] as? String) ?? (first["provider"] as? String) ?? defaultProvider
-        if firstProvider == "yandex" { primeYandex([first], tapped: true) }
-        let firstId = try await ensureSearchTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
-        guard gen == searchPlayGeneration, station == NativeQueueController.shared.waveRequestId else { return }
-        var paused = false
-        if let replacing {
-            let host = NativeMixHost.shared
-            guard !Task.isCancelled, NativeQueueController.shared.currentEntry == replacing, firstId != replacing.trackId,
-                  host.active, host.snapshot["entryId"] as? String == replacing.entryId else { return }
-            paused = host.snapshot["playing"] as? Bool != true
-        }
-        try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context, startPaused: paused)
-
-        guard !ordered.isEmpty else { return }
-        Task { @MainActor in
-            var remaining = ordered
-            var firstBatch = true
-            while !remaining.isEmpty {
-                let count = firstBatch ? 2 : 4
-                firstBatch = false
-                let chunk = Array(remaining.prefix(count))
-                remaining.removeFirst(chunk.count)
-                guard gen == searchPlayGeneration,
-                      NativeQueueController.shared.context == context,
-                      NativeQueueController.shared.entries.contains(where: { $0.trackId == firstId }) else { return }
-                var ids: [String] = []
-                for item in chunk {
-                    guard gen == searchPlayGeneration else { return }
-                    let p = (item["audioProvider"] as? String) ?? (item["provider"] as? String) ?? defaultProvider
-                    if let tid = try? await self.ensureSearchTrack(item, provider: p, priority: 2, awaitRefresh: false) {
-                        ids.append(tid)
-                    }
-                }
-                if !ids.isEmpty,
-                   gen == searchPlayGeneration,
-                   NativeQueueController.shared.context == context {
-                    try? await NativeQueueController.shared.enqueue(trackIds: ids, next: false)
-                }
-            }
+        try await NativeQueueController.shared.playCatalogQueue(ordered, defaultProvider: defaultProvider, context: context,
+                                                                replacing: replacing) { row, provider, first in
+            if first && provider == "yandex" { self.primeYandex([row], tapped: true) }
+            return try await self.ensureSearchTrack(row, provider: provider, priority: first ? 0 : 2, awaitRefresh: false)
         }
     }
 
@@ -736,7 +696,7 @@ private struct MoraDiscovery: View {
     }
     @State private var error: String?
     @State private var retry = 0
-    @State private var starting = false
+    @State private var starting: (token: UUID, feed: MoraFeed, index: Int)?
     @State private var allTracks = false
     @State private var slideDirection: CGFloat = 1
     @State private var cache: [MoraFeed: CachedFeed] = [:]
@@ -783,15 +743,18 @@ private struct MoraDiscovery: View {
     }
 
     private func play(_ index: Int) {
-        guard !starting, songs.indices.contains(index), loaded == feed else { return }
-        starting = true
-        let batch = songs, key = feed, label = title
+        guard songs.indices.contains(index), loaded == feed,
+              starting?.feed != feed || starting?.index != index else { return }
+        let batch = songs, key = feed, label = title, token = UUID()
+        starting = (token, key, index)
         Task { @MainActor in
-            defer { starting = false }
+            defer { if starting?.token == token { starting = nil } }
             do {
                 try await store.playSearchTracks(batch, startIndex: index, defaultProvider: key == .duo ? "youtube" : key.rawValue,
                     context: .init(type: "search", id: "discovery-" + key.rawValue, label: label))
-            } catch { store.show(error.localizedDescription) }
+            } catch {
+                if starting?.token == token && !NativeShellStore.isCancelled(error) { store.show(error.localizedDescription) }
+            }
         }
     }
 
@@ -799,7 +762,7 @@ private struct MoraDiscovery: View {
         VStack(alignment: .leading, spacing: 12) {
             if showWave {
                 NativeWaveHero(feed: feed, playing: current && store.miniPlaying,
-                    busy: starting || store.ui.wave.loading || (station == nil && !current && loaded != feed),
+                    busy: starting?.feed == feed || store.ui.wave.loading || (station == nil && !current && loaded != feed),
                     play: launch, select: select)
                 if let message = store.ui.wave.error, !message.isEmpty {
                     Text(message).font(.footnote).foregroundStyle(Color.moraTextSecondary)
