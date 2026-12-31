@@ -2778,7 +2778,7 @@ struct NativeSearchView: View {
     private struct ResultPage {
         let kind: ResultKind
         let origin: String
-        let key: String
+        let key: NativeSearchKey
     }
 
     @EnvironmentObject private var store: NativeShellStore
@@ -2786,6 +2786,8 @@ struct NativeSearchView: View {
     @State private var results: [String: NativeSearchResults] = [:]
     @State private var errors: [String: String] = [:]
     @State private var searching: Set<String> = []
+    @State private var batch: NativeSearchBatch?
+    @State private var retries: [String: Task<Void, Never>] = [:]
     @State private var recent = UserDefaults.standard.stringArray(forKey: "mora.nativeSearchRecent") ?? []
     @State private var busy = false
     @State private var loadingTrackId: String?
@@ -2797,7 +2799,10 @@ struct NativeSearchView: View {
     private var query: String { store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var source: String { store.searchSource }
     private var scope: String { store.searchScope }
-    private var key: String { query + "|" + source + "|" + scope }
+    private var key: NativeSearchKey {
+        NativeSearchKey(query: query, source: source, scope: scope, offline: store.offline,
+                        linked: store.ui.wave.yandex, generation: store.catalog.yandexGeneration)
+    }
     private var availableSourceChips: [String] {
         ["all", "local", "duo", "soundcloud"] + (store.ui.wave.yandex ? ["yandex"] : [])
     }
@@ -2881,19 +2886,25 @@ struct NativeSearchView: View {
         .toolbar(.hidden, for: .navigationBar)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: loadingTrackId)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: searching.count)
-        .task(id: "\(key)|\(store.offline)") {
+        .task(id: key) { [key] in
             // Single debounce: only delay when typing a non-empty query; source/scope switches search immediately.
             if !query.isEmpty && query != lastSearchedQuery {
                 try? await Task.sleep(for: .milliseconds(220))
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key == self.key else { return }
             lastSearchedQuery = query
             await search()
         }
         .refreshable { await search() }
+        .onChange(of: key) { _, requested in
+            if let resultPage, resultPage.key != requested { self.resultPage = nil }
+            loadingTrackId = nil
+            cancelRetries()
+        }
+        .onDisappear { if resultPage == nil { cancelRetries() } }
         .navigationDestination(isPresented: Binding(
             get: { resultPage != nil },
-            set: { if !$0 { resultPage = nil } }
+            set: { if !$0 { resultPage = nil; cancelRetries() } }
         )) {
             if let resultPage { fullResults(resultPage) }
         }
@@ -3157,7 +3168,7 @@ struct NativeSearchView: View {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                         NativeTrackRow(track: track) { remember(); store.play(tracks, at: index, type: "search", label: query) }
                     }
-                } else if let result = results[page.origin] {
+                } else if batch?.key == key, let result = results[page.origin] {
                     if page.kind == .tracks {
                         ForEach(result.tracks) { item in hitRow(item, source: page.origin, session: result.session) }
                     } else {
@@ -3185,10 +3196,11 @@ struct NativeSearchView: View {
     }
 
     private func remoteSection(_ value: String) -> some View {
-        let isBusy = searching.contains(value)
-        let found = results[value]
+        let visible = batch?.key == key
+        let isBusy = visible && searching.contains(value)
+        let found = visible ? results[value] : nil
         return Section {
-            if let error = errors[value] {
+            if visible, let error = errors[value] {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -3428,7 +3440,7 @@ struct NativeSearchView: View {
         let provider = track.provider.isEmpty ? (source == "yandex" ? "yandex" : source == "soundcloud" ? "soundcloud" : "youtube") : track.provider
         let localTrackId = store.localCatalogTrack(provider: provider, externalId: track.id)?.trackId
         let isActive = store.isCurrentTrack(localTrackId ?? track.id)
-        let isLoading = loadingTrackId == track.id
+        let isLoading = loadingTrackId == session + "/" + track.id
         return HStack(spacing: 8) {
             Button { act("play", track: track, source: source, session: session) } label: {
                 HStack(spacing: 12) {
@@ -3493,12 +3505,14 @@ struct NativeSearchView: View {
         Button { act(kind, track: track, source: source, session: session) } label: { Label(title, systemImage: symbol) }
     }
     private func act(_ kind: String, track: NativeTrack, source: String, session: String, playlist: String? = nil) {
+        guard let owner = batch, owner.key == key, results[source]?.session == session else { return }
         let isPlay = kind == "play"
-        if !isPlay, busy { return }
+        let row = session + "/" + track.id
+        if isPlay ? loadingTrackId == row : busy { return }
         remember()
         if isPlay {
             playGeneration &+= 1
-            loadingTrackId = track.id
+            loadingTrackId = row
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } else { busy = true }
         let generation = playGeneration
@@ -3506,8 +3520,10 @@ struct NativeSearchView: View {
         Task { @MainActor in
             defer {
                 if !isPlay { busy = false }
-                else if loadingTrackId == track.id && generation == playGeneration { loadingTrackId = nil }
+                else if loadingTrackId == row && generation == playGeneration { loadingTrackId = nil }
             }
+            guard key == requested, origin == store.path, results[source]?.session == session,
+                  !isPlay || generation == playGeneration else { return }
             do {
                 if store.sharedLibrary, store.catalog.searchSession(session) != nil {
                     let res = try await store.executeNativeSearchAction(kind: kind, trackId: track.id, sessionId: session, playlist: playlist)
@@ -3515,7 +3531,9 @@ struct NativeSearchView: View {
                     guard key == requested, store.path == origin else { return }
                     if let path = res.go { store.go(path) }
                     if let id = res.versions { store.presentSearchVersions(id: id) }
-                    if let updated = res.updated { results[source] = updated }
+                    if batch == owner, results[source]?.session == session, let updated = res.updated {
+                        results[source] = updated
+                    }
                     return
                 }
                 var args: [String: Any] = ["kind": kind, "id": track.id, "session": session]
@@ -3525,9 +3543,11 @@ struct NativeSearchView: View {
                 guard key == requested, store.path == origin else { return }
                 if let path = value?["go"] as? String { store.go(path) }
                 if let id = value?["versions"] as? String { store.presentVersions(id: id) }
-                if ["like", "dislike", "save", "playlist"].contains(kind) { await load(source, key: key) }
+                if ["like", "dislike", "save", "playlist"].contains(kind), results[source]?.session == session {
+                    await load(source, batch: owner)
+                }
             } catch {
-                guard key == requested, store.path == origin else { return }
+                guard key == requested, store.path == origin, batch == owner, results[source]?.session == session else { return }
                 if isPlay, (generation != playGeneration || NativeShellStore.isCancelled(error)) { return }
                 failure = Self.message(error)
             }
@@ -3538,25 +3558,38 @@ struct NativeSearchView: View {
         recent = [query] + Array(recent.filter { $0 != query }.prefix(11)); saveRecent()
     }
     private func saveRecent() { UserDefaults.standard.set(recent, forKey: "mora.nativeSearchRecent") }
-    private func retry(_ source: String, more: Bool = false) { Task { @MainActor in await load(source, key: key, more: more) } }
-    @MainActor private func search() async {
-        errors = [:]
-        if store.offline || source == "local" || (query.isEmpty && source != "yandex") || (source == "yandex" && !store.ui.wave.yandex) {
-            results = [:]; searching = []
-            return
-        }
-        let active = Set(sources)
-        results = results.filter { active.contains($0.key) }
-        searching = []
-        let requested = key
-        await withTaskGroup(of: Void.self) { group in
-            for source in sources { group.addTask { @MainActor in await load(source, key: requested) } }
+    private func retry(_ source: String, more: Bool = false) {
+        guard let batch, batch.key == key, !searching.contains(source), retries[source] == nil else { return }
+        retries[source] = Task { @MainActor in
+            defer { if self.batch == batch { retries[source] = nil } }
+            await load(source, batch: batch, more: more)
         }
     }
-    @MainActor private func load(_ source: String, key requested: String, more: Bool = false) async {
-        guard key == requested, !searching.contains(source) else { return }
+    private func cancelRetries() {
+        for task in retries.values { task.cancel() }
+        retries.removeAll()
+    }
+    @MainActor private func search() async {
+        guard !Task.isCancelled else { return }
+        cancelRetries()
+        let requested = NativeSearchBatch(key: key)
+        if batch?.key != requested.key { results.removeAll() }
+        batch = requested
+        errors = [:]
+        searching = []
+        if store.offline || source == "local" || (query.isEmpty && source != "yandex") || (source == "yandex" && !store.ui.wave.yandex) {
+            results = [:]
+            return
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for source in sources { group.addTask { @MainActor in await load(source, batch: requested) } }
+        }
+    }
+    @MainActor private func load(_ source: String, batch requested: NativeSearchBatch, more: Bool = false) async {
+        guard !Task.isCancelled, batch == requested, key == requested.key, sources.contains(source),
+              !store.offline, !searching.contains(source) else { return }
         searching.insert(source); errors[source] = nil
-        defer { if key == requested && !Task.isCancelled { searching.remove(source) } }
+        defer { if batch == requested { searching.remove(source) } }
         do {
             let value: Any?
             if store.sharedLibrary && source == "yandex" {
@@ -3580,14 +3613,18 @@ struct NativeSearchView: View {
                 if more { args["session"] = results[source]?.session }
                 value = try await store.call("search", args, timeout: 60)
             }
-            guard key == requested, !Task.isCancelled else { return }
+            guard batch == requested, key == requested.key, !Task.isCancelled else { return }
             guard let found = NativeSearchResults(value) else { throw NativeShellError.page }
             if source == "yandex", !more, let session = store.catalog.searchSession(found.session) {
                 store.primeYandex(session.items)
             }
             if reduceMotion { results[source] = found }
             else { withAnimation(.easeOut(duration: 0.18)) { results[source] = found } }
-        } catch { if key == requested && !Task.isCancelled { errors[source] = Self.message(error) } }
+        } catch {
+            if batch == requested, key == requested.key, !Task.isCancelled, !(error is CancellationError) {
+                errors[source] = Self.message(error)
+            }
+        }
     }
     private static func message(_ error: Error) -> String { (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription }
 }

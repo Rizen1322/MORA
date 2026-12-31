@@ -317,3 +317,18 @@ dock.update(108)
 precondition(dock.compact)
 dock.update(0)
 precondition(!dock.compact)
+
+func searchIdentity(_ source: String, account: Int, linked: Bool = true, offline: Bool = false, scope: String = "all") -> NativeSearchKey {
+    NativeSearchKey(query: "alpha", source: source, scope: scope, offline: offline, linked: linked, generation: account)
+}
+let allProviders = searchIdentity("all", account: 3)
+precondition(allProviders != searchIdentity("all", account: 4))
+precondition(allProviders != searchIdentity("all", account: 3, linked: false))
+precondition(allProviders != searchIdentity("all", account: 3, offline: true))
+precondition(searchIdentity("yandex", account: 1) != searchIdentity("yandex", account: 1, scope: "track"))
+for provider in ["duo", "soundcloud", "local"] {
+    precondition(searchIdentity(provider, account: 1) == searchIdentity(provider, account: 2, linked: false))
+}
+let previousSearchBatch = NativeSearchBatch(key: allProviders)
+precondition(previousSearchBatch != NativeSearchBatch(key: allProviders), "same-key refresh owns a new batch")
+print("Native search query, account, scope and refresh ownership passed")

@@ -463,6 +463,32 @@ struct NativePage {
     }
 }
 
+/// Identity shared by the debounce, retry, pagination, and displayed results.
+/// Account changes only affect searches that actually include Yandex.
+struct NativeSearchKey: Equatable {
+    let query: String
+    let source: String
+    let scope: String
+    let offline: Bool
+    let account: Int?
+
+    init(query: String, source: String, scope: String, offline: Bool, linked: Bool, generation: Int) {
+        self.query = query
+        self.source = source
+        self.scope = scope
+        self.offline = offline
+        account = linked && (source == "yandex" || source == "all") ? generation : nil
+    }
+}
+
+/// A new refresh of the same query supersedes previously issued child work.
+struct NativeSearchBatch: Equatable {
+    let key: NativeSearchKey
+    private let id = UUID()
+
+    init(key: NativeSearchKey) { self.key = key }
+}
+
 enum NativeSearchText {
     private static let ruLocale = Locale(identifier: "ru_RU")
     static func normalize(_ text: String) -> String {
