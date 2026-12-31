@@ -107,3 +107,24 @@ for invalid in [
 }
 rejects("Oversized backup was accepted") { _ = try NativeSettingsBackup(data: Data(repeating: 0, count: 16 * 1024 * 1024 + 1), name: "large.json") }
 print("Native settings: patch isolation, defaults, numeric/null pickers, preserved sound and backup inspection passed")
+
+// The switch on an album is the inverse of the global AutoMix preference.
+var album = NativeAlbumTransitions()
+require(!album.enabled, "default respects the album")
+require(NativeAlbumTransitions.enabled(in: [:]) == nil, "missing group")
+require(NativeAlbumTransitions.enabled(in: ["automix": ["respectAlbums": true]]) == false, "album through")
+require(NativeAlbumTransitions.enabled(in: ["automix": ["respectAlbums": false]]) == true, "allow transitions")
+album.load(false)
+require(!album.request(false), "no identical PUT")
+require(album.request(true), "writer starts once")
+album.load(false)
+require(album.enabled, "old load cannot hide pending value")
+require(!album.request(false) && !album.enabled, "latest edit wins immediately")
+require(!album.finish(true, saved: true), "first success has a successor")
+require(album.finish(false, saved: false) && album.enabled, "roll back only to confirmed state")
+require(album.request(false) && !album.request(true), "same writer across screens")
+require(!album.finish(false, saved: false) && album.pending == true, "superseded failure still confirms latest choice")
+require(album.finish(true, saved: true) && album.pending == nil, "finish")
+require(album.request(false) && !album.request(true) && !album.request(false), "ABA")
+require(album.finish(false, saved: true) && !album.enabled && album.pending == nil, "ABA needs just one PUT")
+print("Album transition setting passed")

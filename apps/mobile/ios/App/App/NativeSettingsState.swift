@@ -146,6 +146,41 @@ struct NativeTrackListAppearance: Equatable {
     }
 }
 
+/// The album switch and AutoMix preferences edit one global setting with
+/// opposite labels. Keep the last confirmed value separate from fast taps.
+struct NativeAlbumTransitions {
+    private(set) var confirmed: Bool?
+    private(set) var pending: Bool?
+    var enabled: Bool { pending ?? confirmed ?? false }
+
+    static func enabled(in raw: [String: Any]) -> Bool? {
+        guard let group = raw["automix"] as? [String: Any],
+              let respect = group["respectAlbums"] as? Bool else { return nil }
+        return !respect
+    }
+
+    mutating func load(_ on: Bool) {
+        if pending == nil { confirmed = on }
+    }
+
+    /// Only the first tap starts a writer. Later taps replace its destination.
+    mutating func request(_ on: Bool) -> Bool {
+        if pending == nil, confirmed == on { return false }
+        let start = pending == nil
+        pending = on
+        return start
+    }
+
+    /// A superseded failure has no UI effect. Send the last requested value
+    /// even if it matches the old snapshot, as a timed-out PUT may have landed.
+    mutating func finish(_ on: Bool, saved: Bool) -> Bool {
+        if saved { confirmed = on }
+        guard pending == on else { return false }
+        pending = nil
+        return true
+    }
+}
+
 /// Keep the server's full settings object, including fields this screen does not edit.
 struct NativeSettingsState {
     let raw: [String: Any]

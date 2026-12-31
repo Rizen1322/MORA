@@ -422,7 +422,10 @@ struct NativeSettingsView: View {
         let selectedProfile = settings?.string("automix", "djProfile", fallback: "balanced") ?? "balanced"
         let profileDetail = NativeSettingsState.djProfiles.first(where: { $0.id == selectedProfile })?.subtitle ?? ""
         return MoraPreferenceGroup {
-            toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор")
+            Toggle(isOn: Binding(get: { !store.albumTransitions.enabled }, set: { store.saveAlbumTransitions(!$0) })) {
+                label("Альбомы без наложения", "Треки одного альбома идут подряд, как задумал автор")
+            }
+            .disabled(busy || settings == nil)
             VStack(alignment: .leading, spacing: 6) {
                 Text("DJ-профиль").foregroundStyle(Color.moraTextPrimary).font(.headline)
                 Picker("DJ-профиль", selection: Binding(
@@ -705,6 +708,7 @@ struct NativeSettingsView: View {
     @MainActor private func load(silent: Bool = false) async {
         guard !busy, !loading, !editingSlider else { return }
         let edit = settingsEdit
+        let albumRead = store.beginAlbumRead()
         // A silent GET can outlive a successful PUT. The spinner can already
         // be gone by then, so "not busy" alone cannot establish ownership.
         func current() -> Bool {
@@ -717,6 +721,7 @@ struct NativeSettingsView: View {
             guard current() else { return }
             let value = try NativeSettingsState(raw)
             settings = value; confirmed = value; failure = nil
+            store.applyAlbumRead(raw, ticket: albumRead)
             MoraThemeManager.shared.applyServerAppearance(value.raw["ui"] as? [String: Any])
             NativeDownloadManager.shared.applySettings(value.raw["downloads"] as? [String: Any] ?? [:])
         } catch {
@@ -798,8 +803,10 @@ struct NativeSettingsView: View {
             message = NativeBackupFiles.restoreMessage(result)
             store.refreshLibrary()
             do {
+                let albumRead = store.beginAlbumRead()
                 let raw = try await NativeServerApp.request("GET", "/api/settings")
                 let saved = try NativeSettingsState(raw)
+                store.applyAlbumRead(raw, ticket: albumRead)
                 settings = saved; confirmed = saved
                 MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
                 NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])

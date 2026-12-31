@@ -78,7 +78,6 @@ struct NativePageView: View {
     @State private var expandedError: String?
     @State private var expandedRetry = 0
     @State private var heroVisible = true
-    @State private var albumTransitions: Bool?
 
     private var activePath: String { routePath ?? store.path }
 
@@ -735,9 +734,9 @@ struct NativePageView: View {
         case .toggle(let title, let detail, let on, let act, let disabled):
             let key = "\(act.name)|\(act.args["key"] as? String ?? title)"
             let albumSwitch = act.name == "albumTransitions"
-            Toggle(isOn: Binding(get: { albumSwitch ? (albumTransitions ?? on) : pendingToggles[key] ?? on }, set: { newValue in
+            Toggle(isOn: Binding(get: { albumSwitch ? store.albumTransitions.enabled : pendingToggles[key] ?? on }, set: { newValue in
                 if albumSwitch {
-                    saveAlbumTransitions(newValue)
+                    store.saveAlbumTransitions(newValue)
                 } else {
                     pendingToggles[key] = newValue
                     run(act, ["value": newValue])
@@ -1199,10 +1198,10 @@ struct NativePageView: View {
                     }
                 }
             }
-            await loadAlbumTransitions(page)
             pendingToggles.removeAll()
             pendingChoices.removeAll()
             failure = nil
+            await loadAlbumTransitions(page)
         } catch {
             guard !Task.isCancelled else { return }
             failure = Self.message(error)
@@ -1211,32 +1210,16 @@ struct NativePageView: View {
 
     /// Album pages expose one switch for their joins. The actual setting is global:
     /// `respectAlbums` is what makes consecutive tracks of the same album play through.
-    @MainActor private func loadAlbumTransitions(_ page: NativePage?) {
+    @MainActor private func loadAlbumTransitions(_ page: NativePage?) async {
         let hasSwitch = page?.sections.contains { section in
             section.rows.contains { row in
                 if case .toggle(_, _, _, let act, _) = row { return act.name == "albumTransitions" }
                 return false
             }
         } ?? false
-        guard hasSwitch else { albumTransitions = nil; return }
-        Task { @MainActor in
-            guard let raw = try? await NativeServerApp.request("GET", "/api/settings"),
-                  let automix = raw["automix"] as? [String: Any] else { return }
-            albumTransitions = (automix["respectAlbums"] as? Bool) != true
-        }
-    }
-
-    @MainActor private func saveAlbumTransitions(_ on: Bool) {
-        albumTransitions = on
-        Task { @MainActor in
-            do {
-                _ = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": ["respectAlbums": !on]])
-                NativeQueueController.shared.refreshUpcomingTransitions()
-            } catch {
-                albumTransitions = !on
-                store.show("Не удалось сохранить переходы: \(error.localizedDescription)")
-            }
-        }
+        guard hasSwitch, let ticket = store.beginAlbumRead(),
+              let raw = try? await NativeServerApp.request("GET", "/api/settings") else { return }
+        store.applyAlbumRead(raw, ticket: ticket)
     }
 
     /// Local library actions use the native server; remaining actions use the page.

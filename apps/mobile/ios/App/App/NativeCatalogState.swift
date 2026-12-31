@@ -7,11 +7,11 @@ final class NativeCatalogState {
     typealias Request = (_ method: String, _ path: String, _ body: [String: Any]?) async throws -> [String: Any]
     typealias LocalTrackLookup = (_ provider: String, _ externalId: String) -> (trackId: String, saved: Bool, reaction: Int)?
 
-    /// Album pages let the listener turn transitions off for the album as a whole.
+    /// This switch is shared by all albums and AutoMix preferences.
     static let albumTransitionsRow: [String: Any] = [
         "kind": "toggle", "title": "Переходы между треками",
-        "detail": "Выключите, чтобы альбом звучал подряд, без наложения",
-        "on": true, "act": ["name": "albumTransitions"],
+        "detail": "Для всех альбомов. Выключите, чтобы треки шли подряд без наложения.",
+        "on": false, "act": ["name": "albumTransitions"],
     ]
 
     struct SearchSession {

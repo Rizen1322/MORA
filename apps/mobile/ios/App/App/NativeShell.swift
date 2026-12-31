@@ -2731,6 +2731,50 @@ final class NativeShellStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: task)
     }
 
+    // MARK: album transitions
+
+    @Published private(set) var albumTransitions = NativeAlbumTransitions()
+    private var albumRead: UUID?
+
+    @MainActor func beginAlbumRead() -> UUID? {
+        guard albumTransitions.pending == nil else { return nil }
+        let ticket = UUID()
+        albumRead = ticket
+        return ticket
+    }
+
+    @MainActor func applyAlbumRead(_ raw: [String: Any], ticket: UUID?) {
+        guard let ticket, ticket == albumRead, !Task.isCancelled,
+              let on = NativeAlbumTransitions.enabled(in: raw),
+              albumTransitions.confirmed != on else { return }
+        albumTransitions.load(on)
+    }
+
+    @MainActor func saveAlbumTransitions(_ on: Bool) {
+        albumRead = nil
+        guard albumTransitions.request(on) else { return }
+        // Own the writer in the shell, not the album that happened to start it.
+        Task { @MainActor in
+            var changed = false
+            defer { if changed { NativeQueueController.shared.refreshUpcomingTransitions() } }
+            while let target = albumTransitions.pending {
+                do {
+                    let raw = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": ["respectAlbums": !target]])
+                    guard NativeAlbumTransitions.enabled(in: raw) == target else {
+                        throw NativeSettingsState.Failure(message: "Сервер не подтвердил выбор")
+                    }
+                    changed = true
+                    if albumTransitions.finish(target, saved: true) { return }
+                } catch {
+                    if albumTransitions.finish(target, saved: false) {
+                        show("Не удалось сохранить переходы: \(error.localizedDescription)")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: mini player
 
     /// Native playback state, polled once a second while the app is in the foreground; the page's
