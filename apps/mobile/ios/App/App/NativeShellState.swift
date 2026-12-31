@@ -368,8 +368,15 @@ enum NativePageRow {
             let options = (v["options"] as? [[String]] ?? []).compactMap { $0.count == 2 ? (value: $0[0], label: $0[1]) : nil }
             self = .choice(title: title, detail: detail, value: v["value"] as? String ?? "", options: options, act: act, disabled: disabled)
         case "slider":
-            guard let act = NativePageAct(v["act"]), let min = (v["min"] as? NSNumber)?.doubleValue, let max = (v["max"] as? NSNumber)?.doubleValue, min < max else { return nil }
-            self = .slider(title: title, detail: detail, value: (v["value"] as? NSNumber)?.doubleValue ?? min, range: min...max, step: (v["step"] as? NSNumber)?.doubleValue ?? 1,
+            // Both the integer label and SwiftUI's step count must be representable.
+            guard let act = NativePageAct(v["act"]),
+                  let lower = (v["min"] as? NSNumber)?.doubleValue,
+                  let upper = (v["max"] as? NSNumber)?.doubleValue,
+                  lower >= Double(Int.min), upper < Double(Int.max), lower < upper else { return nil }
+            let step = (v["step"] as? NSNumber)?.doubleValue ?? 1
+            let value = (v["value"] as? NSNumber)?.doubleValue ?? lower
+            guard value.isFinite, step.isFinite, step > 0, (upper - lower) / step < Double(Int.max) else { return nil }
+            self = .slider(title: title, detail: detail, value: min(upper, max(lower, value)), range: lower...upper, step: step,
                            unit: v["unit"] as? String ?? "", act: act, disabled: disabled)
         case "button":
             guard let act = NativePageAct(v["act"]) else { return nil }
@@ -458,7 +465,11 @@ struct NativePage {
         }
         menu = (value["menu"] as? [[String: Any]] ?? []).compactMap(NativePageRow.init)
         search = value["search"] as? String
-        refresh = (value["refresh"] as? Double).flatMap { $0 > 0 ? max(1, $0) : nil }
+        refresh = (value["refresh"] as? Double).flatMap { seconds in
+            // Reject invalid bridge values before converting to a sleep duration.
+            guard seconds > 0, seconds <= Double(UInt64.max / 1_000_000_000) else { return nil }
+            return max(1, seconds)
+        }
         style = value["style"] as? String
     }
 }

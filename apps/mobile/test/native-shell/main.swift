@@ -112,6 +112,24 @@ if case .choice(_, _, let value, let options, _, _) = pageRows[4] { precondition
 precondition(pageRows[1].searchText == "елка звери" && pageRows[0].searchText == nil)
 precondition(NativePage(["sections": []]) == nil)
 
+for bad in [Double.infinity, .nan, -1, 0, 1e150] {
+    precondition(NativePage(["title": "Test", "refresh": bad])?.refresh == nil)
+}
+precondition(NativePage(["title": "Test", "refresh": 1.2])?.refresh == 1.2)
+func slider(_ value: Double, min: Double = 0, max: Double = 10, step: Double = 1) -> NativePageRow? {
+    NativePageRow(["kind": "slider", "title": "Test", "value": value, "min": min, "max": max,
+                   "step": step, "act": ["name": "set"]])
+}
+for bad in [Double.infinity, .nan, 0, -1, .leastNonzeroMagnitude] {
+    precondition(slider(4, step: bad) == nil)
+}
+precondition(slider(.infinity) == nil && slider(.nan) == nil)
+precondition(slider(4, min: -1e150) == nil && slider(4, max: Double(Int.max)) == nil)
+for (input, expected) in [(1e150, 10.0), (-50.0, 0.0), (1.5, 1.5)] {
+    guard case .slider(_, _, let actual, _, _, _, _, _) = slider(input, step: 0.5) else { preconditionFailure() }
+    precondition(actual == expected)
+}
+
 // Catalog pages: header, numbered album tracks, card shelves (an empty shelf is dropped).
 let catalogPage = NativePage(["title": "Альбом", "style": "catalog", "sections": [["rows": [
     ["kind": "hero", "style": "album", "title": "SZN", "subtitle": "OG Buda", "detail": "2025 · 12 треков", "cover": "https://x/c.jpg", "play": ["name": "searchItem", "args": ["kind": "playAll"]]],
