@@ -33,6 +33,25 @@ rejects { _ = try NativeImportFiles.playlist(large) } // JSON escaping must also
 let link = root.appendingPathComponent("data/incoming/native/link.wav")
 try FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)
 rejects { _ = try NativeImportFiles.stage(link, root: root) }
+let linkedPlaylist = folder.appendingPathComponent("linked.csv")
+try FileManager.default.createSymbolicLink(at: linkedPlaylist, withDestinationURL: playlist)
+rejects { _ = try NativeImportFiles.playlist(linkedPlaylist) }
+let cover = folder.appendingPathComponent("cover.bin")
+let png: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10]
+for signature in [Data(png), Data([255, 216, 255]), Data("RIFF....WEBP".utf8)] {
+    try signature.write(to: cover)
+    require(try NativeImportFiles.artwork(cover) == signature, "Artwork matches server signature")
+}
+let linkedCover = folder.appendingPathComponent("linked.png")
+try FileManager.default.createSymbolicLink(at: linkedCover, withDestinationURL: cover)
+rejects { _ = try NativeImportFiles.artwork(linkedCover) }
+try bytes.write(to: cover)
+rejects { _ = try NativeImportFiles.artwork(cover) }
+let total = 5 * 1024 * 1024
+try (Data(png) + Data(repeating: 0, count: total - png.count)).write(to: cover)
+require(try NativeImportFiles.artwork(cover).count == total, "Artwork at exact server limit")
+try (Data(png) + Data(repeating: 0, count: total - png.count + 1)).write(to: cover)
+rejects { _ = try NativeImportFiles.artwork(cover) }
 try NativeImportFiles.cleanStaging(root: root)
 require(!FileManager.default.fileExists(atPath: staged.path) && FileManager.default.fileExists(atPath: source.path), "Restart cleanup removes only abandoned private copies")
 

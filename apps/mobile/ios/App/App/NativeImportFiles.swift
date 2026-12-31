@@ -39,17 +39,34 @@ enum NativeImportFiles {
             return Staged(file: file, name: String(name.prefix(199 - source.pathExtension.count)) + "." + source.pathExtension.lowercased())
         } catch { try? FileManager.default.removeItem(at: destination); throw error }
     }
-    static func playlist(_ source: URL) throws -> [String: Any] {
+    private static func read(_ source: URL, limit: Int, message: String) throws -> Data {
+        guard source.isFileURL else { throw Failure(message: message) }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        guard source.isFileURL else { throw Failure(message: "Выберите файл плейлиста") }
-        let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size > 0, size <= 4 * 1024 * 1024 else { throw Failure(message: "Файл плейлиста должен быть не больше 4 МБ") }
+        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize,
+              size > 0, size <= limit else { throw Failure(message: message) }
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
-        let data = try handle.read(upToCount: 4 * 1024 * 1024 + 1) ?? Data()
-        guard !data.isEmpty, data.count <= 4 * 1024 * 1024,
-              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw Failure(message: "Не удалось прочитать текст плейлиста") }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count == size else { throw Failure(message: message) }
+        return data
+    }
+
+    /// Mirror the artwork route's byte budget and signature check before
+    /// allocating a Base64 string for either the native or WebView bridge.
+    static func artwork(_ source: URL) throws -> Data {
+        let message = "Выберите JPEG, PNG или WebP до 5 МБ"
+        let data = try read(source, limit: 5 * 1024 * 1024, message: message)
+        guard data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) || data.starts(with: [255, 216, 255])
+            || (data.starts(with: "RIFF".utf8) && data.dropFirst(8).starts(with: "WEBP".utf8))
+        else { throw Failure(message: message) }
+        return data
+    }
+
+    static func playlist(_ source: URL) throws -> [String: Any] {
+        let data = try read(source, limit: 4 * 1024 * 1024, message: "Выберите файл плейлиста до 4 МБ")
+        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw Failure(message: "Не удалось прочитать текст плейлиста") }
         let body: [String: Any] = ["file": ["name": String(source.lastPathComponent.prefix(200)), "text": text]]
         guard try JSONSerialization.data(withJSONObject: body).count <= 4 * 1024 * 1024 else { throw Failure(message: "Текст плейлиста превышает лимит импорта 4 МБ") }
         return body

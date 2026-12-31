@@ -32,12 +32,15 @@ enum NativePickedFile {
     static func discardTemporaryCopy(_ url: URL) {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
         // Only app-owned temporary copies may be removed; provider originals stay untouched.
-        guard url.isFileURL, url.resolvingSymlinksInPath().path.hasPrefix(root.hasSuffix("/") ? root : root + "/") else { return }
+        guard url.isFileURL, url.resolvingSymlinksInPath().path.hasPrefix(root.hasSuffix("/") ? root : root + "/"),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return }
         try? FileManager.default.removeItem(at: url)
     }
-    static func base64(_ url: URL) async throws -> String {
+    static func base64(_ url: URL, artwork: Bool) async throws -> String {
         guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         return try await Task.detached(priority: .userInitiated) {
+            if artwork { return try NativeImportFiles.artwork(url).base64EncodedString() }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -1381,7 +1384,7 @@ struct NativePageView: View {
                         guard let id = act.args["id"] as? String, id.range(of: "^[A-Za-z0-9._-]{1,100}$", options: .regularExpression) != nil else {
                             throw NativeLibraryActions.Failure(message: "Трек не найден")
                         }
-                        let base64 = try await NativePickedFile.base64(url)
+                        let base64 = try await NativePickedFile.base64(url, artwork: true)
                         _ = try await NativeServerApp.request("POST", "/api/tracks/\(id)/artwork", body: ["base64": base64], timeout: 90)
                         store.refreshLibrary()
                         continue
@@ -1391,7 +1394,7 @@ struct NativePageView: View {
                         try await store.imports.start(body, request: { try await NativeServerApp.request($0, $1, body: $2) })
                         continue
                     }
-                    let base64 = try await NativePickedFile.base64(url)
+                    let base64 = try await NativePickedFile.base64(url, artwork: act.name == "setTrackArtwork")
                     let args = act.args.merging(["name": url.lastPathComponent, "base64": base64]) { _, new in new }
                     _ = try await store.call("act", ["name": act.name, "args": args], timeout: 300)
                 } catch {
