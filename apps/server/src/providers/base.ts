@@ -115,14 +115,33 @@ export function makeInfo(p: InfoParts, status: ProviderStatus, statusText: strin
 export class StatusCache {
   private value: ProviderInfo | null = null;
   private at = 0;
+  private pending: Promise<ProviderInfo> | null = null;
   constructor(private readonly ttlMs = 60000) {}
   async get(force: boolean, fn: () => Promise<ProviderInfo>): Promise<ProviderInfo> {
+    if (this.pending) return this.pending;
     if (!force && this.value && Date.now() - this.at < this.ttlMs) return this.value;
-    this.value = await fn();
-    this.at = Date.now();
-    return this.value;
+    // Store the shared result, including its ownership check. A disconnected
+    // account cannot replace the new result or leak back to a joined reader.
+    const check: Promise<ProviderInfo> = Promise.resolve().then(async () => {
+      if (this.pending !== check) return this.get(false, fn);
+      try {
+        const info = await fn();
+        if (this.pending !== check) return this.get(false, fn);
+        this.value = info;
+        this.at = Date.now();
+        return info;
+      } catch (error) {
+        if (this.pending !== check) return this.get(false, fn);
+        throw error;
+      } finally {
+        if (this.pending === check) this.pending = null;
+      }
+    });
+    this.pending = check;
+    return check;
   }
   reset(): void {
     this.value = null;
+    this.pending = null;
   }
 }
