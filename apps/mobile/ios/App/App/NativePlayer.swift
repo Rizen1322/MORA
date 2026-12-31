@@ -857,7 +857,7 @@ final class NativePlayerModel: ObservableObject {
                     next.alignWaveUpcoming(queue.entries.dropFirst(queue.index + 1).map { ($0.entryId, $0.trackId) })
                 }
             }
-            let nextReaction = NativeShellStore.shared?.reaction(next.trackId) ?? 0
+            let nextReaction = MainActor.assumeIsolated { StationSelection.shared.changedTrack } ? 0 : (NativeShellStore.shared?.reaction(next.trackId) ?? 0)
             if nextReaction != self.reaction { self.reaction = nextReaction }
             if !next.active { self.stop(); self.close("close"); return }
             let wasBlending = self.state.blending
@@ -1242,13 +1242,14 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func open(_ destination: String) {
+        guard MainActor.assumeIsolated({ !StationSelection.shared.changedTrack }) else { return }
         if destination == "album", let albumPath { navigate(albumPath); return }
         if destination == "artist", let artist = artists.first { navigate(artist.path); return }
         let id = state.trackId
         guard let store = NativeShellStore.shared else { return }
         Task { @MainActor in
             if store.sharedLibrary, let raw = store.localTrackLinks(id: id) {
-                guard state.trackId == id else { return }
+                guard state.trackId == id, !StationSelection.shared.changedTrack else { return }
                 let links = Self.unpackTrackLinks(raw)
                 artists = links.artists
                 albumPath = links.albumPath
@@ -1261,7 +1262,7 @@ final class NativePlayerModel: ObservableObject {
             }
             do {
                 let value = try await store.call("trackLinks", ["id": id]) as? [String: Any]
-                guard state.trackId == id else { return }
+                guard state.trackId == id, !StationSelection.shared.changedTrack else { return }
                 let links = (value?["artists"] as? [[String: Any]] ?? []).compactMap(NativeCatalogLink.init)
                 guard let path = destination == "album" ? value?["album"] as? String : links.first?.path else { throw NativeShellError.page }
                 navigate(path)
@@ -1273,14 +1274,17 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func trackWave() {
+        guard MainActor.assumeIsolated({ !StationSelection.shared.changedTrack }) else { return }
         let current = state
         Task { @MainActor in
+            guard current.entryId == state.entryId, !StationSelection.shared.changedTrack else { return }
             do { try await NativeQueueController.shared.startTrackWave(current.trackId, title: current.title) }
             catch { if !NativeShellStore.isCancelled(error) { actionError = error.localizedDescription } }
         }
     }
 
     func versions(trackId: String? = nil) {
+        guard MainActor.assumeIsolated({ !StationSelection.shared.changedTrack }) else { return }
         let id = trackId ?? state.trackId
         guard !id.isEmpty else { return }
         NativeShellStore.shared?.presentVersions(id: id, from: controller)
@@ -1294,6 +1298,7 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func addToPlaylist() {
+        guard MainActor.assumeIsolated({ !StationSelection.shared.changedTrack }) else { return }
         guard !state.trackId.isEmpty else { return }
         let track = NativeShellStore.shared?.byId[state.trackId]
             ?? NativeTrack(["id": state.trackId, "title": state.title, "artist": state.artist, "duration": state.duration])
@@ -2280,7 +2285,13 @@ struct NativePlayerView: View {
                 .presentationDragIndicator(.visible)
                 .tint(accent)
         }
-        .onChange(of: station.playback) { _, _ in model.refresh() }
+        .onChange(of: station.playback) { _, playback in
+            if playback != nil {
+                if queueOpen { panel = .cover }
+                partyQueueOpen = false
+            }
+            model.refresh()
+        }
         .onChange(of: model.state.entryId) { _, entry in
             if !entry.isEmpty && station.device != nil && station.entry != entry { station.clear() }
         }
@@ -2528,6 +2539,7 @@ struct NativePlayerView: View {
             if !partyQueueOpen && !station.changedTrack { partyFontMenu }
             IconButton(symbol: partyQueueOpen ? "quote.bubble" : "music.note.list",
                        label: partyQueueOpen ? "Показать текст" : "Очередь") { partyQueueOpen.toggle() }
+                .disabled(station.device != nil)
                 .accessibilityIdentifier("player.party.queue")
             IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
                 showDevices = true
@@ -2535,8 +2547,8 @@ struct NativePlayerView: View {
             .foregroundStyle(station.device == nil ? primaryInk : accent)
             .accessibilityIdentifier("player.devices")
             Menu {
-                if !station.changedTrack { trackMenuItems(s) }
-                sleepMenu
+                trackMenuItems(s)
+                if station.device == nil { sleepMenu }
             } label: {
                 Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
             }
@@ -2548,9 +2560,10 @@ struct NativePlayerView: View {
 
     private var queueHeading: some View {
         let context = NativeQueueController.shared.context.label
-        let title = model.offline ? "Нет сети" : context.isEmpty ? "Сейчас играет" : context
+        let title = station.device?.name ?? (model.offline ? "Нет сети" : context.isEmpty ? "Сейчас играет" : context)
         return Button {
-            panel = queueOpen ? .cover : .queue
+            if station.device != nil { showDevices = true }
+            else { panel = queueOpen ? .cover : .queue }
         } label: {
             HStack(spacing: 6) {
                 Text(queueOpen ? "Очередь" : title).lineLimit(1)
@@ -2561,7 +2574,7 @@ struct NativePlayerView: View {
             .frame(minHeight: 44)
         }
         .buttonStyle(PlayerPressStyle())
-        .accessibilityHint(queueOpen ? "Вернуться к обложке" : "Открыть очередь")
+        .accessibilityHint(station.device != nil ? "Выбрать устройство" : queueOpen ? "Вернуться к обложке" : "Открыть очередь")
     }
 
     private var bottomActionsBar: some View {
@@ -2596,7 +2609,7 @@ struct NativePlayerView: View {
                     .background(primaryInk.opacity(0.11), in: Capsule())
                 }
                 .buttonStyle(PlayerPressStyle(scale: 0.94))
-                .disabled(model.state.trackId.isEmpty)
+                .disabled(model.state.trackId.isEmpty || station.changedTrack)
                 .accessibilityIdentifier("player.trackWave")
             }
             Spacer()
@@ -2604,22 +2617,27 @@ struct NativePlayerView: View {
                 panel = (panel == .queue) ? .cover : .queue
             }
             .buttonStyle(PlayerPressStyle(scale: 0.88))
+            .disabled(station.device != nil)
             .foregroundStyle(queueOpen ? accent : primaryInk.opacity(0.7))
             .background(Circle().fill(accent.opacity(queueOpen ? 0.2 : 0)).frame(width: 42, height: 42))
         }
     }
 
     @ViewBuilder private func trackMenuItems(_ s: NativePlayerState) -> some View {
-        Button("Волна по треку", systemImage: "dot.radiowaves.left.and.right") { model.trackWave() }.disabled(s.trackId.isEmpty)
-        Button("Добавить в плейлист", systemImage: "text.badge.plus") { model.addToPlaylist() }.disabled(s.trackId.isEmpty)
-        Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions() }.disabled(s.trackId.isEmpty)
-        if showLyrics {
-            Button("Обновить текст", systemImage: "arrow.clockwise") { lyricsRefreshToken &+= 1 }
+        if station.changedTrack {
+            Button("Выбрать устройство", systemImage: "hifispeaker") { showDevices = true }
+        } else {
+            Button("Волна по треку", systemImage: "dot.radiowaves.left.and.right") { model.trackWave() }.disabled(s.trackId.isEmpty)
+            Button("Добавить в плейлист", systemImage: "text.badge.plus") { model.addToPlaylist() }.disabled(s.trackId.isEmpty)
+            Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions() }.disabled(s.trackId.isEmpty)
+            if showLyrics {
+                Button("Обновить текст", systemImage: "arrow.clockwise") { lyricsRefreshToken &+= 1 }
+            }
+            Button("Перейти к исполнителю", systemImage: "music.mic") { model.open("artist") }
+            Button("Перейти к альбому", systemImage: "square.stack") { model.open("album") }.disabled(model.albumPath == nil)
+            if let url = URL(string: "mora://track/" + s.trackId), !s.trackId.isEmpty { ShareLink(item: url) { Label("Поделиться треком", systemImage: "square.and.arrow.up") } }
+            Button("Звук и эквалайзер", systemImage: "slider.vertical.3") { model.navigate("/sound") }
         }
-        Button("Перейти к исполнителю", systemImage: "music.mic") { model.open("artist") }
-        Button("Перейти к альбому", systemImage: "square.stack") { model.open("album") }.disabled(model.albumPath == nil)
-        if let url = URL(string: "mora://track/" + s.trackId), !s.trackId.isEmpty { ShareLink(item: url) { Label("Поделиться треком", systemImage: "square.and.arrow.up") } }
-        Button("Звук и эквалайзер", systemImage: "slider.vertical.3") { model.navigate("/sound") }
     }
 
     private func compactLyricsHeader(_ s: NativePlayerState) -> some View {
@@ -2655,6 +2673,7 @@ struct NativePlayerView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PlayerPressStyle(scale: 0.88))
+            .disabled(station.changedTrack)
             .accessibilityLabel(model.reaction > 0 ? "Убрать лайк" : "Нравится")
             Menu {
                 trackMenuItems(s)
@@ -2702,7 +2721,7 @@ struct NativePlayerView: View {
                     Text(model.state.title.isEmpty ? "MORA" : model.state.title).contentTransition(.opacity)
                         .font(.system(.title2, design: appearance.font.design).bold()).lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(.plain).disabled(model.albumPath == nil)
+                }.buttonStyle(.plain).disabled(model.albumPath == nil || station.changedTrack)
                     .accessibilityHint("Открыть альбом").accessibilityIdentifier("player.album")
                 artistLine
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -2711,11 +2730,13 @@ struct NativePlayerView: View {
                 .buttonStyle(PlayerPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: !reduceMotion && model.reaction < 0)
                 .foregroundStyle(model.reaction < 0 ? Color.moraGold : primaryInk.opacity(0.7))
+                .disabled(station.changedTrack)
                 .accessibilityValue(model.reaction < 0 ? "Включено" : "Выключено")
             IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
                 .buttonStyle(PlayerPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
                 .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
+                .disabled(station.changedTrack)
                 .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.state.entryId)
@@ -2733,7 +2754,9 @@ struct NativePlayerView: View {
         return value
     }
     @ViewBuilder private var artistLine: some View {
-        if model.artists.isEmpty {
+        if station.changedTrack {
+            Text(model.state.artist).font(.title3).foregroundStyle(primaryInk.opacity(0.65)).lineLimit(1)
+        } else if model.artists.isEmpty {
             Button { model.open("artist") } label: { Text(model.state.artist).contentTransition(.opacity).font(.title3).foregroundStyle(primaryInk.opacity(0.65)).lineLimit(1) }.buttonStyle(.plain)
         } else {
             Text(artistText).font(.title3).lineLimit(1).contentTransition(.opacity)
@@ -2782,8 +2805,8 @@ struct NativePlayerView: View {
     }
 
     private var backdrop: some View {
-        let paletteA = NativeCoverPalette.colors(for: model.artwork)
-        let paletteB = NativeCoverPalette.colors(for: model.nextArtwork)
+        let paletteA = NativeCoverPalette.colors(for: station.changedTrack ? nil : model.artwork)
+        let paletteB = NativeCoverPalette.colors(for: station.changedTrack ? nil : model.nextArtwork)
         let emeraldHint = Color(red: 0.05, green: 0.16, blue: 0.11)
         return ZStack {
             if isLight {
@@ -2806,7 +2829,7 @@ struct NativePlayerView: View {
             }
         }
         .overlay {
-            if let image = model.blurredArtwork ?? model.artwork {
+            if !station.changedTrack, let image = model.blurredArtwork ?? model.artwork {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -2895,6 +2918,7 @@ struct NativePlayerView: View {
                             }
                         },
                         onDoubleTap: {
+                            guard !station.changedTrack else { return }
                             if model.reaction <= 0 { model.react(1) }
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             likeBurstGeneration &+= 1
@@ -2938,7 +2962,7 @@ struct NativePlayerView: View {
                 .frame(width: 44, height: 44)
         }
         .buttonStyle(PlayerPressStyle(scale: 0.88))
-        .disabled(model.changingMode)
+        .disabled(model.changingMode || station.device != nil)
         .accessibilityLabel(label)
         .accessibilityValue(selected ? "Включено" : "Выключено")
         .accessibilityAddTraits(selected ? .isSelected : [])
