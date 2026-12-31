@@ -171,18 +171,13 @@ import Network
         return NativeDownloadBatch(active: Set(active), limit: Int64(min(1e12, usage.availableForNative)))
     }
 
-    func enqueue(_ ids: [String], automatic: Bool = false, fallbackOnError: Bool = false) async throws -> (added: Int, errors: [String]) {
+    func enqueue(_ ids: [String], automatic: Bool = false) async throws -> (added: Int, errors: [String]) {
         try await NativeDownloadBatch.run(ids, automatic: automatic, check: {
-            if fallbackOnError { return try? await self.checkDownloads() }
-            return try await self.checkDownloads()
+            try await self.checkDownloads()
         }) { [self] id, batch in
             let album = NativeShellStore.shared?.byId[id]?.album ?? ""
-            do { return try await enqueue(trackId: id, album: album, batch: batch, automatic: automatic) }
-            catch {
-                guard fallbackOnError, !Task.isCancelled, !(error is CancellationError) else { throw error }
-                _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": id])
-                return true
-            }
+            // Transport selection belongs to the source, never to a failed request.
+            return try await enqueue(trackId: id, album: album, batch: batch, automatic: automatic)
         }
     }
 

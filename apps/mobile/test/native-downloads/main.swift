@@ -43,4 +43,24 @@ requireFailure { _ = try NativeDownloadsState.Job(["id": "", "state": "paused"],
 requireFailure { _ = try NativeDownloadsState.Usage(["cacheBytes": Double.nan, "pinnedBytes": 0, "limitBytes": 0]) }
 let failed = try NativeDownloadsState.Job(["id": "failed", "state": "failed", "error": "Сеть недоступна", "bytes": Double.infinity], native: true)
 precondition(failed.status == "Сеть недоступна" && failed.bytes == 0 && failed.canRetry)
+var stateForBatch = NativeDownloadsState()
+try stateForBatch.receiveNative(["jobs":[job("ready", trackId: "native-done"),
+    job("active", trackId: "waiting", state: "waiting"), job("paused", trackId: "p", state: "paused"),
+    job("retry", trackId: "retry", state: "failed"), job("cancelled", trackId: "again", state: "cancelled")]])
+var selection = stateForBatch.selection(in: library, limit: 3)
+precondition(selection.existingNotice == nil)
+for id in ["", "pinned", "native-done", "native-done", String(repeating: "я", count: 260)] {
+    selection.include(id, track: nil)
+}
+precondition(selection.ids.isEmpty && selection.existingNotice?.contains("уже") == true)
+for id in ["p", "waiting", "retry", "retry", "again", "new", "over-limit"] {
+    selection.include(id, track: nil)
+}
+precondition(selection.ids == ["retry", "again", "new"] && selection.remaining == 0)
+precondition(selection.existingNotice?.contains("очереди") == true)
+var other = stateForBatch.selection(in: [], limit: 1)
+other.include("bad", track: NativeTrack(["id":"bad", "ok":false]))
+precondition(other.existingNotice == nil && other.remaining == 1)
+other.include("on-device", track: NativeTrack(["id":"on-device", "offline":true]))
+precondition(other.ids.isEmpty && other.existingNotice != nil)
 print("Native downloads state checks passed")

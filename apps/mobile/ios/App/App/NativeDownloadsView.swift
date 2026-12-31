@@ -49,7 +49,7 @@ struct NativeDownloadsView: View {
             .disabled(busy)
             .accessibilityIdentifier("native-downloads-liked")
             Button { perform { try await downloadWaveForTrip() } } label: {
-                Label("Волна в дорогу · 20 треков", systemImage: "waveform.badge.plus")
+                Label("Волна в дорогу · до 20 треков", systemImage: "waveform.badge.plus")
             }
             .disabled(busy)
             .accessibilityIdentifier("native-downloads-wave")
@@ -334,7 +334,9 @@ struct NativeDownloadsView: View {
         busy = true
         Task { @MainActor in
             var failure: String?
-            do { try await work() } catch { failure = error.localizedDescription }
+            do { try await work() } catch {
+                if !NativeShellStore.isCancelled(error) { failure = error.localizedDescription }
+            }
             busy = false; updateNative(); store.refreshLibrary(); await refresh()
             actionError = failure
         }
@@ -349,62 +351,105 @@ struct NativeDownloadsView: View {
         }
     }
     @MainActor private func downloadLiked() async throws {
-        let available = Set(pinned.map(\.id)).union(downloads.active.filter { $0.state != "failed" }.compactMap(\.trackId))
-        let ids = store.library.filter { $0.liked && $0.sourceKind == "remote" && !available.contains($0.id) }.map(\.id)
-        let result = try await NativeDownloadManager.shared.enqueue(ids)
-        if let message = result.errors.last {
-            throw NativeDownloadsState.Failure(message: "Не удалось добавить загрузки: \(result.errors.count). \(message)")
+        var selection = downloads.selection(in: store.library, limit: .max)
+        for track in store.library where track.liked && track.sourceKind == "remote" {
+            selection.include(track.id, track: track)
         }
-        store.show(result.added == 0 ? "Эти треки уже на iPhone или не скачиваются" : "Добавлено загрузок: \(result.added)")
+        guard !selection.ids.isEmpty else {
+            store.show(selection.existingNotice ?? "В «Любимом» пока нет треков для загрузки")
+            return
+        }
+        try await submitDownloads(selection.ids)
     }
+
+    @MainActor private func submitDownloads(_ ids: [String], warning: String? = nil) async throws {
+        try Task.checkCancellation()
+        let result = try await NativeDownloadManager.shared.enqueue(ids)
+        try Task.checkCancellation()
+        if let message = result.errors.last {
+            throw NativeDownloadsState.Failure(message: "Добавлено: \(result.added). Не удалось добавить: \(result.errors.count). \(message)")
+        }
+        let summary = result.added == 0 ? "Новых загрузок нет" : "Добавлено загрузок: \(result.added)"
+        if let warning { throw NativeDownloadsState.Failure(message: "\(summary). \(warning)") }
+        store.show(summary)
+    }
+
     @MainActor private func downloadWaveForTrip() async throws {
-        var candidateIds: [String] = []
-        var seen = Set<String>()
-        func appendId(_ id: String) {
-            guard !id.isEmpty, seen.insert(id).inserted else { return }
-            candidateIds.append(id)
+        guard !store.offline else { throw NativeDownloadsState.Failure(message: "Для загрузки волны подключитесь к интернету") }
+        let account = store.catalog.yandexGeneration
+        func checkAccount() throws {
+            try Task.checkCancellation()
+            guard account == store.catalog.yandexGeneration else {
+                throw NativeDownloadsState.Failure(message: "Аккаунт Яндекса изменился. Запустите загрузку ещё раз.")
+            }
         }
 
+        var selection = downloads.selection(in: store.library)
+        var warning: String?
         let qc = NativeQueueController.shared
         if qc.isWave {
             for entry in qc.entries.dropFirst(qc.index + 1) {
-                appendId(entry.trackId)
+                selection.include(entry.trackId, track: store.byId[entry.trackId])
+                if selection.remaining == 0 { break }
             }
         }
-        if let waveRes = try? await NativeServerApp.request("POST", "/api/wave/next", body: ["count": 20, "offline": false]),
-           let picks = waveRes["picks"] as? [[String: Any]] {
-            for pick in picks {
-                if let id = pick["id"] as? String { appendId(id) }
+        // WaveService caps each page at ten. A preview must not schedule playback analysis.
+        do {
+            for _ in 0..<2 {
+                let count = min(10, selection.remaining)
+                guard count > 0 else { break }
+                let before = selection.seen.count
+                let response = try await NativeServerApp.request("POST", "/api/wave/next", body: [
+                    "count": count, "offline": false, "preview": true, "exclude": Array(selection.seen.prefix(512))
+                ])
+                try checkAccount()
+                guard let picks = response["picks"] as? [[String: Any]] else {
+                    throw NativeDownloadsState.Failure(message: "Не удалось прочитать рекомендации волны")
+                }
+                for pick in picks {
+                    guard let id = pick["id"] as? String else { continue }
+                    selection.include(id, track: store.byId[id])
+                }
+                if picks.count < count || selection.seen.count == before { break }
             }
+        } catch {
+            if NativeShellStore.isCancelled(error) { throw error }
+            warning = error.localizedDescription
         }
-        if store.ui.wave.yandex && !store.offline && candidateIds.count < 20 {
-            let count = min(4, 20 - candidateIds.count)
-            if let yRes = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: ["count": count]),
-               let items = yRes["items"] as? [[String: Any]] {
-                for item in items {
-                    guard candidateIds.count < 20 else { break }
+        try checkAccount()
+        if store.ui.wave.yandex && !store.offline && selection.remaining > 0 {
+            do {
+                let count = min(4, selection.remaining)
+                let response = try await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: ["count": count])
+                try checkAccount()
+                guard let items = response["items"] as? [[String: Any]] else {
+                    throw NativeDownloadsState.Failure(message: "Не удалось прочитать рекомендации Яндекса")
+                }
+                for item in items.prefix(count) {
+                    if selection.remaining == 0 { break }
                     if let id = item["trackId"] as? String, !id.isEmpty {
-                        appendId(id)
-                    } else if let track = item["track"] as? [String: Any],
-                              let imp = try? await NativeServerApp.request("POST", "/api/providers/yandex/import", body: ["track": track]),
-                              let id = imp["trackId"] as? String {
-                        appendId(id)
+                        selection.include(id, track: store.byId[id])
+                    } else if let track = item["track"] as? [String: Any] {
+                        let response = try await NativeServerApp.request("POST", "/api/providers/yandex/import", body: ["track": track])
+                        try checkAccount()
+                        guard let id = response["trackId"] as? String, !id.isEmpty else {
+                            throw NativeDownloadsState.Failure(message: "Не удалось добавить трек Яндекса")
+                        }
+                        selection.include(id, track: store.byId[id])
                     }
                 }
+            } catch {
+                if NativeShellStore.isCancelled(error) { throw error }
+                warning = error.localizedDescription
             }
         }
-
-        let alreadyDownloaded = Set(pinned.map(\.id))
-            .union(Set(downloads.active.compactMap(\.trackId)))
-        let targets = Array(candidateIds.filter { id in
-            guard !alreadyDownloaded.contains(id) else { return false }
-            if let track = store.byId[id] { return track.ok && !track.offline }
-            return true
-        }.prefix(20))
-
-        let result = try await NativeDownloadManager.shared.enqueue(targets, fallbackOnError: true)
-        if result.added == 0, let message = result.errors.last { throw NativeDownloadsState.Failure(message: message) }
-        store.show(result.added > 0 ? "В загрузку добавлено треков: \(result.added)" : "Треки волны уже скачаны")
+        try checkAccount()
+        guard !selection.ids.isEmpty else {
+            if let warning { throw NativeDownloadsState.Failure(message: warning) }
+            if let message = selection.existingNotice { store.show(message); return }
+            throw NativeDownloadsState.Failure(message: "В волне пока нет доступных треков для загрузки")
+        }
+        try await submitDownloads(selection.ids, warning: warning)
     }
     @MainActor private func remove(_ track: NativeTrack) async throws {
         try NativeDownloadManager.shared.remove(track.id)

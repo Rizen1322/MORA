@@ -38,6 +38,43 @@ struct NativeDownloadsState {
             duration = number("duration"); eta = number("eta") > 0 ? number("eta") : nil
         }
     }
+    /// Count the playable, new tracks, not the number of recommendations returned.
+    struct BatchSelection {
+        let saved: Set<String>
+        let queued: Set<String>
+        let limit: Int
+        private(set) var seen = Set<String>()
+        private(set) var ids: [String] = []
+        private var sawSaved = false, sawQueued = false
+        var remaining: Int { limit - ids.count }
+
+        init(saved: Set<String>, jobs: [Job], limit: Int = 20) {
+            self.saved = saved
+            self.queued = Set(jobs.filter { $0.active && $0.state != "failed" }.compactMap(\.trackId))
+            self.limit = max(0, limit)
+        }
+
+        mutating func include(_ id: String, track: NativeTrack?) {
+            guard remaining > 0, !id.isEmpty, id.utf8.count <= 512, seen.insert(id).inserted else { return }
+            if saved.contains(id) || track?.offline == true { sawSaved = true; return }
+            if queued.contains(id) { sawQueued = true; return }
+            guard track?.ok != false else { return }
+            ids.append(id)
+        }
+
+        var existingNotice: String? {
+            if sawQueued { return sawSaved ? "Треки уже на iPhone или в очереди" : "Треки уже в очереди" }
+            return sawSaved ? "Треки уже скачаны" : nil
+        }
+    }
+
+    func selection(in library: [NativeTrack], limit: Int = 20) -> BatchSelection {
+        let jobs = serverJobs + nativeJobs
+        var saved = Set(jobs.lazy.filter { $0.state == "done" }.compactMap(\.trackId))
+        for track in library where track.pinned { saved.insert(track.id) }
+        return BatchSelection(saved: saved, jobs: jobs, limit: limit)
+    }
+
     struct Usage {
         let cacheBytes: Double, pinnedBytes: Double, limitBytes: Double
         let freeBytes: Double?
