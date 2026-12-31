@@ -388,7 +388,8 @@ final class CatalogClock {
 
 func verifyCooldowns() async throws {
     let date = Date(timeIntervalSince1970: 784111775)
-    let delay = NativeYandexCatalog.retryDelay
+    let delay = NativeHTTPRetryAfter.seconds
+    check(delay("Sun, 06 Nov 1994 08:49:37 GMT", date.addingTimeInterval(-0.2)) == 3, "round up partial seconds")
     check(delay("Sun, 06 Nov 1994 08:49:37 GMT", date) == 2, "HTTP date")
     check(delay("Sun, 06 Nov 1994 08:49:34 GMT", date) == 0, "past date")
     check(delay(" 17 ", date) == 17 && delay("0", date) == 0, "delta seconds")

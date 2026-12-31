@@ -315,10 +315,12 @@ import Network
         UserDefaults.standard.set(enabled, forKey: "mora.downloads.wifiOnly")
         for (id, task) in Array(tasks) {
             guard var request = task.originalRequest else { continue }
+            let earliest = task.earliestBeginDate
             task.cancel(); tasks.removeValue(forKey: id)
             request.allowsCellularAccess = !enabled; request.allowsExpensiveNetworkAccess = !enabled
             let replacement = session.downloadTask(with: request)
             replacement.priority = task.priority
+            replacement.earliestBeginDate = earliest
             replacement.taskDescription = id; tasks[id] = replacement
             if jobs.first(where: { $0.id == id })?.state != .paused { replacement.resume() }
         }
@@ -489,6 +491,7 @@ import Network
         DispatchQueue.main.async {
             guard let id = downloadTask.taskDescription, let i = self.index(for: downloadTask),
                   self.jobs[i].receiving, totalBytesWritten >= 0 else { return }
+            if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return }
             if totalBytesExpectedToWrite > NativeDownloadJob.maximumBytes || totalBytesWritten > NativeDownloadJob.maximumBytes {
                 self.tasks.removeValue(forKey: id)?.cancel()
                 self.started[id] = nil
@@ -502,6 +505,7 @@ import Network
             self.jobs[i].receivedBytes = totalBytesWritten
             if totalBytesExpectedToWrite > 0 { self.jobs[i].expectedBytes = totalBytesExpectedToWrite }
             self.jobs[i].state = .downloading
+            self.jobs[i].error = nil
             let expected = max(1, self.jobs[i].expectedBytes)
             let deltaFraction = Double(totalBytesWritten - prevBytes) / Double(expected)
             guard sizeChanged || totalBytesWritten == expected || deltaFraction >= 0.02 || Date().timeIntervalSince(self.lastSave) >= 0.5 else { return }
@@ -534,8 +538,12 @@ import Network
             self.started[id] = nil
             do {
                 let file = try staged.get()
-                guard let response = downloadTask.response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-                    throw self.failure("Сервис отклонил загрузку — обновите адрес в MORA")
+                guard let response = downloadTask.response as? HTTPURLResponse else {
+                    throw self.failure("Не удалось проверить ответ сервиса")
+                }
+                if !(200...299).contains(response.statusCode) {
+                    if self.scheduleRetry(downloadTask, index: index, error: nil) { return }
+                    throw self.failure(Self.httpError(response.statusCode))
                 }
                 let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 try NativeDownloadJob.validateReceipt(status: response.statusCode, bytes: Int64(bytes),
@@ -567,10 +575,45 @@ import Network
             }
         }
     }
+    private func scheduleRetry(_ task: URLSessionTask, index: Int, error: Error?) -> Bool {
+        let response = task.response as? HTTPURLResponse
+        guard jobs[index].receiving, let request = task.originalRequest, (request.httpMethod ?? "GET") == "GET",
+              let delay = NativeDownloadJob.retryInterval(attempts: jobs[index].attempts, status: response?.statusCode, error: error,
+                                                         retryAfter: NativeHTTPRetryAfter.seconds(response?.value(forHTTPHeaderField: "Retry-After"))) else {
+            return false
+        }
+        let id = jobs[index].id
+        let retry = session.downloadTask(with: request)
+        retry.priority = task.priority
+        retry.taskDescription = id
+        retry.earliestBeginDate = Date().addingTimeInterval(delay)
+        tasks[id] = retry
+        jobs[index].attempts += 1
+        jobs[index].receivedBytes = 0
+        jobs[index].state = .queued
+        if response?.statusCode == 429 { jobs[index].error = "Сервис ограничил загрузки. Повторим позже" }
+        else if let status = response?.statusCode, status >= 500 { jobs[index].error = "Сервис недоступен. Повторим автоматически" }
+        else { jobs[index].error = "Нет связи. Повторим автоматически" }
+        retry.resume()
+        publish(force: true)
+        return true
+    }
+
+    private static func httpError(_ status: Int) -> String {
+        switch status {
+        case 401, 403, 404, 410: return "Ссылка недоступна. Нажмите «Повторить», чтобы обновить её"
+        case 429: return "Сервис ограничил загрузки. Попробуйте позже"
+        case 500...599: return "Сервис временно недоступен. Попробуйте позже"
+        default: return "Сервис отклонил загрузку"
+        }
+    }
     private static func friendlyDownloadError(_ error: Error) -> String {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             switch ns.code {
+            case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid:
+                return "Не удалось проверить защищённое соединение"
             case NSURLErrorNotConnectedToInternet: return "Нет подключения к интернету"
             case NSURLErrorTimedOut: return "Превышено время ожидания загрузки"
             case NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost:
@@ -578,7 +621,8 @@ import Network
             default: break
             }
         }
-        return error.localizedDescription
+        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError { return "Недостаточно места на устройстве" }
+        return "Не удалось скачать трек. Повторите попытку"
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         DispatchQueue.main.async {
@@ -591,30 +635,17 @@ import Network
                 return
             }
             guard self.jobs[i].receiving else { return }
-            guard let error else {
-                self.jobs[i].finish(.failure(self.failure("Не удалось сохранить файл загрузки")))
-                self.publish(force: true)
-                return
-            }
-            let ns = error as NSError
-            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+            if self.scheduleRetry(task, index: i, error: error) { return }
+            let status = (task.response as? HTTPURLResponse)?.statusCode
+            if let ns = error as NSError?, ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
                 self.jobs[i].state = .cancelled
                 self.jobs[i].error = nil
-                self.publish(force: true)
-                return
-            }
-            let httpStatus = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-            let expiredOrDenied = [401, 403, 404, 410].contains(httpStatus)
-            self.jobs[i].attempts += 1
-            if !expiredOrDenied, self.jobs[i].attempts <= 3, let request = task.originalRequest {
-                let retry = self.session.downloadTask(with: request)
-                retry.priority = task.priority
-                retry.taskDescription = id; retry.earliestBeginDate = Date().addingTimeInterval(NativeDownloadJob.retryDelay(attempt: self.jobs[i].attempts))
-                self.tasks[id] = retry; self.jobs[i].state = .queued; retry.resume()
-                self.jobs[i].error = "Нет связи — повторим автоматически"
             } else {
-                self.jobs[i].state = .failed
-                self.jobs[i].error = expiredOrDenied ? "Ссылка загрузки устарела — нажмите «Повторить»" : Self.friendlyDownloadError(error)
+                let message: String
+                if let status, !(200...299).contains(status) { message = Self.httpError(status) }
+                else if let error { message = Self.friendlyDownloadError(error) }
+                else { message = "Не удалось сохранить файл загрузки" }
+                self.jobs[i].finish(.failure(self.failure(message)))
             }
             self.publish(force: true)
         }

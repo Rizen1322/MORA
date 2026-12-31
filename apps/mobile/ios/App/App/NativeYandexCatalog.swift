@@ -1,6 +1,26 @@
 import Foundation
 import CoreFoundation
 
+enum NativeHTTPRetryAfter {
+    /// RFC 9110 §10.2.3. Decimal delta-seconds or HTTP-date, never arbitrary
+    /// provider text. An explicit zero means there is no additional delay.
+    static func seconds(_ header: String?, now: Date = Date()) -> Int? {
+        guard let field = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !field.isEmpty, field.utf8.count <= 128 else { return nil }
+        let cap = Int(Int32.max)
+        if field.utf8.allSatisfy({ (48...57).contains($0) }) { return min(cap, Int(field) ?? cap) }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        parser.isLenient = false
+        for format in ["EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy"] {
+            parser.dateFormat = format
+            if let date = parser.date(from: field) { return Int(max(0, min(Double(cap), ceil(date.timeIntervalSince(now))))) }
+        }
+        return nil
+    }
+}
+
 /// Shared ephemeral session. Bound both declared size and received bytes
 /// (including chunked or compressed responses) before parsing any metadata.
 private final class NativeYandexHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -743,24 +763,6 @@ final class NativeYandexCatalog {
         return result
     }
 
-    /// RFC 9110 §10.2.3. Decimal delta-seconds or HTTP-date, never arbitrary
-    /// provider text. An explicit zero means there is no additional delay.
-    static func retryDelay(_ header: String?, now: Date = Date()) -> Int? {
-        guard let field = header?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !field.isEmpty, field.utf8.count <= 128 else { return nil }
-        let cap = Int(Int32.max)
-        if field.utf8.allSatisfy({ (48...57).contains($0) }) { return min(cap, Int(field) ?? cap) }
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = TimeZone(secondsFromGMT: 0)
-        parser.isLenient = false
-        for format in ["EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy"] {
-            parser.dateFormat = format
-            if let date = parser.date(from: field) { return Int(max(0, min(Double(cap), ceil(date.timeIntervalSince(now))))) }
-        }
-        return nil
-    }
-
     static func refusal(_ status: Int, retryAfter: String? = nil) -> Failure {
         let message: String
         switch status {
@@ -771,7 +773,7 @@ final class NativeYandexCatalog {
         case 500...599: message = "Яндекс Музыка временно недоступна. Попробуйте позже"
         default: message = "Яндекс Музыка не выполнила запрос"
         }
-        let delay = status == 429 || status == 503 ? retryDelay(retryAfter) : nil
+        let delay = status == 429 || status == 503 ? NativeHTTPRetryAfter.seconds(retryAfter) : nil
         return Failure(statusCode: (400...599).contains(status) ? status : 502, message: message,
                        retryAfterSeconds: delay ?? (status == 429 ? 12 : nil))
     }

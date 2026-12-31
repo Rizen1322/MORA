@@ -1,5 +1,23 @@
 import Foundation
 
+func checkRetryPolicy() {
+    func delay(_ status: Int?, _ error: Error? = nil, _ seconds: Int? = nil, attempts: Int = 0) -> TimeInterval? {
+        NativeDownloadJob.retryInterval(attempts: attempts, status: status, error: error, retryAfter: seconds)
+    }
+    precondition(delay(429, nil, 125) == 125 && delay(503, URLError(.badServerResponse), 120) == 120)
+    precondition(delay(429, nil, 2) == 10 && delay(408) == 10 && delay(502, nil, nil, attempts: 2) == 40)
+    precondition(delay(429, nil, Int.max) == nil && delay(503, nil, 30, attempts: 3) == nil)
+    precondition(delay(200) == nil && delay(nil) == nil && delay(200, URLError(.networkConnectionLost)) == 10)
+    for code in [401,403,404,410,416,451,501] {
+        precondition(delay(code, URLError(.timedOut)) == nil)
+    }
+    for failure in [URLError.Code.serverCertificateUntrusted, .secureConnectionFailed, .cancelled, .badURL] {
+        precondition(delay(nil, URLError(failure)) == nil && delay(503, URLError(failure)) == nil)
+    }
+    precondition(delay(nil, CocoaError(.fileWriteOutOfSpace)) == nil)
+}
+checkRetryPolicy()
+
 func checkEvictions() {
     func done(_ key: String) -> NativeDownloadJob {
         var job = NativeDownloadJob(trackId: key, title: "", artist: "", album: "", duration: 3, expectedBytes: 512)

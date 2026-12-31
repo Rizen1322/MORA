@@ -124,6 +124,30 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
             error = err.localizedDescription
         }
     }
+    /// A completed error response and a transport error use the same budget.
+    /// The service may delay a retry, never bring its deadline forward.
+    static func retryInterval(attempts: Int, status: Int?, error: Error?, retryAfter: Int?) -> TimeInterval? {
+        guard (0..<3).contains(attempts) else { return nil }
+        let refusal = status.map { !(200...299).contains($0) } ?? false
+        if let error {
+            let ns = error as NSError
+            guard ns.domain == NSURLErrorDomain else { return nil }
+            switch ns.code {
+            case NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+                 NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed: break
+            case NSURLErrorBadServerResponse where refusal: break
+            default: return nil
+            }
+        }
+        if refusal {
+            guard let status, [408, 429, 500, 502, 503, 504].contains(status) else { return nil }
+        } else if error == nil { return nil }
+        // Do not schedule a transfer that could sit around for days with
+        // an expired URL. A long hold requires a fresh user-initiated load.
+        guard (retryAfter ?? 0) <= 86_400 else { return nil }
+        return max(retryDelay(attempt: attempts + 1), Double(retryAfter ?? 0))
+    }
+
     static func retryDelay(attempt: Int) -> Double { min(300, pow(2, Double(max(0, min(10, attempt)))) * 5) }
 }
 
