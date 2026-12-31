@@ -1277,6 +1277,7 @@ final class NativeShellStore: ObservableObject {
     private var station: NativeStationSnapshot?
     private var backupTimer: Timer?
     private var backingUp = false
+    private var checkingRestore = false
     private var backupRevision = -1
     private let libraryIO = DispatchQueue(label: "ru.mora.library", qos: .userInitiated)
     private var libraryReader: NativeLibraryStore? // accessed only on libraryIO
@@ -1302,8 +1303,12 @@ final class NativeShellStore: ObservableObject {
             do {
                 let text: String
                 if self.sharedLibrary {
-                    let backup = try await NativeServerApp.request("GET", "/api/backup/playlists?library=1")
-                    text = String(decoding: try JSONSerialization.data(withJSONObject: backup), as: UTF8.self)
+                    // This also runs on resign-active. Encode the library in the
+                    // same utility task that owns the immutable server response.
+                    text = try await Task.detached(priority: .utility) {
+                        let backup = try await NativeServerApp.request("GET", "/api/backup/playlists?library=1")
+                        return String(decoding: try JSONSerialization.data(withJSONObject: backup), as: UTF8.self)
+                    }.value
                 } else {
                     guard let snapshot = try await self.call("backup", timeout: 15) as? String else { throw CocoaError(.fileReadCorruptFile) }
                     text = snapshot
@@ -1321,14 +1326,22 @@ final class NativeShellStore: ObservableObject {
     }
 
     private func offerBackupRestore() {
-        guard library.isEmpty, !UserDefaults.standard.bool(forKey: "mora.backup.offered"),
-              (try? NativeBackupStore.files().isEmpty) == false else { return }
+        guard library.isEmpty, !checkingRestore, !UserDefaults.standard.bool(forKey: "mora.backup.offered") else { return }
+        checkingRestore = true
         Task { @MainActor in
+            defer { self.checkingRestore = false }
+            let available = await Task.detached(priority: .utility) {
+                (try? NativeBackupStore.files().isEmpty) == false
+            }.value
+            guard available else { return }
             for _ in 0..<80 {
                 if !NativeDeepLink.splashVisible { break }
-                try? await Task.sleep(for: .milliseconds(250))
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
-            guard let presenter = self.presenter, presenter.presentedViewController == nil else { return }
+            // A library import or another scene can finish during the splash.
+            guard !NativeDeepLink.splashVisible, self.library.isEmpty,
+                  !UserDefaults.standard.bool(forKey: "mora.backup.offered"),
+                  let presenter = self.presenter, presenter.presentedViewController == nil else { return }
             let alert = UIAlertController(title: "Восстановить медиатеку?", message: "Найдены резервные копии настроек, плейлистов, лайков и истории.", preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Выбрать копию", style: .default) { _ in self.go("/backups") })
             alert.addAction(UIAlertAction(title: "Позже", style: .cancel))
