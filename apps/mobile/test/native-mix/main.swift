@@ -37,12 +37,28 @@ latePlan["triggerFrame"] = 0.0; late["transition"] = latePlan
 let acceptedLateUpgrade = try upgraded.upgrade(index: 1, track: late)
 precondition(!acceptedLateUpgrade)
 var upgradedIndexes = Set<Int>()
+var completedBlends = 0
 for _ in 0..<240 {
     let block = try upgraded.render()
     upgradedIndexes.formUnion(block.marks.map { $0.index })
+    completedBlends += block.events.filter { $0["type"] as? String == "transitionEnd" }.count
     if block.done { break }
 }
-precondition(upgradedIndexes.contains(2) && upgraded.trackCount == 3)
+precondition(upgradedIndexes.contains(2) && upgraded.trackCount == 3 && completedBlends == 2)
+// Two rendered blocks overtake a plan made at the old horizon. A fresh plan
+// for the same pair must still be accepted without recreating this renderer.
+let delayed = try NativeQueueRenderer(folder: directory, config: configs[0])
+var retry = rawTracks[1], candidate = retry["transition"] as! [String: Any]
+candidate["triggerFrame"] = delayed.transitionHorizonFrame + 3840
+retry["transition"] = candidate
+_ = try delayed.render()
+_ = try delayed.render()
+let declined = try delayed.upgrade(index: 1, track: retry)
+precondition(!declined)
+candidate["triggerFrame"] = delayed.transitionHorizonFrame + 20640
+retry["transition"] = candidate
+let replanned = try delayed.upgrade(index: 1, track: retry)
+precondition(replanned && delayed.trackCount == 3)
 print("Native future plan upgrade: render horizon and three-track tail preserved")
 
 // Drive the play clock with the actual renderer marks. The fixture exposes only

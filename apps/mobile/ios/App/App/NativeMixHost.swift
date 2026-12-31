@@ -1519,11 +1519,12 @@ final class NativeMixHost {
             }
         }
     }
-    private func triggerMixNow(style: String?, commandId: String = UUID().uuidString, completion: @escaping Reply) {
+    private func triggerMixNow(style: String?, commandId: String = UUID().uuidString,
+                               retryLate: Bool = true, completion: @escaping Reply) {
         guard folder != nil, !failed, !preparing,
               tracks.indices.contains(index), tracks.indices.contains(index + 1),
               available(index + 1), blend == nil,
-              !(renderer?.isTransitionOrPromotionActive == true) else {
+              let renderer, !renderer.isTransitionOrPromotionActive else {
             MoraPlaybackJournal.record("native.mix.applied", ["id": commandId, "outcome": "rejected"])
             reply(completion, .failure(Failure.invalid))
             return
@@ -1551,7 +1552,8 @@ final class NativeMixHost {
         let nextTrack = tracks[index + 1]
         let currentEntryId = currentTrack["entryId"] as? String ?? ""
         let nextEntryId = nextTrack["entryId"] as? String ?? ""
-        let horizon = max(position, (renderer?.currentSourceHorizon ?? position) + 0.35)
+        // On a late result allow two more 8192-frame blocks at 48 kHz.
+        let horizon = max(position, renderer.transitionHorizonFrame / sr) + (retryLate ? 0 : 0.35)
         let sampleRate = sr
         let manifestItems = knownManifest?["items"] as? [[String: Any]] ?? []
         let prevMeta = knownManifest?["previous"] as? [String: Any]
@@ -1590,6 +1592,7 @@ final class NativeMixHost {
             guard let self else { return }
             self.work.async {
                 do {
+                    self.updatePosition()
                     guard self.folder != nil, !self.failed, !self.preparing,
                           self.epoch == expectedEpoch, self.index == expectedIndex,
                           self.controlRevision == expectedControl, self.analysisWorker === expectedAnalysis,
@@ -1615,13 +1618,17 @@ final class NativeMixHost {
                     updated["plan"] = planned["plan"]
                     updated["transition"] = transition
                     let checked = try self.validated([updated], from: expectedIndex + 1)[0]
+                    guard let live = self.renderer else { throw Failure.invalid }
+                    guard try live.upgrade(index: expectedIndex + 1, track: checked) else {
+                        // A late plan must not flush the playing graph or replace
+                        // its existing transition. Retry this pair at most once.
+                        guard retryLate, trigger.doubleValue <= live.transitionHorizonFrame else { throw Failure.invalid }
+                        self.triggerMixNow(style: style, commandId: commandId, retryLate: false, completion: completion)
+                        return
+                    }
                     self.tracks[expectedIndex + 1] = checked
                     self.config["tracks"] = self.tracks
-                    if let renderer = self.renderer, (try? renderer.upgrade(index: expectedIndex + 1, track: checked)) == true {
-                        self.publish("mixnow")
-                    } else {
-                        try self.select(index: expectedIndex, position: self.position, playing: self.wantsPlaying)
-                    }
+                    self.publish("mixnow")
                     MoraPlaybackJournal.record("native.mix.applied", ["id": commandId, "outcome": "accepted"])
                     self.reply(completion, .success(self.snapshot))
                 } catch {

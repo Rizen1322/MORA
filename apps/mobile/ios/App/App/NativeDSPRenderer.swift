@@ -2669,6 +2669,7 @@ final class NativeQueueRenderer {
     private let block = FBuf(128, 0), blockR = FBuf(128, 0)
     var trackCount: Int { tracks.count }
     var currentSourceHorizon: Double { core.decks[current % 2].position() / sampleRate }
+    var transitionHorizonFrame: Double { core.decks[current % 2].position() + sampleRate * 0.35 }
     var isTransitionOrPromotionActive: Bool { core.isTransitionActive || promote || advance || endedLast || core.main != current % 2 }
 
     init(folder: URL, config: [String: Any]) throws {
@@ -2766,7 +2767,7 @@ final class NativeQueueRenderer {
         if index == current + 1 {
             guard !core.isTransitionActive, !promote, !advance, !endedLast, core.main == current % 2 else { return false }
             if let plan = next.transition,
-               plan.triggerFrame <= core.decks[current % 2].position() + sampleRate * 0.35 { return false }
+               plan.triggerFrame <= transitionHorizonFrame { return false }
             try installNext(next)
         }
         tracks[index] = next
