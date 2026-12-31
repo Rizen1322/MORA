@@ -284,4 +284,39 @@ func verifyCredentialSharing() async {
 }
 await verifyCredentialSharing()
 
+func verifyHomeTracks() async throws {
+    let calls = CatalogCallLog()
+    let client = NativeYandexCatalog(credentialsLoader: { ("local", "https://catalog.invalid") }, fetch: { request, _ in
+        let path = request.url!.path
+        calls.append(("GET", path, ""))
+        let data: Any
+        switch path {
+        case "/account/status": data = ["account": ["uid": 7]]
+        case "/users/7/likes/tracks": data = ["library": ["tracks": (1...14).map { ["id": $0] }]]
+        case "/tracks":
+            let tracks: [[String: Any]] = (1...14).map { i in
+                ["id": i, "title": "Track \(i)", "artists": [["id": i, "name": "Synthetic artist"]]]
+            }
+            data = tracks
+        default:
+            let id = Int(path.split(separator: "/")[1])!
+            check((1...8).contains(id), "photos follow shelf order")
+            data = ["artist": ["id": id, "name": "Synthetic artist", "cover": ["uri": "avatars.yandex.net/get-music/%%"]]]
+        }
+        return (200, jsonData(["result": data]))
+    })
+    let items = try await client.homeTracks()
+    check(items.count == 14 && calls.count == 3, "Home strip loads only account, likes and metadata")
+    _ = try await client.homeTracks()
+    check(calls.count == 3, "warm feed avoids refetch")
+    let full = try await client.home()
+    let artists = full["artists"] as! [[String: Any]]
+    check(artists.prefix(8).allSatisfy { $0["imageUrl"] != nil }, "search still gets artist portraits")
+    check(calls.count == 11, "search shares Home metadata and fetches at most eight portraits")
+    _ = try await client.home()
+    _ = try await client.homeTracks()
+    check(calls.count == 11, "warm Home and search share the same data")
+}
+try await verifyHomeTracks()
+
 print("Native Yandex catalog: search, home, artist/album pagination, HTML stripping, image security and 401 refresh passed")

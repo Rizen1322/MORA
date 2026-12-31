@@ -192,7 +192,24 @@ final class NativeYandexCatalog {
         return page["items"] as? [[String: Any]] ?? []
     }
 
+    /// The Home strip only renders tracks. Search also renders artist portraits.
+    /// Share the underlying likes page without delaying Home for up to eight
+    /// independent artist lookups.
+    func homeTracks() async throws -> [[String: Any]] {
+        let page = try await homePage()
+        return page["tracks"] as? [[String: Any]] ?? []
+    }
+
     func home() async throws -> [String: Any] {
+        try await cached("home:search") { _ in
+            var page = try await self.homePage()
+            let artists = page["artists"] as? [[String: Any]] ?? []
+            page["artists"] = await self.enrichArtistPhotos(artists)
+            return page
+        }
+    }
+
+    private func homePage() async throws -> [String: Any] {
         try await cached("home") { apiBase in
             let uid: String
             if let cachedUid = self.locked({ self.creds?.uid }) {
@@ -242,7 +259,6 @@ final class NativeYandexCatalog {
                     }
                 }
             }
-            artists = await self.enrichArtistPhotos(artists)
             return [
                 "query": "",
                 "tracks": tracks,
@@ -256,7 +272,8 @@ final class NativeYandexCatalog {
     }
 
     func artistPhotos(ids: [String]) async -> [String: String] {
-        let cleanIds = Array(Set(ids.compactMap(Self.numericId))).prefix(8)
+        var seen = Set<String>()
+        let cleanIds = ids.compactMap(Self.numericId).filter { seen.insert($0).inserted }.prefix(8)
         guard !cleanIds.isEmpty else { return [:] }
         return await withTaskGroup(of: (String, String?).self) { group in
             for id in cleanIds {

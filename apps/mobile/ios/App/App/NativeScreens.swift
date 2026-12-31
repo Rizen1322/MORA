@@ -946,8 +946,7 @@ private struct MoraDiscovery: View {
                 do {
                     if catalog == "yandex" {
                         guard store.ui.wave.yandex, let client = store.catalog.yandex else { throw URLError(.userAuthenticationRequired) }
-                        let home = try await client.home()
-                        batches[catalog] = home["tracks"] as? [[String: Any]]
+                        batches[catalog] = try await client.homeTracks()
                     } else {
                         let result = try await NativeServerApp.request("GET", "/api/search/\(catalog)?q=\(encoded)", timeout: 15)
                         batches[catalog] = result["items"] as? [[String: Any]]
