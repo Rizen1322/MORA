@@ -382,7 +382,7 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         }
     }
     NativeServerApp.fixture = { path, body in
-        if path == "/api/queue", body.isEmpty {
+        if (path == "/api/queue" || path == "/api/queue?native=1"), body.isEmpty {
             return ["items": ["removed"].map { ["entryId": $0, "trackId": $0] } +
                         ids.map { ["entryId": "q-" + $0, "trackId": $0] },
                     "index": 2, "position": 11.25, "context": ["type": "library", "id": "downloads", "label": "Загрузки"]]
@@ -480,6 +480,50 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
 
     switch scenario {
     #if !MORA_BASELINE
+    case "empty-restore":
+        host.active = false
+        var reads = 0
+        NativeServerApp.fixture = { path, _ in
+            reads += 1
+            // Embedded server returns JSON null to legacy callers, {} for native.
+            guard path == "/api/queue?native=1" else { throw URLError(.cannotParseResponse) }
+            return [:]
+        }
+        await queue.restoreSavedQueueIfNeeded()
+        await queue.restoreSavedQueueIfNeeded()
+        print("empty queue reads=\(reads)")
+        return reads == 1 && queue.entries.isEmpty && host.starts.isEmpty
+    case "large-save", "large-shuffle":
+        let list = (0..<6_010).map { "item-\($0)" }, provider = NativeServerApp.fixture!
+        var saved: [String: Any] = [:]
+        NativeServerApp.fixture = { path, body in
+            if path == "/api/queue", !body.isEmpty { saved = body; return [:] }
+            return try await provider(path, body)
+        }
+        let selection = NativeQueueController.Context(type: "album", id: nil, label: "Large")
+        let shuffled = scenario == "large-shuffle"
+        if shuffled { try await queue.setMode("shuffle") }
+        try await queue.play(trackIds: list, at: 5_020, context: selection, startPosition: 27)
+        if shuffled {
+            let jump = queue.entries[5_020]
+            try await queue.editQueue(action: "jump", entryId: jump.entryId)
+            host.snapshot["position"] = 27.5
+            queue.saveCurrentPosition()
+        }
+        let expectedPosition = shuffled ? 27.5 : 27
+        try await wait { saved["position"] as? Double == expectedPosition }
+        guard let items = saved["items"] as? [[String: Any]], items.count == 5_000,
+              let at = saved["index"] as? Int, items.indices.contains(at), items.indices.contains(at+1),
+              items[at]["entryId"] as? String == queue.currentEntry?.entryId,
+              items[at+1]["entryId"] as? String == queue.entries[5_021].entryId,
+              saved["position"] as? Double == expectedPosition else { return false }
+        if shuffled {
+            let ids = Dictionary(uniqueKeysWithValues: queue.entries.map { ($0.trackId, $0.entryId) })
+            let visible = Set(items.compactMap { $0["trackId"] as? String })
+            let expectedOrder = list.filter { visible.contains($0) }.compactMap { ids[$0] }
+            guard saved["unshuffledEntryIds"] as? [String] == expectedOrder else { return false }
+        }
+        return true
     case "mixed-prepared", "mixed-retry", "mixed-lost", "mixed-failure":
         try await queue.startWave(source: "yandex", offline: false)
         try await wait { host.prepared.count == 3 }

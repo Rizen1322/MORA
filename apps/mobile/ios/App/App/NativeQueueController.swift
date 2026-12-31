@@ -912,7 +912,7 @@ import Foundation
         restoringQueue = true
         defer { restoringQueue = false }
         let revision = self.revision
-        guard let saved = try? await NativeServerApp.request("GET", "/api/queue", body: nil),
+        guard let saved = try? await NativeServerApp.request("GET", "/api/queue?native=1", body: nil),
               entries.isEmpty, !NativeMixHost.shared.active, self.revision == revision else { return }
         didRestoreQueue = true
         guard let rawItems = saved["items"] as? [[String: Any]], !rawItems.isEmpty else { return }
@@ -2701,7 +2701,12 @@ import Foundation
     }
 
     private func saveQueueState(position: Double? = nil) {
-        let items: [[String: Any]] = entries.prefix(5000).map { [
+        // The embedded store accepts at most 5,000 items. Keep the current entry
+        // and its neighbours together; never attach its position to a clamped ID.
+        let limit = 5_000
+        let first = min(max(0, entries.count - limit), max(0, index - limit / 2))
+        let window = entries.dropFirst(first).prefix(limit)
+        let items: [[String: Any]] = window.map { [
             "entryId": $0.entryId,
             "trackId": $0.trackId,
             "origin": isWave ? "wave" : "user",
@@ -2720,7 +2725,7 @@ import Foundation
             : max(0.0, restoredPosition))
         var body: [String: Any] = [
             "items": items,
-            "index": max(0, min(items.count - 1, index)),
+            "index": max(0, min(items.count - 1, index - first)),
             "position": currentPos,
             "context": ctx,
             "shuffle": shuffle,
@@ -2729,7 +2734,7 @@ import Foundation
             "waveOfflineOnly": waveOfflineOnly,
         ]
         if let originalOrder {
-            body["unshuffledEntryIds"] = NativeMixTimeline.restoredOrder(originalOrder, available: entries.prefix(5000).map(\.entryId))
+            body["unshuffledEntryIds"] = NativeMixTimeline.restoredOrder(originalOrder, available: window.map(\.entryId))
         }
         Task { _ = try? await NativeServerApp.request("PUT", "/api/queue", body: body) }
     }
