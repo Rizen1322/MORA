@@ -27,12 +27,16 @@ assert(job.state == .queued)
 job.receivedBytes = 400
 assert(job.progress == 0.4)
 assert(job.eta(elapsed: 4) == 6)
+precondition(job.receiving && job.canRestore && job.accepts("pause") && !job.accepts("resume"))
 job.apply("pause")
 assert(job.state == .paused)
+precondition(!job.receiving && job.canRestore && !job.accepts("pause") && job.accepts("resume"))
 job.apply("resume")
 assert(job.state == .queued)
+precondition(!job.accepts("resume") && !job.accepts("retry"))
 job.apply("cancel")
 assert(job.state == .cancelled)
+precondition(!job.canRestore && !job.receiving && !job.accepts("cancel"))
 job.apply("resume")
 assert(job.state == .cancelled)
 let encoded = try JSONEncoder().encode([job])
@@ -53,8 +57,10 @@ assert(NativeDownloadJob.Transfer(sourceKind: "direct", supportsBackground: fals
 var completion = NativeDownloadJob(trackId: "two", title: "Трек", artist: "", album: "", duration: 180, expectedBytes: 1000)
 completion.state = .downloading
 completion.finish(.failure(CocoaError(.fileWriteOutOfSpace)))
+precondition(!completion.canRestore && completion.accepts("retry") && !completion.accepts("resume"))
 assert(completion.state == .failed && completion.error != nil, "A successful transfer that cannot be saved is retryable")
 completion.finish(.success(1100))
+precondition(!completion.canRestore && !completion.receiving && !completion.accepts("retry"))
 assert(completion.state == .done && completion.progress == 1 && completion.receivedBytes == 1100 && completion.error == nil)
 
 @MainActor func checkBatch(automatic: Bool) async throws {

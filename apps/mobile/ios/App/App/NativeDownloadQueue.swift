@@ -72,8 +72,21 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
         guard receivedBytes > 0, expectedBytes >= receivedBytes, elapsed > 0 else { return nil }
         return Double(expectedBytes - receivedBytes) * elapsed / Double(receivedBytes)
     }
+    var receiving: Bool { state == .queued || state == .downloading }
+    var canRestore: Bool { receiving || state == .paused }
+
+    func accepts(_ action: String) -> Bool {
+        switch action {
+        case "pause": return receiving
+        case "resume": return state == .paused
+        case "retry": return state == .paused || state == .failed
+        case "cancel": return canRestore || state == .failed
+        default: return false
+        }
+    }
+
     mutating func apply(_ action: String) {
-        guard state != .done && state != .cancelled else { return }
+        guard accepts(action) else { return }
         switch action {
         case "pause": state = .paused
         case "resume", "retry": state = .queued; error = nil

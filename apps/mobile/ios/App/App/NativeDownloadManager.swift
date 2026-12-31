@@ -10,6 +10,7 @@ import Network
     }
     private(set) var jobs: [NativeDownloadJob] = []
     private var tasks: [String: URLSessionDownloadTask] = [:]
+    private var restoring = Set<String>()
     private var resolving: [String: UUID] = [:]
     private var started: [String: Date] = [:]
     private var readyFiles: [String: URL] = [:]
@@ -76,16 +77,21 @@ import Network
             }
         }
         rebuildReadyFilesCache()
+        restoring = Set(jobs.lazy.filter(\.canRestore).map(\.id))
         session.getAllTasks { tasks in
             DispatchQueue.main.async {
                 for case let task as URLSessionDownloadTask in tasks {
-                    if let id = task.taskDescription, self.jobs.contains(where: { $0.id == id }) { self.tasks[id] = task }
-                    else { task.cancel() }
+                    if let id = task.taskDescription, self.tasks[id] === task { continue }
+                    guard task.state == .running || task.state == .suspended,
+                          self.index(for: task) != nil else { task.cancel(); continue }
                 }
-                for i in self.jobs.indices where [.downloading, .queued].contains(self.jobs[i].state) && self.tasks[self.jobs[i].id] == nil {
+                // A callback may already have consumed a restored ID or
+                // installed a replacement since getAllTasks took its snapshot.
+                for i in self.jobs.indices where self.restoring.contains(self.jobs[i].id) && self.jobs[i].receiving {
                     self.jobs[i].state = .failed
                     self.jobs[i].error = "Загрузка прервана. Откройте MORA и нажмите «Повторить»"
                 }
+                self.restoring.removeAll()
                 self.publish(force: true)
             }
         }
@@ -93,6 +99,19 @@ import Network
             DispatchQueue.main.async { self.wifi = path.status == .satisfied && path.usesInterfaceType(.wifi) }
         }
         network.start(queue: DispatchQueue(label: "ru.mora.download-network"))
+    }
+
+    /// Background delegate events may precede getAllTasks. Only persisted,
+    /// live jobs can claim a missing binding, and only once per launch.
+    private func index(for task: URLSessionTask) -> Int? {
+        guard let id = task.taskDescription, let i = jobs.firstIndex(where: { $0.id == id }) else { return nil }
+        if let bound = tasks[id] { return bound === task ? i : nil }
+        guard restoring.remove(id) != nil, jobs[i].canRestore, let download = task as? URLSessionDownloadTask else { return nil }
+        tasks[id] = download
+        if jobs[i].state == .paused {
+            if task.state == .running { task.suspend() }
+        } else if task.state == .suspended { task.resume() }
+        return i
     }
 
     func handleEvents(_ handler: @escaping () -> Void) { completion = handler; _ = session }
@@ -172,7 +191,8 @@ import Network
     }
 
     private func needsDownload(_ id: String) -> Bool {
-        resolving[id] == nil && pendingAdds[id] == nil && localFile(id) == nil && !jobs.contains { $0.trackId == id && tasks[$0.id] != nil }
+        resolving[id] == nil && pendingAdds[id] == nil && localFile(id) == nil &&
+            !jobs.contains { $0.trackId == id && (tasks[$0.id] != nil || restoring.contains($0.id)) }
     }
 
     private func enqueue(trackId: String, album: String, batch: NativeDownloadBatch?, automatic: Bool) async throws -> Bool {
@@ -216,7 +236,7 @@ import Network
         guard pendingAdds[trackId] == nil else { throw CancellationError() }
         guard let root = Self.root, !trackId.isEmpty, trackId.utf8.count <= 512, duration.isFinite, duration > 0, duration <= 86400,
               request.url?.scheme == "https", request.url?.user == nil, request.url?.password == nil else { throw failure("Источник фоновой загрузки недоступен") }
-        if let existing = jobs.first(where: { $0.trackId == trackId && (tasks[$0.id] != nil || ($0.state == .done && localFile(trackId) != nil)) }) { return existing }
+        if let existing = jobs.first(where: { $0.trackId == trackId && (tasks[$0.id] != nil || restoring.contains($0.id) || ($0.state == .done && localFile(trackId) != nil)) }) { return existing }
         let available = max(0, limit)
         serverAvailableBytes = available
         UserDefaults.standard.set(available, forKey: "mora.downloads.serverAvailableBytes")
@@ -263,8 +283,13 @@ import Network
     }
     func action(_ id: String, _ action: String) throws {
         guard let i = jobs.firstIndex(where: { $0.id == id }), ["pause", "resume", "retry", "cancel"].contains(action) else { throw failure("Загрузка не найдена") }
-        if action == "pause" { tasks[id]?.suspend() }
-        if action == "cancel" { tasks.removeValue(forKey: id)?.cancel() }
+        guard jobs[i].accepts(action) else { return }
+        if action == "pause" { tasks[id]?.suspend(); started[id] = nil }
+        if action == "cancel" {
+            restoring.remove(id)
+            started[id] = nil
+            tasks.removeValue(forKey: id)?.cancel()
+        }
         if action == "resume" || action == "retry" {
             guard let task = tasks[id] else { throw failure("Откройте MORA и добавьте трек повторно — адрес загрузки нужно обновить") }
             task.resume()
@@ -274,11 +299,13 @@ import Network
     }
     /// Retries a live background download task, or re-resolves a fresh signed URL if the task expired across restarts.
     func retryOrRefresh(_ id: String) async throws {
+        guard !restoring.contains(id) else { throw failure("Системная очередь загрузок ещё восстанавливается") }
         if tasks[id] != nil {
             try action(id, "retry")
             return
         }
         guard let job = jobs.first(where: { $0.id == id }) else { throw failure("Загрузка не найдена") }
+        guard job.accepts("retry") else { return }
         try await enqueue(trackId: job.trackId, album: job.album)
         if jobs.contains(where: { $0.id == id && $0.state != .cancelled }) {
             try? action(id, "cancel")
@@ -393,6 +420,8 @@ import Network
         if pendingAdds.removeValue(forKey: trackId) != nil { insertions.queueChanged() }
         resolving[trackId] = nil
         for job in jobs where job.trackId == trackId {
+            restoring.remove(job.id)
+            started[job.id] = nil
             tasks.removeValue(forKey: job.id)?.cancel()
             let file = root.appendingPathComponent(job.id + ".media")
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
@@ -462,7 +491,8 @@ import Network
     }
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         DispatchQueue.main.async {
-            guard let id = downloadTask.taskDescription, self.tasks[id] === downloadTask, let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
+            guard let id = downloadTask.taskDescription, let i = self.index(for: downloadTask),
+                  self.jobs[i].receiving, totalBytesWritten >= 0 else { return }
             if totalBytesExpectedToWrite > NativeDownloadJob.maximumBytes || totalBytesWritten > NativeDownloadJob.maximumBytes {
                 self.tasks.removeValue(forKey: id)?.cancel()
                 self.started[id] = nil
@@ -470,15 +500,21 @@ import Network
                 self.publish(force: true)
                 return
             }
+            if self.started[id] == nil { self.started[id] = .now }
             let prevBytes = self.jobs[i].receivedBytes
+            let sizeChanged = totalBytesExpectedToWrite > 0 && self.jobs[i].expectedBytes != totalBytesExpectedToWrite
             self.jobs[i].receivedBytes = totalBytesWritten
             if totalBytesExpectedToWrite > 0 { self.jobs[i].expectedBytes = totalBytesExpectedToWrite }
             self.jobs[i].state = .downloading
             let expected = max(1, self.jobs[i].expectedBytes)
             let deltaFraction = Double(totalBytesWritten - prevBytes) / Double(expected)
-            guard totalBytesWritten == expected || deltaFraction >= 0.02 || Date().timeIntervalSince(self.lastSave) >= 0.5 else { return }
+            guard sizeChanged || totalBytesWritten == expected || deltaFraction >= 0.02 || Date().timeIntervalSince(self.lastSave) >= 0.5 else { return }
             if self.occupiedBytes() > self.cacheBudget {
-                self.jobs[i].state = .failed; self.jobs[i].error = "Превышен лимит кэша"; self.tasks.removeValue(forKey: id)?.cancel()
+                self.jobs[i].finish(.failure(self.failure("Превышен лимит кэша")))
+                self.tasks.removeValue(forKey: id)?.cancel()
+                self.started[id] = nil
+                self.publish(force: true)
+                return
             }
             self.publish()
         }
@@ -493,8 +529,13 @@ import Network
         DispatchQueue.main.async {
             let temporaryFile = try? staged.get()
             defer { if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) } }
-            guard let id = downloadTask.taskDescription, self.tasks[id] === downloadTask,
-                  let job = self.jobs.first(where: { $0.id == id }) else { return }
+            guard let id = downloadTask.taskDescription, let index = self.index(for: downloadTask),
+                  self.jobs[index].canRestore else { return }
+            let job = self.jobs[index]
+            // A completed task must not shadow a retry, even when its
+            // didCompleteWithError callback arrives after the replacement.
+            self.tasks[id] = nil
+            self.started[id] = nil
             do {
                 let file = try staged.get()
                 guard let response = downloadTask.response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
@@ -546,9 +587,15 @@ import Network
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         DispatchQueue.main.async {
-            guard let id = task.taskDescription, self.tasks[id] === task, let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
-            self.tasks.removeValue(forKey: id)
-            guard ![.cancelled, .done, .failed, .paused].contains(self.jobs[i].state) else { return }
+            guard let id = task.taskDescription, let i = self.index(for: task) else { return }
+            self.tasks[id] = nil
+            self.started[id] = nil
+            if self.jobs[i].state == .paused {
+                self.jobs[i].finish(.failure(self.failure("Загрузка прервана. Нажмите «Повторить»")))
+                self.publish(force: true)
+                return
+            }
+            guard self.jobs[i].receiving else { return }
             guard let error else {
                 self.jobs[i].finish(.failure(self.failure("Не удалось сохранить файл загрузки")))
                 self.publish(force: true)
@@ -579,8 +626,11 @@ import Network
     }
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         DispatchQueue.main.async {
-            self.io.sync {} // Wait for snapshots enqueued by the preceding delegate callbacks.
-            let handler = self.completion; self.completion = nil; handler?()
+            let handler = self.completion
+            self.completion = nil
+            // Drain snapshots in the same order as the delegate events without
+            // blocking the UI or taking a handler registered for a later batch.
+            self.io.async { DispatchQueue.main.async { handler?() } }
         }
     }
 }
