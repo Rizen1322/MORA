@@ -46,6 +46,7 @@ struct NativeDownloadsState {
         private(set) var seen = Set<String>()
         private(set) var ids: [String] = []
         private var sawSaved = false, sawQueued = false
+        private var recordings = Set<String>()
         var remaining: Int { limit - ids.count }
 
         init(saved: Set<String>, jobs: [Job], limit: Int = 20) {
@@ -56,9 +57,10 @@ struct NativeDownloadsState {
 
         mutating func include(_ id: String, track: NativeTrack?) {
             guard remaining > 0, !id.isEmpty, id.utf8.count <= 512, seen.insert(id).inserted else { return }
-            if saved.contains(id) || track?.offline == true { sawSaved = true; return }
-            if queued.contains(id) { sawQueued = true; return }
-            guard track?.ok != false else { return }
+            let recording = track?.binding ?? id
+            if saved.contains(recording) || track?.pinned == true || track?.offline == true { sawSaved = true; return }
+            if queued.contains(recording) || queued.contains(id) { sawQueued = true; return }
+            guard track?.ok != false, recordings.insert(recording).inserted else { return }
             ids.append(id)
         }
 

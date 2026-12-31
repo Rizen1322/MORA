@@ -106,6 +106,7 @@ import Foundation
         manifest["items"] = batch.compactMap { entry -> [String: Any]? in
             guard let recording = recordings[entry.trackId], recording == recordingID(entry.trackId) else { return nil }
             if let row = byEntry[entry.entryId], row["trackId"] as? String == entry.trackId,
+               (row["recordingId"] as? String ?? recording) == recording,
                let source = row["source"] as? [String: Any], let kind = source["kind"] as? String,
                kind != "unavailable", (!offline && !available.contains(entry.trackId) || kind == "upload"),
                kind != "upload" || (source["trackId"] as? String ?? entry.trackId) == recording {

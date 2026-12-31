@@ -20,6 +20,7 @@ it('hands off the whole known queue rather than just the next two songs, preserv
   expect(manifest.items.map(t => t.entryId)).toEqual(entries.map(e => e.entryId));
   expect(resolve).toHaveBeenCalledTimes(8);
   expect(manifest.items.every(t => t.source.kind === 'direct')).toBe(true);
+  expect(manifest.items.map(t => t.recordingId)).toEqual(entries.map(e => e.trackId));
   expect(manifest.feedback).toEqual({ version: 'listener-test', features: {} });
 });
 it('rejects malformed queue file keys before querying any provider', async () => {
@@ -148,7 +149,7 @@ it('replaces audio while keeping the original title, artist and artwork', async 
   services.lib.sources = vi.fn((id: string) => [{ kind: 'remote', provider: 'test', external_id: id,
     meta: JSON.stringify({ coverUrl: id === 'original' ? 'https://covers.test/original.jpg' : 'https://covers.test/remix.jpg' }) }]) as any;
   const manifest = await nativeSources(services, [{ trackId: 'original', entryId: 'entry', file: 1 }], 'original');
-  expect(manifest.items[0]).toMatchObject({ trackId: 'original', title: 'Original title', artist: 'Original artist', duration: 240, coverUrl: 'https://covers.test/original.jpg', source: { url: 'https://audio.test/new.mp3' } });
+  expect(manifest.items[0]).toMatchObject({ trackId: 'original', recordingId: 'replacement', title: 'Original title', artist: 'Original artist', duration: 240, coverUrl: 'https://covers.test/original.jpg', source: { url: 'https://audio.test/new.mp3' } });
 });
 it('hands off a bound local recording by its virtual server path', async () => {
   const resolve = vi.fn(async () => { throw Error('must stay offline'); });
@@ -160,7 +161,7 @@ it('hands off a bound local recording by its virtual server path', async () => {
   const stat = vi.spyOn(fs.promises, 'stat').mockResolvedValue({ isFile: () => true } as any);
   try {
     const manifest = await nativeSources(services, [{ trackId: 'original', entryId: 'entry', file: 7 }], 'original', ['original']);
-    expect(manifest.items[0]).toMatchObject({ trackId: 'original', title: 'Original', duration: 240,
+    expect(manifest.items[0]).toMatchObject({ trackId: 'original', recordingId: 'replacement', title: 'Original', duration: 240,
       source: { kind: 'upload', trackId: 'replacement', serverPath: '/data/library/song.mp3' } });
     expect(resolve).not.toHaveBeenCalled();
   } finally { stat.mockRestore(); }

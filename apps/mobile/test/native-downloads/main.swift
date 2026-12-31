@@ -63,4 +63,13 @@ other.include("bad", track: NativeTrack(["id":"bad", "ok":false]))
 precondition(other.existingNotice == nil && other.remaining == 1)
 other.include("on-device", track: NativeTrack(["id":"on-device", "offline":true]))
 precondition(other.ids.isEmpty && other.existingNotice != nil)
+let relinked = NativeTrack(["id": "native-done", "binding": "alternate"])!
+var alternate = stateForBatch.selection(in: [relinked])
+alternate.include(relinked.id, track: relinked)
+alternate.include("alternate", track: nil)
+precondition(alternate.ids == ["native-done"] && alternate.existingNotice == nil)
+let usesReady = NativeTrack(["id": "other", "binding": "native-done"])!
+var available = stateForBatch.selection(in: [usesReady])
+available.include(usesReady.id, track: usesReady)
+precondition(available.ids.isEmpty && available.existingNotice != nil)
 print("Native downloads state checks passed")

@@ -132,7 +132,7 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
           if (saved?.recipe && saved.toId === entry.trackId) phraseTransition = { fromTrackId: saved.fromId, fromEntryId: entry.fromEntryId, recipe: saved.recipe };
         } catch { /* Reordered or stale edges use the normal planner. */ }
       }
-      items[index] = { ...entry, title: identity.title, artist: identity.artist, duration: track.duration,
+      items[index] = { ...entry, recordingId: track.id, title: identity.title, artist: identity.artist, duration: track.duration,
         genre: track.genre || undefined, album: identity.album, albumArtist: identity.album_artist || identity.artist,
         trackNo: identity.track_no, discNo: identity.disc_no,
         mixingAllowed: s.lib.mixingPolicy.get(track.provider) === true, source,

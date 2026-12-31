@@ -10,6 +10,8 @@ export type NativeMediaSource =
   | { kind: 'local'; file: number };
 export interface NativePreparationItem {
   trackId: string;
+  /** File identity, distinct from the library song for an alternate recording. */
+  recordingId?: string;
   entryId: string;
   file: number;
   title: string;

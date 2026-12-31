@@ -775,7 +775,10 @@ enum NativeServer {
         guard path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
               var row = rows.first, row["trackId"] as? String == identity else { return try await provider(path, body) }
         offered = body["nativeFiles"] as? [String] ?? []
-        if changed {
+        if scenario == "bound-foreign" {
+            row["recordingId"] = "wrong"
+            row["source"] = ["kind": "fixture"]
+        } else if changed {
             store.byId[identity] = NativeTrack(["id": identity, "binding": asset])
             row["source"] = ["kind": "upload", "trackId": identity]
         } else if scenario == "bound-old" {
@@ -1031,7 +1034,7 @@ enum NativeServer {
         return try await checkTrackRadio(scenario, queue)
     case "smart-replace", "smart-failed", "smart-empty", "smart-update", "smart-joined", "smart-offline", "smart-rehit":
         return try await checkSmartPrefetch(scenario, queue)
-    case "bound-old", "bound-unavailable", "bound-current", "bound-manifest", "bound-direct", "bound-changed", "bound-wave", "bound-orphan", "bound-same":
+    case "bound-foreign", "bound-old", "bound-unavailable", "bound-current", "bound-manifest", "bound-direct", "bound-changed", "bound-wave", "bound-orphan", "bound-same":
         return try await checkRecordingSelection(scenario, queue)
     case "local-search", "local-album", "local-orphan", "local-remote", "local-expired", "local-binding", "local-index", "local-mismatch", "local-retune", "local-damaged", "local-pinned":
         return try await checkLocalCatalog(scenario, queue)

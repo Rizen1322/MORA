@@ -191,38 +191,54 @@ import Network
     }
 
     private func enqueue(trackId: String, album: String, batch: NativeDownloadBatch?, automatic: Bool) async throws -> Bool {
-        guard needsDownload(trackId) else { return false }
+        // The queue keeps the song identity. One recording must have just one
+        // transfer even if both the song and its alternative were selected.
+        func selected() -> String { NativeShellStore.shared?.byId[trackId]?.binding ?? trackId }
+        let recording = selected()
+        guard needsDownload(recording), batch?.active.contains(recording) != true else { return false }
         let token = UUID()
-        resolving[trackId] = token
-        defer { if resolving[trackId] == token { resolving[trackId] = nil } }
+        resolving[recording] = token
+        defer { if resolving[recording] == token { resolving[recording] = nil } }
+        func verify() throws {
+            try Task.checkCancellation()
+            guard resolving[recording] == token else { throw CancellationError() }
+            guard selected() == recording else { throw failure("Запись изменилась. Повторите загрузку.") }
+        }
         if Self.root != nil {
             let response = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
                 "entries": [["trackId": trackId, "entryId": UUID().uuidString, "file": 0]], "previousId": trackId])
-            if let item = (response["items"] as? [[String: Any]])?.first,
-               let source = item["source"] as? [String: Any],
+            try verify()
+            let first = (response["items"] as? [[String: Any]])?.first
+            if let first {
+                guard (first["trackId"] as? String ?? trackId) == trackId,
+                      (first["recordingId"] as? String ?? trackId) == recording else {
+                    throw failure("Запись изменилась. Повторите загрузку.")
+                }
+            }
+            if let item = first, let source = item["source"] as? [String: Any],
                NativeDownloadJob.Transfer(sourceKind: source["kind"] as? String, supportsBackground: true) == .background,
                // A restored recording cannot be duration-checked by a background URLSession task.
                // It goes through the app's verified server download instead, which falls back to
                // the normal stream if the file does not match the catalog duration.
                ((source["substitutes"] as? [String])?.isEmpty ?? true) {
                 let checked = batch?.expired == false ? batch : try await checkDownloads()
-                guard let checked, !checked.active.contains(trackId) else { return false }
+                guard let checked, !checked.active.contains(trackId), !checked.active.contains(recording) else { return false }
                 let ticket = NativePreparationTicket()
                 let request = try await withTaskCancellationHandler {
                     try await NativeMediaLoader(http: NativeMediaHTTP.sharedHTTPS).backgroundRequest(source, ticket: ticket)
                 } onCancel: { ticket.cancel() }
                 let current = checked.expired ? try await checkDownloads() : checked
-                try Task.checkCancellation()
-                guard resolving[trackId] == token else { throw CancellationError() }
-                guard let current, !current.active.contains(trackId) else { return false }
-                _ = try await add(trackId: trackId, title: item["title"] as? String ?? "Трек", artist: item["artist"] as? String ?? "",
-                            album: album, duration: (item["duration"] as? NSNumber)?.doubleValue ?? 0,
-                            request: request, limit: current.limit, automatic: automatic)
+                try verify()
+                guard let current, !current.active.contains(trackId), !current.active.contains(recording) else { return false }
+                let asset = recording == trackId ? nil : NativeShellStore.shared?.byId[recording]
+                _ = try await add(trackId: recording, title: asset?.title ?? item["title"] as? String ?? "Трек",
+                                  artist: asset?.artist ?? item["artist"] as? String ?? "",
+                                  album: asset?.album ?? album, duration: (item["duration"] as? NSNumber)?.doubleValue ?? 0,
+                                  request: request, limit: current.limit, automatic: automatic)
                 return true
             }
         }
-        try Task.checkCancellation()
-        guard resolving[trackId] == token else { throw CancellationError() }
+        try verify()
         _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": trackId])
         return true
     }
@@ -358,6 +374,7 @@ import Network
                 for track in store.liked.prefix(keepLikes) { pinned.insert(track.id) }
             }
             for track in store.library where track.pinned { pinned.insert(track.id) }
+            pinned.formUnion(pinned.compactMap { store.byId[$0]?.binding })
         }
         return pinned
     }
@@ -403,7 +420,8 @@ import Network
         while let targets = pendingSmartCache, !targets.isEmpty, !Task.isCancelled, !wifiOnly || wifi {
             pendingSmartCache = []
             let candidates = targets.lazy.filter { [self] tid in
-                NativeShellStore.shared?.byId[tid]?.offline != true && needsDownload(tid)
+                let track = NativeShellStore.shared?.byId[tid]
+                return track?.offline != true && needsDownload(track?.binding ?? tid)
             }
             _ = try? await enqueue(Array(candidates.prefix(16)), automatic: true)
         }
