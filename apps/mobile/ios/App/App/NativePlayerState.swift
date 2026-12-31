@@ -90,6 +90,28 @@ struct NativePlayerRow: Equatable, Identifiable {
     let artwork: String?
 }
 
+/// The same queue occurrence can acquire metadata after source preparation.
+/// Compare the payload itself, never a prefix or just the song's ID.
+struct NativeNextArtwork: Equatable {
+    let entry: String
+    let track: String
+    let cover: String?
+    let embedded: String?
+
+    init?(_ row: NativePlayerRow?, fallback: String?) {
+        guard let row else { return nil }
+        entry = row.id
+        track = row.trackId
+        cover = row.cover ?? fallback
+        if let bytes = row.artwork, !bytes.isEmpty, bytes.utf8.count <= 2_800_000 {
+            embedded = bytes
+        } else {
+            embedded = nil
+        }
+        if cover == nil && embedded == nil { return nil }
+    }
+}
+
 struct NativePlayerState: Equatable {
     var active = false, playing = false, blending = false, artworkReady = false
     var title = "", artist = "", entryId = "", trackId = ""

@@ -686,7 +686,9 @@ final class NativePlayerModel: ObservableObject {
     private var navigationTrack = ""
     private let waveformCache = NativeWaveformCache()
     private var upcomingCache = NativeUpcomingCache()
-    private var nextArtworkKey = ""
+    private var nextArtworkKey: NativeNextArtwork?
+    private var nextArtworkTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
     private var lastBlendStyleName: String?
     private var ratingDismissTask: Task<Void, Never>?
     private var shownRatingLogIds: Set<Int> = []
@@ -782,6 +784,7 @@ final class NativePlayerModel: ObservableObject {
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
+        retryMissingArtwork()
         refresh()
         if NativeShellStore.shared?.sharedLibrary == true {
             Task { @MainActor [weak self, weak timer] in
@@ -796,7 +799,25 @@ final class NativePlayerModel: ObservableObject {
             }
         }
     }
-    func stop() { timer?.invalidate(); timer = nil }
+    func stop() {
+        timer?.invalidate(); timer = nil
+        if let task = artworkTask {
+            task.cancel()
+            artworkTask = nil
+            artworkKey = ""
+        }
+        if let task = nextArtworkTask {
+            task.cancel()
+            nextArtworkTask = nil
+            nextArtworkKey = nil
+        }
+    }
+
+    // Revisit misses on the next regular refresh, not on every playback tick.
+    func retryMissingArtwork() {
+        if artwork == nil, artworkTask == nil { artworkKey = "" }
+        if nextArtwork == nil, nextArtworkTask == nil { nextArtworkKey = nil }
+    }
 
     private static let backdropCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
@@ -904,38 +925,27 @@ final class NativePlayerModel: ObservableObject {
                                              yandex: waveEntry || libraryTrack?.provider == "yandex")
             let key = "\(next.entryId)|\(next.trackId)|\(next.artworkReady)|\(covers)"
             if key != self.artworkKey {
+                self.artworkTask?.cancel()
                 self.artworkKey = key
                 let itemArtwork = value["artwork"] as? MPMediaItemArtwork
-                Task.detached(priority: .userInitiated) { [weak self] in
-                    let rendered = itemArtwork?.image(at: CGSize(width: 600, height: 600))
-                    if let rendered {
-                        _ = NativeCoverPalette.colors(for: rendered)
-                        let blurred = Self.makeBlurredArtwork(rendered)
-                        await MainActor.run {
-                            guard let self, self.artworkKey == key else { return }
-                            self.artwork = rendered
-                            self.blurredArtwork = blurred
-                            MoraThemeManager.shared.updateDynamic(from: rendered)
-                        }
-                        return
+                self.artworkTask = Task.detached(priority: .userInitiated) { [weak self] in
+                    guard !Task.isCancelled else { return }
+                    var candidate = itemArtwork?.image(at: CGSize(width: 600, height: 600))
+                    for cover in covers where candidate == nil {
+                        guard !Task.isCancelled else { return }
+                        candidate = await NativeCovers.image(cover)
                     }
-                    for cover in covers {
-                        guard let img = await NativeCovers.image(cover) else { continue }
-                        _ = NativeCoverPalette.colors(for: img)
-                        let blurred = Self.makeBlurredArtwork(img)
-                        await MainActor.run {
-                            guard let self, self.artworkKey == key else { return }
-                            self.artwork = img
-                            self.blurredArtwork = blurred
-                            MoraThemeManager.shared.updateDynamic(from: img)
-                        }
-                        return
-                    }
+                    guard !Task.isCancelled else { return }
+                    let image = candidate
+                    if let image { _ = NativeCoverPalette.colors(for: image) }
+                    guard !Task.isCancelled else { return }
+                    let blurred = image.flatMap(Self.makeBlurredArtwork)
                     await MainActor.run {
-                        guard let self, self.artworkKey == key else { return }
-                        if self.artwork != nil { self.artwork = nil }
-                        if self.blurredArtwork != nil { self.blurredArtwork = nil }
-                        MoraThemeManager.shared.updateDynamic(from: nil)
+                        guard !Task.isCancelled, let self, self.artworkKey == key else { return }
+                        self.artworkTask = nil
+                        if self.artwork !== image { self.artwork = image }
+                        if self.blurredArtwork !== blurred { self.blurredArtwork = blurred }
+                        MoraThemeManager.shared.updateDynamic(from: image)
                     }
                 }
             }
@@ -1129,24 +1139,30 @@ final class NativePlayerModel: ObservableObject {
     }
 
     private func loadNextArtworkIfNeeded(_ nextRow: NativePlayerRow?) {
-        let key = "\(nextRow?.id ?? "")|\(nextRow?.trackId ?? "")"
+        let fallback = nextRow.flatMap { NativeShellStore.shared?.byId[$0.trackId]?.cover }
+        let key = NativeNextArtwork(nextRow, fallback: fallback)
         guard key != nextArtworkKey else { return }
+        nextArtworkTask?.cancel()
+        nextArtworkTask = nil
         nextArtworkKey = key
-        guard let nextRow else { if nextArtwork != nil { nextArtwork = nil }; return }
-        if let b64 = nextRow.artwork, let data = Data(base64Encoded: b64), let img = UIImage(data: data) {
-            nextArtwork = img
-            return
-        }
-        let cover = nextRow.cover ?? NativeShellStore.shared?.byId[nextRow.trackId]?.cover
-        guard let cover else { if nextArtwork != nil { nextArtwork = nil }; return }
-        if let cached = NativeCovers.cached(cover) {
-            nextArtwork = cached
-            return
-        }
-        Task { @MainActor [weak self] in
-            let img = await NativeCovers.image(cover)
-            guard let self, self.nextArtworkKey == key else { return }
-            self.nextArtwork = img
+        if nextArtwork != nil { nextArtwork = nil }
+        guard let key else { return }
+        nextArtworkTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            var image: UIImage?
+            if let bytes = key.embedded { image = await NativeCovers.embeddedImage(bytes) }
+            if image == nil, !Task.isCancelled, let url = key.cover {
+                image = await NativeCovers.image(url)
+            }
+            if let image, !Task.isCancelled {
+                // Prepare the next background palette before SwiftUI reads it.
+                _ = await Task.detached(priority: .utility) {
+                    _ = NativeCoverPalette.colors(for: image)
+                }.value
+            }
+            guard !Task.isCancelled, let self, self.nextArtworkKey == key else { return }
+            self.nextArtworkTask = nil
+            if let image { self.nextArtwork = image }
         }
     }
 
@@ -2339,6 +2355,7 @@ struct NativePlayerView: View {
                 model.finish()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NativeCovers.retryNotification)) { _ in model.retryMissingArtwork() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stop() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in model.start() }
     }

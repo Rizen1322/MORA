@@ -3,6 +3,20 @@ import Foundation
 import CoreGraphics
 #endif
 
+// Late metadata and same-length payload replacements both invalidate the preview.
+do {
+    func preview(_ cover: String?, _ bytes: String?, fallback: String? = nil) -> NativeNextArtwork? {
+        NativeNextArtwork(.init(id: "repeat", trackId: "song", title: "Title", artist: "Fixture",
+                                automix: false, cover: cover, artwork: bytes), fallback: fallback)
+    }
+    precondition(preview(nil, nil) == nil && preview(nil, "") == nil)
+    precondition(preview(nil, nil, fallback: "local") == preview("local", nil))
+    precondition(preview("local", nil, fallback: "other") == preview("local", nil))
+    precondition(preview("local", nil) != preview("new", nil))
+    precondition(preview("local", nil) != preview("local", "YQ=="))
+    precondition(preview("local", "YQ==") != preview("local", "Yg=="))
+    precondition(preview("local", String(repeating: "A", count: 2_800_001)) == preview("local", nil))
+}
 // Both orders occur during a quick open and close: finger up before presentation or after.
 var early = NativePlayerDismissal.opening
 precondition(!early.request() && !early.request() && early == .pending)
