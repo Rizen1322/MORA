@@ -59,3 +59,47 @@ enum NativeArtworkImage {
         return image
     }
 }
+
+/// A disappearing row can leave a shared transfer without waiting for the
+/// network. Keep the worker only while the artwork still has a consumer.
+@MainActor final class NativeArtworkRequests<Image: AnyObject & Sendable> {
+    private final class Job {
+        var task: Task<Void, Never>?
+        var waiters: [UUID: CheckedContinuation<Image?, Never>] = [:]
+    }
+    private var jobs: [String: Job] = [:]
+
+    func load(_ key: String, operation: @escaping @MainActor () async -> Image?) async -> Image? {
+        guard !Task.isCancelled else { return nil }
+        let id = UUID()
+        let result: Image? = await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter in
+                guard !Task.isCancelled else { waiter.resume(returning: nil); return }
+                if let job = jobs[key] {
+                    job.waiters[id] = waiter
+                    return
+                }
+                let job = Job()
+                job.waiters[id] = waiter
+                jobs[key] = job
+                job.task = Task { @MainActor in
+                    guard !Task.isCancelled else { return }
+                    let image = await operation()
+                    guard self.jobs[key] === job else { return }
+                    self.jobs[key] = nil
+                    for client in job.waiters.values { client.resume(returning: image) }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard let job = self.jobs[key], let waiter = job.waiters.removeValue(forKey: id) else { return }
+                if job.waiters.isEmpty {
+                    self.jobs[key] = nil
+                    job.task?.cancel()
+                }
+                waiter.resume(returning: nil)
+            }
+        }
+        return Task.isCancelled ? nil : result
+    }
+}

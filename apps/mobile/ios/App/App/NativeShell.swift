@@ -3001,8 +3001,8 @@ enum NativeCovers {
         cfg.timeoutIntervalForResource = 25
         return URLSession(configuration: cfg)
     }()
-    @MainActor private static var loading: [String: Task<UIImage?, Never>] = [:]
-    @MainActor private static var blurLoading: [String: Task<UIImage?, Never>] = [:]
+    @MainActor private static let loading = NativeArtworkRequests<UIImage>()
+    @MainActor private static let blurLoading = NativeArtworkRequests<UIImage>()
 
     private static func bitmapCost(_ image: UIImage) -> Int {
         Int(image.size.width * image.scale * image.size.height * image.scale * 4)
@@ -3086,17 +3086,15 @@ enum NativeCovers {
 
     /// The page loads /api covers; the player sheet uses this without the shell's environment.
     @MainActor static func image(_ url: String) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
         if let image = cache.object(forKey: url as NSString) { return image }
-        if let task = loading[url] { return await task.value }
-        let isShared = NativeShellStore.shared?.sharedLibrary == true
-        let task = Task<UIImage?, Never> {
+        return await loading.load(url) {
+            let isShared = NativeShellStore.shared?.sharedLibrary == true
             var data: Data?
             if url.hasPrefix("https://"), let remote = URL(string: url) {
-                data = await Task.detached(priority: .userInitiated) {
-                    guard let (bytes, resp) = try? await NativeCovers.session.data(from: remote) else { return nil }
-                    if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
-                    return bytes
-                }.value
+                guard let (bytes, resp) = try? await NativeCovers.session.data(from: remote) else { return nil }
+                if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+                data = bytes
             } else if url.hasPrefix("/api/") {
                 if url.hasPrefix("/api/covers/"), isShared {
                     let fileName = String(url.dropFirst("/api/covers/".count))
@@ -3106,7 +3104,7 @@ enum NativeCovers {
                         if data?.isEmpty == true { data = nil }
                     }
                 }
-                if data == nil, let store = NativeShellStore.shared, let base64 = try? await store.call("cover", ["url": url]) as? String {
+                if !Task.isCancelled, data == nil, let store = NativeShellStore.shared, let base64 = try? await store.call("cover", ["url": url]) as? String {
                     data = await Task.detached(priority: .userInitiated) { Data(base64Encoded: base64) }.value
                 }
             }
@@ -3114,20 +3112,17 @@ enum NativeCovers {
             let image: UIImage? = await Task.detached(priority: .userInitiated) {
                 downsample(rawData, maxPixelSize: 480)
             }.value
+            guard !Task.isCancelled else { return nil }
             if let image { cache.setObject(image, forKey: url as NSString, cost: bitmapCost(image)) }
             return image
         }
-        loading[url] = task
-        let image = await task.value
-        loading[url] = nil
-        return image
     }
 
     @MainActor static func blurredImage(_ url: String, radius: CGFloat = 22) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
         if let hit = blurCache.object(forKey: url as NSString) { return hit }
-        if let task = blurLoading[url] { return await task.value }
-        let task = Task<UIImage?, Never> {
-            guard let base = await image(url), let cgInput = base.cgImage else { return nil }
+        return await blurLoading.load(url) {
+            guard let base = await image(url), !Task.isCancelled, let cgInput = base.cgImage else { return nil }
             let blurred: UIImage? = await Task.detached(priority: .utility) {
                 let ciInput = CIImage(cgImage: cgInput)
                 let maxDim = max(ciInput.extent.width, ciInput.extent.height)
@@ -3140,15 +3135,12 @@ enum NativeCovers {
                       let cgOut = ciContext.createCGImage(out, from: scaled.extent) else { return nil }
                 return UIImage(cgImage: cgOut)
             }.value
+            guard !Task.isCancelled else { return nil }
             if let blurred {
                 blurCache.setObject(blurred, forKey: url as NSString, cost: bitmapCost(blurred))
             }
             return blurred
         }
-        blurLoading[url] = task
-        let blurred = await task.value
-        blurLoading[url] = nil
-        return blurred
     }
 }
 

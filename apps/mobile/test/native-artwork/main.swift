@@ -66,3 +66,52 @@ print("Native artwork: PNG decode, aspect ratio, 512px bound, invalid/oversized 
 }
 await checkSharedArtwork()
 print("Native embedded artwork: shared decode, distinct equal-length payloads, cancellation and retry passed")
+
+@MainActor func checkArtworkSubscriptions() async {
+    final class Sample: Sendable {}
+    let requests = NativeArtworkRequests<Sample>()
+    var entered = 0
+    var held = [CheckedContinuation<Sample?, Never>]()
+    func read() -> Task<Sample?, Never> {
+        Task { @MainActor in
+            entered += 1
+            return await requests.load("shared") {
+                await withCheckedContinuation { held.append($0) }
+            }
+        }
+    }
+    func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<500 {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        preconditionFailure("Artwork fixture made no progress")
+    }
+    let one = read(), two = read()
+    await waitFor { entered == 2 && held.count == 1 }
+    one.cancel()
+    let cancelled = await one.value
+    precondition(cancelled == nil)
+    let winner = Sample()
+    held.removeFirst().resume(returning: winner)
+    let visible = await two.value
+    precondition(visible === winner)
+
+    // Simulate an uncooperative response after the last consumer disappeared.
+    // It must not wake the new request or clear its in-flight entry.
+    let old = read()
+    await waitFor { held.count == 1 }
+    old.cancel()
+    let left = await old.value
+    precondition(left == nil)
+    let fresh = read()
+    await waitFor { held.count == 2 }
+    held.removeFirst().resume(returning: Sample())
+    await Task.yield()
+    let current = Sample()
+    held.removeFirst().resume(returning: current)
+    let accepted = await fresh.value
+    precondition(accepted === current)
+}
+await checkArtworkSubscriptions()
+print("Native artwork: consumer cancellation, shared delivery and late response ownership passed")
