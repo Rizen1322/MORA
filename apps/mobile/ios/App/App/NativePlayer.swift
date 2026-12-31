@@ -3601,7 +3601,7 @@ private struct NativeLyricsView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 56)
                         }
-                        if let attribution = Self.attribution(lyrics) {
+                        if let attribution = display.attribution {
                             Text(attribution)
                                 .font(.caption)
                                 .foregroundStyle(ink.opacity(0.60))
@@ -3798,26 +3798,14 @@ private struct NativeLyricsView: View {
         if model.cachedLyrics?.recording == keyId { model.cachedLyrics?.result.offsetMs = clamped }
         NativeLyricsService.shared.saveOffsetMs(clamped, for: keyId)
         guard !model.offline, NativeShellStore.shared?.sharedLibrary == true else { return }
-        let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
-        Task { _ = try? await NativeServerApp.request("PUT", "/api/tracks/\(escaped)/lyrics/offset", body: ["offsetMs": Int(clamped)]) }
+        guard let path = try? NativeLyricsService.lookupPath(keyId, refresh: false) else { return }
+        Task { _ = try? await NativeServerApp.request("PUT", path + "/offset", body: ["offsetMs": Int(clamped)]) }
     }
 
     private static func offsetText(_ ms: Double) -> String {
         let sec = ms / 1000.0
         let sign = sec > 0.004 ? "+" : ""
         return sign + String(format: "%.2f", sec).replacingOccurrences(of: ".", with: ",") + " с"
-    }
-
-    private static func attribution(_ lyrics: NativeLyricsResult) -> String? {
-        guard lyrics.status != "none" || lyrics.hasWordTimings else { return nil }
-        if lyrics.hasWordTimings, lyrics.source == nil { return "Текст распознан локально (Whisper)" }
-        let base = lyrics.source == "file" ? "Из файла рядом с треком" : "Текст: LRCLIB"
-        let timing = lyrics.status == "synced" && lyrics.lines.contains { !$0.text.isEmpty && $0.words.isEmpty }
-            ? " · Приблизительная подсветка слов" : ""
-        if let m = lyrics.matched, !m.title.isEmpty {
-            return "\(base) · \(m.artist) — \(m.title)\(timing)"
-        }
-        return base + timing
     }
 
     @MainActor private func load(_ id: String, recording: String, refresh: Bool) async {
@@ -3836,14 +3824,23 @@ private struct NativeLyricsView: View {
         let duration = track?.duration ?? model.state.duration
         let keyId = recording
         let cacheDir = NativeServerApp.root.appendingPathComponent("data/cache/lyrics", isDirectory: true)
-        let isYandex = track?.provider == "yandex"
-        var yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = nil
-        if isYandex {
-            yandexFallback = { () async -> NativeLyricsResult? in
-                let encoded = keyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyId
-                guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(encoded)/lyrics", timeout: 6) else { return nil }
-                let parsed = NativeLyricsResult(dictionary: res)
-                return parsed.status == "none" ? nil : parsed
+        var yandexFallback: (@Sendable () async throws -> NativeLyricsResult?)?
+        if track?.provider == "yandex", NativeServerApp.shared != nil {
+            yandexFallback = {
+                let path = try NativeLyricsService.lookupPath(keyId, refresh: refresh)
+                do {
+                    // /lyrics races its sources within 12 s. Do not launch a
+                    // second lookup because our bridge timed out at 6 s.
+                    let response = try await NativeServerApp.request("GET", path, timeout: 13)
+                    return try NativeLyricsService.serverResult(response)
+                } catch let error as NativeServer.RequestFailure where error.status == 404 {
+                    return nil // A downloaded or unbound recording can lack a library row.
+                } catch let error as NativeServer.RequestFailure {
+                    if error.status == 429 { throw NativeLyricsService.Failure(message: "Слишком много запросов текста. Попробуйте позже.") }
+                    throw NativeLyricsService.Failure(message: error.timedOut
+                        ? "Сервис текстов не ответил. Попробуйте чуть позже."
+                        : "Сервис текстов временно недоступен. Повторите попытку.")
+                }
             }
         }
         do {

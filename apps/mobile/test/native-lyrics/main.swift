@@ -323,4 +323,32 @@ check(netLoads == 3 && offlineSidecar.lines.first?.text == "Sidecar line", "offl
 let sidecar = NativeLyricsParser.sidecarLyrics(audioFile: audioURL)
 check(sidecar?.status == "synced" && sidecar?.source == "file" && sidecar?.lines.first?.text == "Sidecar line", "sidecar lrc parsed")
 
+// The bridge searches several providers itself, including LRCLIB.
+let escapedPath = try NativeLyricsService.lookupPath("demo/x ?#%+", refresh: true)
+check(escapedPath == "/api/tracks/demo%2Fx%20%3F%23%25%2B/lyrics?refresh=1", "force refresh and one path segment")
+let normalPath = try NativeLyricsService.lookupPath("a-b.c_d", refresh: false)
+check(normalPath == "/api/tracks/a-b.c_d/lyrics" && (try? NativeLyricsService.lookupPath("..", refresh: false)) == nil, "normal path")
+let confirmed = try NativeLyricsService.serverResult(["status":"none"])
+let noSecondRequest = NativeLyricsService(fetch: { _ in fail("bridge miss repeated as LRCLIB request") }, defaults: defaults)
+let confirmedMiss = try await noSecondRequest.load(trackId: "miss", title: "Demo", artist: "Unit", duration: 10,
+                                                  yandexFallback: { confirmed })
+check(confirmedMiss.status == "none", "server miss is authoritative")
+do {
+    _ = try await noSecondRequest.load(trackId: "old", title: "Demo", artist: "Unit", duration: 10,
+                                        yandexFallback: { throw URLError(.timedOut) })
+    fail("server timeout converted to a miss")
+} catch let error as URLError { check(error.code == .timedOut, "server timeout") }
+check((try? NativeLyricsService.serverResult(["status":"invalid"])) == nil &&
+      (try? NativeLyricsService.serverResult(["status":"synced", "lines":[]])) == nil, "reject broken bridge response")
+let lineResult = try NativeLyricsService.serverResult(["status":"synced","wordLines":[],"source":"yandex",
+                                                      "lines":[["text":"Тест", "t":0]]])
+let lineDisplay = await NativeLyricsDisplay.prepare(lineResult, recording: "demo", duration: 5)
+check(lineDisplay.attribution == "Текст: Яндекс Музыка · Подсветка по строкам", "actual source and no invented word timing")
+let mixResult = NativeLyricsResult(status:"synced", lines:[
+    NativeLyricLine(time:0,text:"test",words:[NativeLyricWord(time:0,end:0.5,text:"test")]),
+    NativeLyricLine(time:1,text:"other",words:[NativeLyricWord(time:1,end:1.1,text:"broken")])
+],plain:"",source:"file")
+let mixedDisplay = await NativeLyricsDisplay.prepare(mixResult,recording:"test",duration:3)
+check(mixedDisplay.attribution?.contains("по словам и строкам") == true, "rejecting a bad alignment falls back to its line")
+
 print("Native lyrics: LRC, karaoke phases, playback clock, repeated seek, Station guard, cleaning, matching, Whisper, retries, sidecar and cache passed")

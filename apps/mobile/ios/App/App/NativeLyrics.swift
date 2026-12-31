@@ -167,13 +167,41 @@ struct NativeLyricsDisplay {
     let recording: String
     var result: NativeLyricsResult
     let timings: [NativeLyricTiming]
+    let attribution: String?
 
     static func prepare(_ result: NativeLyricsResult, recording: String, duration: Double) async -> Self {
         let lines = result.lines
         let timings = lines.indices.map { i in
             NativeLyricTiming(lines[i], next: i + 1 < lines.count ? lines[i + 1].time : nil, duration: duration)
         }
-        return Self(recording: recording, result: result, timings: timings)
+        return Self(recording: recording, result: result, timings: timings,
+                    attribution: credit(result, timings: timings))
+    }
+
+    /// Describe the cues actually rendered, including rejected or incomplete word alignments.
+    private static func credit(_ lyrics: NativeLyricsResult, timings: [NativeLyricTiming]) -> String? {
+        guard lyrics.status != "none" || lyrics.hasWordTimings else { return nil }
+        var parts = [String]()
+        switch lyrics.source {
+        case "file": parts.append("Из файла рядом с треком")
+        case "tag": parts.append("Из тегов аудиофайла")
+        case "edit": parts.append("Текст изменён вручную")
+        case "lrclib": parts.append("Текст: LRCLIB")
+        case "yandex": parts.append("Текст: Яндекс Музыка")
+        case "lyrics.ovh": parts.append("Текст: lyrics.ovh")
+        case "netease": parts.append("Текст: NetEase")
+        case nil where lyrics.hasWordTimings: parts.append("Текст распознан локально (Whisper)")
+        default: break
+        }
+        if let match = lyrics.matched, !match.title.isEmpty {
+            parts.append(match.artist.isEmpty ? match.title : "\(match.artist) — \(match.title)")
+        }
+        if lyrics.status == "synced", lyrics.lines.indices.contains(where: {
+            !lyrics.lines[$0].text.isEmpty && timings[$0].words.isEmpty
+        }) {
+            parts.append(timings.contains { !$0.words.isEmpty } ? "Подсветка по словам и строкам" : "Подсветка по строкам")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Only a new line or a colour boundary changes the labels. Read the
@@ -210,7 +238,7 @@ struct NativeLyricsResult: Equatable {
     let status: String // "synced" | "plain" | "none"
     let lines: [NativeLyricLine]
     let plain: String
-    let source: String? // "lrclib" | "file" | nil
+    let source: String? // See the embedded server's Lyrics.source contract.
     let matched: NativeLyricMatched?
     var offsetMs: Double
 
@@ -249,7 +277,8 @@ struct NativeLyricsResult: Equatable {
         } else {
             matched = nil
         }
-        let rawLines = value["wordLines"] as? [[String: Any]] ?? value["lines"] as? [[String: Any]] ?? []
+        let wordLines = value["wordLines"] as? [[String: Any]]
+        let rawLines = wordLines.flatMap { $0.isEmpty ? nil : $0 } ?? value["lines"] as? [[String: Any]] ?? []
         lines = rawLines.compactMap { line in
             guard let t = (line["t"] as? NSNumber)?.doubleValue, t.isFinite,
                   let text = line["text"] as? String else { return nil }
@@ -593,10 +622,28 @@ final class NativeLyricsService {
         defaults.set(clamped, forKey: key)
     }
 
-    /// Loads cached/sidecar/Yandex/LRCLIB lyrics, deduplicating simultaneous requests for the same recording.
+    static func lookupPath(_ id: String, refresh: Bool) throws -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        guard !id.isEmpty, id != ".", id != "..", let encoded = id.addingPercentEncoding(withAllowedCharacters: allowed)
+        else { throw Failure(message: "Трек недоступен") }
+        return "/api/tracks/\(encoded)/lyrics" + (refresh ? "?refresh=1" : "")
+    }
+
+    static func serverResult(_ raw: [String: Any]) throws -> NativeLyricsResult {
+        let result = NativeLyricsResult(dictionary: raw)
+        switch raw["status"] as? String {
+        case "none": return .none
+        case "synced" where !result.lines.isEmpty: return result
+        case "plain" where !result.plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty: return result
+        default: throw Failure(message: "Не удалось прочитать ответ сервиса текстов. Повторите попытку.")
+        }
+    }
+
+    /// Loads cached/sidecar/server/LRCLIB lyrics. The embedded server already
+    /// searches LRCLIB. A confirmed miss differs from a missing local route.
     func load(trackId: String, title: String, artist: String, album: String = "", duration: Double,
               refresh: Bool = false, audioFile: URL? = nil, cacheDir: URL? = nil, localOnly: Bool = false,
-              yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = nil) async throws -> NativeLyricsResult {
+              yandexFallback: (@Sendable () async throws -> NativeLyricsResult?)? = nil) async throws -> NativeLyricsResult {
         if let hit = fixture(for: trackId) {
             var copy = hit
             copy.offsetMs = savedOffsetMs(for: trackId)
@@ -631,8 +678,8 @@ final class NativeLyricsService {
                 let found: NativeLyricsResult
                 if let audioFile, let sidecar = NativeLyricsParser.sidecarLyrics(audioFile: audioFile) {
                     found = sidecar
-                } else if let yandex = await yandexFallback?(), yandex.status != "none" {
-                    found = yandex
+                } else if let result = try await yandexFallback?() {
+                    found = result
                 } else {
                     found = try await self.findLyrics(title: title, artist: artist, album: album, duration: duration)
                 }
