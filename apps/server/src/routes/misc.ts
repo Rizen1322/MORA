@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { YandexRequestError } from '../providers/yandex.ts';
 import { existsSync } from 'node:fs';
 import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeDjGenreRules, sanitizeSound, type DjProfile } from '@automix/core';
 import type { Services } from '../app.ts';
@@ -19,6 +20,18 @@ const clampNum = (v: unknown, a: number, b: number, d: number) => {
 const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
 const VALID_DJ_PROFILES = new Set<string>(['chill', 'balanced', 'club', 'chaos']);
 const VALID_THEMES = new Set<string>(['dark', 'amoled', 'dynamic', 'light']);
+
+function waveFailure(reply: FastifyReply, error: unknown) {
+  if (error instanceof YandexRequestError) {
+    const { status, providerCode, message, retryAfterSeconds } = error;
+    if (retryAfterSeconds !== undefined) reply.header('retry-after', String(retryAfterSeconds));
+    return reply.code(status).send({ error: message, providerCode, retryAfterSeconds });
+  }
+  if ((error as Error)?.name === 'AbortError') {
+    return reply.code(409).send({ error: 'Запрос Волны отменён', providerCode: 'cancelled' });
+  }
+  return reply.code(502).send({ error: 'Не удалось обновить Волну Яндекс Музыки', providerCode: 'service' });
+}
 
 export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
   const { db, providers, lib, events, pcm, analysis, automix } = s;
@@ -221,7 +234,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     try {
       await p.connect(req.body?.config ?? {}, req.body?.secret ?? {});
       events.emit({ type: 'providers' });
-      return { ok: true, info: await p.info(true) };
+      return { ok: true, info: await p.info(req.params.id !== 'yandex') };
     } catch (e) {
       return reply.code(422).send({ error: req.body?.requireSecureStorage === true ? 'Не удалось подтвердить токен. Проверьте его и подключение к интернету.' : (e as Error).message });
     }
@@ -304,7 +317,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     try {
       return await providers.yandex.wave(req.query.session || null, [], { seeds: getSettings(db).wave.yandexSeeds });
     } catch (e) {
-      return reply.code(502).send({ error: (e as Error).message });
+      return waveFailure(reply, e);
     }
   });
 
@@ -362,7 +375,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       return wave;
     } catch (e) {
       if (nativeQueue && reply.raw.destroyed) return;
-      return reply.code(502).send({ error: (e as Error).message });
+      return waveFailure(reply, e);
     }
   });
 

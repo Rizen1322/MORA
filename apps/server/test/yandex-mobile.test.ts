@@ -152,3 +152,77 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('preserves Wave failure categories and respects an account-scoped Retry-After on the native route', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-yandex-errors-'));
+  const previous = process.env.YANDEX_API_BASE;
+  let status = 200, retryAfter: string | null = null, calls = 0, checks = 0;
+  const fixture = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/account/status') {
+      checks++;
+      res.end(JSON.stringify({ result: { account: { uid: 13 } } }));
+      return;
+    }
+    calls++;
+    res.statusCode = status;
+    if (retryAfter != null) res.setHeader('retry-after', retryAfter);
+    res.end(JSON.stringify(status === 200 ? { result: { radioSessionId: 'r', sequence: [] } } :
+      { error: { name: 'fixture', message: 'private-upstream-details' } }));
+  });
+  await new Promise<void>(resolve => fixture.listen(0, '127.0.0.1', resolve));
+  process.env.YANDEX_API_BASE = 'http://127.0.0.1:' + (fixture.address() as { port: number }).port;
+  const app = await createApp({ dataDir: dir, port: 0, accessToken: null, stemsPython: null }, { startWorkers: false });
+  try {
+    const connect = () => app.app.inject({ method: 'POST', url: '/api/providers/yandex/connect', payload: { secret: { token: 'demo-secret' } } });
+    const linked = await connect();
+    expect(linked.statusCode).toBe(200);
+    expect(linked.json().info.status).toBe('connected');
+    expect.soft(checks).toBe(1);
+    app.services.providers.yandex.metadataOnlyImport = true;
+    vi.stubGlobal('moraHost', { internalToken: 'internal-fixture' });
+    const request = () => app.app.inject({ method: 'POST', url: '/api/providers/yandex/wave',
+      headers: { 'x-mora-native': 'internal-fixture' }, payload: { count: 2 } });
+    for (const [http, code] of [[401, 'auth'], [403, 'denied'], [503, 'service']] as const) {
+      status = http;
+      const error = await request();
+      expect.soft(error.statusCode).toBe(http);
+      expect.soft(error.json().providerCode).toBe(code);
+      expect(error.body).not.toContain('private-upstream-details');
+      expect(error.body).not.toContain('demo-secret');
+    }
+    const now = vi.spyOn(Date, 'now');
+    let clock = Date.UTC(2026, 5, 2, 12);
+    now.mockImplementation(() => clock);
+    for (const [http, header, seconds] of [[429, '23', 23], [503, new Date(clock + 60_000).toUTCString(), 36],
+      [429, '1.5', 12], [429, null, 12]] as const) {
+      status = http; retryAfter = header;
+      const before = calls;
+      const first = await request();
+      expect.soft(first.statusCode).toBe(http);
+      expect.soft(first.json().retryAfterSeconds).toBe(seconds);
+      expect.soft(first.headers['retry-after']).toBe(String(seconds));
+      clock += 1_000;
+      const second = await request();
+      expect.soft(second.statusCode).toBe(http);
+      expect.soft(second.json().retryAfterSeconds).toBe(seconds - 1);
+      expect.soft(calls - before).toBe(1);
+      clock += seconds * 1000;
+      status = 200; retryAfter = null;
+      expect((await request()).statusCode).toBe(200);
+    }
+    status = 429; retryAfter = '60';
+    await request();
+    vi.unstubAllGlobals();
+    expect((await connect()).statusCode).toBe(200);
+    status = 200; retryAfter = null;
+    expect((await request()).statusCode).toBe(200);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    await app.close();
+    await new Promise<void>(resolve => fixture.close(() => resolve()));
+    if (previous === undefined) delete process.env.YANDEX_API_BASE; else process.env.YANDEX_API_BASE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

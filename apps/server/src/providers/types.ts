@@ -87,7 +87,7 @@ export const NO_CAPS: Capabilities = {
   caching: 'none',
 };
 
-export async function httpJson<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<{ status: number; body: T | null; text: string }> {
+export async function httpJson<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<{ status: number; body: T | null; text: string; retryAfter?: string }> {
   const { timeoutMs = 12000, signal, ...options } = init;
   signal?.throwIfAborted();
   // JSC implements AbortSignal.any/timeout with explicit listeners and host
@@ -103,7 +103,8 @@ export async function httpJson<T>(url: string, init: RequestInit & { timeoutMs?:
     owner.signal.throwIfAborted();
     let body: T | null = null;
     try { body = JSON.parse(text) as T; } catch { /* Errors may be plain text. */ }
-    return { status: res.status, body, text };
+    const retryAfter = res.headers?.get('retry-after');
+    return { status: res.status, body, text, ...(retryAfter ? { retryAfter } : {}) };
   } catch (error) {
     owner.signal.throwIfAborted();
     throw error;

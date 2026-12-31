@@ -361,3 +361,21 @@ describe('native Wave cursor and ownership', () => {
     ]);
   });
 });
+
+it('rejects a delayed account verification after disconnect without saving it', async () => {
+  const save = vi.fn(), clear = vi.fn();
+  const provider = new YandexProvider(
+    { save, clear, load: () => ({ secret: {} }) } as unknown as ProviderStore,
+    {} as Library,
+    { dataDir: 'unused', ffmpeg: '', ffprobe: '' } as AppConfig,
+  );
+  let release!: (result: unknown) => void;
+  const wait = new Promise(resolve => { release = resolve; });
+  vi.spyOn(provider as unknown as { call: (...args: unknown[]) => Promise<unknown> }, 'call').mockReturnValueOnce(wait);
+  const pending = provider.connect({}, { token: 'fixture' });
+  await provider.disconnect();
+  release({ account: { uid: 1 } });
+  await expect(pending).rejects.toThrow();
+  expect(save).not.toHaveBeenCalled();
+  expect(clear).toHaveBeenCalledOnce();
+});

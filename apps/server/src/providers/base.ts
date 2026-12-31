@@ -140,8 +140,9 @@ export class StatusCache {
     this.pending = check;
     return check;
   }
-  reset(): void {
-    this.value = null;
+  reset(verified: ProviderInfo | null = null): void {
+    this.value = verified;
+    this.at = Date.now();
     this.pending = null;
   }
 }

@@ -91,6 +91,36 @@ export interface YandexWaveItem {
 
 export class UnavailableYandexTrack extends Error {}
 
+export class YandexRequestError extends Error {
+  constructor(readonly status: number, readonly providerCode: 'auth' | 'denied' | 'rate_limit' | 'service' |
+    'offline' | 'connection' | 'dns' | 'tls' | 'timeout' | 'invalid_response', message: string, readonly retryAfterSeconds?: number) {
+    super(message);
+  }
+}
+
+// RFC 9110 §10.2.3. Do not feed decimal or signed values to Date.parse.
+function retryDelay(value?: string): number | undefined {
+  const field = value?.trim();
+  if (!field || field.length > 128) return;
+  if (/^\d+$/.test(field)) return Math.min(2_147_483_647, Number(field));
+  if (!/^[A-Za-z]{3,9}(?:,| )/.test(field)) return;
+  const deadline = Date.parse(field);
+  if (Number.isFinite(deadline)) return Math.max(0, Math.min(2_147_483_647, Math.ceil((deadline - Date.now()) / 1000)));
+}
+
+interface YandexAccount { account?: { uid?: number | string; login?: string; displayName?: string } }
+
+function accountInfo(status: YandexAccount): ProviderInfo {
+  const account = status?.account;
+  if (!account || !/^[1-9]\d{0,23}$/.test(String(account.uid))) {
+    throw new YandexRequestError(502, 'invalid_response', 'Яндекс Музыка не подтвердила аккаунт');
+  }
+  return makeInfo(PARTS, 'connected', 'Аккаунт подключён. Добавляйте треки из поиска, лайков или по ссылке; доступ к аудио проверяется отдельно для каждого трека.', {
+    hasSecret: true,
+    account: account.displayName || account.login || String(account.uid),
+  });
+}
+
 export class YandexProvider implements Provider {
   readonly id = 'yandex';
   readonly catalog: YandexCatalog;
@@ -103,6 +133,8 @@ export class YandexProvider implements Provider {
   private imports = new Map<string, Promise<string>>();
   private covers = new Map<string, Promise<string | null>>();
   private reactionGeneration = 0;
+  private connectAttempt = 0;
+  private rotorCooldown?: { status: 429 | 503; until: number };
   private reactionSnapshotVersion = 0;
   private reactionAccounts = new Map<string, Promise<string>>();
   private reactionSnapshot: { key: string; expiresAt: number; values: Map<string, ReactionValue> } | null = null;
@@ -240,6 +272,7 @@ export class YandexProvider implements Provider {
     this.waveSettingsCache = undefined;
     this.resetWaveSession();
     this.reactionGeneration++;
+    this.rotorCooldown = undefined;
     this.feedbackSessions.clear();
     this.playIds.clear();
     this.reactionAccounts.clear();
@@ -356,7 +389,14 @@ export class YandexProvider implements Provider {
   }
 
   private async call<T>(method: 'GET' | 'POST', p: string, body?: unknown, token = this.token(), form = false, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
-    if (!token) throw new Error('нужен токен');
+    signal?.throwIfAborted();
+    if (!token) throw new YandexRequestError(401, 'auth', 'Подключите Яндекс Музыку');
+    const rotor = p.startsWith('/rotor/session/') && (p.endsWith('/new') || p.endsWith('/tracks'));
+    const connection = this.reactionGeneration;
+    const cooldown = this.rotorCooldown;
+    if (rotor && cooldown && cooldown.until > Date.now()) {
+      throw this.busy(cooldown.status, Math.ceil((cooldown.until - Date.now()) / 1000));
+    }
     const r = await httpJson<{ result: T; error?: { name: string; message: string } }>(`${this.base}${p}`, {
       method,
       signal,
@@ -369,10 +409,39 @@ export class YandexProvider implements Provider {
         ...(body ? { 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json' } : {}),
       },
       body: body ? (form ? new URLSearchParams(body as Record<string, string>).toString() : JSON.stringify(body)) : undefined,
+    }).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      if ((error as Error)?.name === 'AbortError') throw error;
+      const category = (error as { networkCode?: string })?.networkCode;
+      if (category === 'timeout' || (error as Error)?.name === 'TimeoutError') {
+        throw new YandexRequestError(504, 'timeout', 'Яндекс Музыка не ответила вовремя');
+      }
+      if (category === 'offline') throw new YandexRequestError(503, 'offline', 'Нет подключения к интернету');
+      if (category === 'connection') throw new YandexRequestError(503, 'connection', 'Соединение с Яндекс Музыкой прервано');
+      if (category === 'dns') throw new YandexRequestError(502, 'dns', 'Не удалось найти сервер Яндекс Музыки');
+      if (category === 'tls') throw new YandexRequestError(502, 'tls', 'Не удалось установить защищённое соединение с Яндекс Музыкой');
+      throw new YandexRequestError(502, 'service', 'Нет ответа от Яндекс Музыки');
     });
-    if (r.status === 401 || r.status === 403) throw new Error('Токен не принят. Подключите Яндекс Музыку заново');
-    if (!r.body || r.body.error || r.status >= 400) throw new Error(`Яндекс Музыка не выполнила запрос (HTTP ${r.status})`);
+    if (r.status === 401) throw new YandexRequestError(401, 'auth', 'Токен не принят. Подключите Яндекс Музыку заново');
+    if (r.status === 403) throw new YandexRequestError(403, 'denied', 'У аккаунта нет доступа к этому действию в Яндекс Музыке');
+    if (r.status === 429 || r.status === 503) {
+      const delay = retryDelay(r.retryAfter) ?? (r.status === 429 ? 12 : undefined);
+      if (rotor && delay && connection === this.reactionGeneration) {
+        const until = Date.now() + delay * 1000;
+        if (!this.rotorCooldown || this.rotorCooldown.until < until) this.rotorCooldown = { status: r.status, until };
+      }
+      throw this.busy(r.status, delay);
+    }
+    if (!r.body || r.body.error || r.status >= 400) {
+      throw new YandexRequestError(502, 'service', 'Яндекс Музыка не выполнила запрос (HTTP ' + r.status + ')');
+    }
     return r.body.result;
+  }
+
+  private busy(status: 429 | 503, seconds?: number) {
+    const message = status === 429 ? 'Яндекс Музыка временно ограничила запросы' : 'Яндекс Музыка временно недоступна';
+    return new YandexRequestError(status, status === 429 ? 'rate_limit' : 'service',
+      message + (seconds ? '. Повторите через ' + seconds + ' с.' : '. Повторите позже.'), seconds);
   }
 
   async info(force = false): Promise<ProviderInfo> {
@@ -382,11 +451,7 @@ export class YandexProvider implements Provider {
       const token = this.token();
       if (!token) return makeInfo(PARTS, 'needs_credentials', 'Подключите аккаунт: поиск, лайки и подготовка доступных полных треков для AutoMix');
       try {
-        const st = await this.call<{ account: { uid: number; login?: string; displayName?: string } }>('GET', '/account/status', undefined, token);
-        return makeInfo(PARTS, 'connected', 'Аккаунт подключён. Добавляйте треки из поиска, лайков или по ссылке; доступ к аудио проверяется отдельно для каждого трека.', {
-          hasSecret: true,
-          account: st.account.displayName || st.account.login || String(st.account.uid),
-        });
+        return accountInfo(await this.call<YandexAccount>('GET', '/account/status', undefined, token));
       } catch (e) {
         return makeInfo(PARTS, 'error', `Не удалось подключиться: ${(e as Error).message}`, { hasSecret: true });
       }
@@ -406,14 +471,17 @@ export class YandexProvider implements Provider {
     if (!token) token = this.token() ?? '';
     if (!token) throw new Error('Вставьте токен');
     if (token.length > 8192 || /\s|[\r\n]/.test(token)) throw new Error('Некорректный формат токена');
-    await this.call('GET', '/account/status', undefined, token);
+    const attempt = ++this.connectAttempt;
+    const verified = accountInfo(await this.call<YandexAccount>('GET', '/account/status', undefined, token));
+    if (attempt !== this.connectAttempt) throw new DOMException('Подключение изменилось', 'AbortError');
     this.store.save(this.id, {}, { token }, true);
-    this.cache.reset();
+    this.cache.reset(verified);
     this.catalog.clear();
     this.resetReactionConnection();
   }
 
   async disconnect(): Promise<void> {
+    this.connectAttempt++;
     this.store.clear(this.id);
     this.cache.reset();
     this.catalog.clear();
@@ -498,7 +566,8 @@ export class YandexProvider implements Provider {
         signal?.throwIfAborted();
         return result;
       } catch (error) {
-        if (warm || signal?.aborted || generation !== this.reactionGeneration) throw error;
+        if (warm || signal?.aborted || generation !== this.reactionGeneration ||
+          (error instanceof YandexRequestError && ([401, 403, 429].includes(error.status) || error.retryAfterSeconds))) throw error;
       }
     }
     const response = this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[]; unknownSession?: boolean }>(
