@@ -100,7 +100,10 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
     // iOS uses its own download manager and receives the IDs in the route response.
     if (!providers.yandex.metadataOnlyImport) downloads.add({ trackId });
   });
-  providers.yandex.onReactionConnectionChanged = () => yandexReactions.connectionChanged();
+  providers.yandex.onReactionConnectionChanged = () => {
+    yandexLikesImport.connectionChanged();
+    yandexReactions.connectionChanged();
+  };
   providers.yandex.localReactionFor = (externalId) => yandexReactions.valueForExternal(externalId);
   providers.yandex.catalog.reactionReader = () => providers.yandex.readReactions();
   providers.yandex.catalog.cachedReactionFor = (externalId) => providers.yandex.cachedReactionFor(externalId);

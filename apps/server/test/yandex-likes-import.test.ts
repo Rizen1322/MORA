@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { YandexLikesImport } from '../src/yandex-likes-import.ts';
 import { kvGet, kvSet, q } from '../src/db.ts';
@@ -41,6 +41,67 @@ async function fixture(count = 6) {
 }
 
 describe('durable complete Yandex likes import', () => {
+
+  it.each(['cancel', 'disconnect', 'pause'] as const)('honors %s through the mobile routes with two in-flight metadata reads', async action => {
+    const f = await fixture(4);
+    const { services, app } = f.a;
+    const p = services.providers.yandex;
+    p.metadataOnlyImport = true;
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    let active = true;
+    const signals: (AbortSignal | undefined)[] = [];
+    vi.spyOn(p, 'reactionSession').mockImplementation(() => active ? {
+      key: 'one', current: () => active, account: async () => '3', write: async () => { throw new Error('no feedback'); },
+    } : null);
+    vi.spyOn(p, 'likeIds').mockResolvedValue({ key: 'one', ids: f.ids });
+    const api = p as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    vi.spyOn(api, 'call').mockImplementation(async (_, path, body, _token, _form, signal) => {
+      expect(path).toBe('/tracks');
+      signals.push(signal as AbortSignal | undefined);
+      // A late reply already in transit is still delivered to the provider.
+      await wait;
+      const id = (body as Record<string, string>)['track-ids'].split(':')[0];
+      return [{ id, title: 'Synthetic', durationMs: 150_000, artists: [{ name: 'Fixture' }], albums: [{ id: '10' }] }];
+    });
+    const url = '/api/providers/yandex/likes/import';
+    try {
+      const start = await app.inject({ method: 'POST', url, payload: {} });
+      expect(start.statusCode).toBe(200);
+      await vi.waitFor(() => expect(signals).toHaveLength(2));
+      if (action === 'disconnect') {
+        active = false;
+        p.onReactionConnectionChanged?.();
+      } else {
+        const response = await app.inject({ method: 'POST', url: url + '/' + action });
+        expect(response.statusCode).toBe(200);
+      }
+    } finally { release(); }
+    await services.yandexLikesImport.settled();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const status = (await app.inject(url + '?envelope=1')).json().job;
+    const retained = action === 'pause' ? 2 : 0;
+    expect(status).toMatchObject({ state: action === 'cancel' ? 'cancelled' : 'paused',
+      busy: false, preparing: 0, failed: 0, done: retained, total: 4 });
+    expect(q(services.db, 'SELECT track_id FROM reactions WHERE value=1').all()).toHaveLength(retained);
+    expect(q(services.db, 'SELECT id FROM tracks WHERE saved=1').all()).toHaveLength(retained);
+    expect(signals.every(signal => !!signal && signal.aborted === (action !== 'pause'))).toBe(true);
+    expect(signals).toHaveLength(2);
+  });
+
+  it('does not count late transport failures after cancellation or turn them into playlist entries', async () => {
+    const f = await fixture(4);
+    let release!: () => void;
+    f.gate(new Promise<void>(resolve => { release = resolve; }));
+    f.failures(true);
+    const destination = f.job.start({ playlistName: 'Local fixture' })!.playlist!;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    f.job.cancel();
+    release();
+    await f.job.settled();
+    expect(f.job.status()).toMatchObject({ state: 'cancelled', preparing: 0, failed: 0, done: 0 });
+    expect(q(f.a.services.db, 'SELECT * FROM playlist_tracks WHERE playlist_id=?').all(destination.id)).toHaveLength(0);
+  });
 
   it.each(['paused', 'error', 'done'] as const)('recovers interrupted claims in a %s snapshot without repeating completed positions', async (state) => {
     const f = await fixture(4);

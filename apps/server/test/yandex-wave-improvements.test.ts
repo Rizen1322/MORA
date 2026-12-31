@@ -35,6 +35,26 @@ function makeProvider(libOverrides: Partial<Library> = {}) {
 }
 
 describe('Yandex wave, feedback, and catalog improvements', () => {
+
+  it('rejects a mismatched recording before any metadata reaches the library', async () => {
+    const { provider, library } = makeProvider();
+    const api = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    vi.spyOn(api, 'call').mockResolvedValue([makeTrack(8)]);
+    await expect(provider.importLikedMetadata('7:108')).rejects.toThrow();
+    expect(library.addRemote).not.toHaveBeenCalled();
+  });
+
+  it('stages automatic likes hidden until the owning importer commits them', async () => {
+    const { provider, library } = makeProvider();
+    const api = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    const fetch = vi.spyOn(api, 'call').mockResolvedValue([makeTrack(7)]);
+    const values = await Promise.all([provider.importLikedMetadata('7:107'), provider.importLikedMetadata('7:107')]);
+    expect(values).toEqual(['local-1', 'local-1']);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(library.addRemote).toHaveBeenCalledWith(expect.objectContaining({ saved: false, externalId: '7:107' }));
+    await expect(provider.importLikedMetadata('7:20')).rejects.toThrow('издание');
+    expect(library.addRemote).toHaveBeenCalledTimes(1);
+  });
   it('scans for title matches only when the Wave can use a local recording', async () => {
     const local = { id: 'existing', artist: 'Artist', title: 'Track 1', duration: 180, status: 'ok' } as TrackRow;
     const all = vi.fn(() => [local]);

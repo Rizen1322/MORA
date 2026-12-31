@@ -10,6 +10,7 @@ import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type PreparedYand
 import { YandexCatalog } from './yandex-catalog.ts';
 import { YandexUncensored, validateUncensoredMediaUrl, type UncensoredStatus } from './yandex-uncensored.ts';
 import { networkFetch } from '../rust-network.ts';
+import { SharedPreparation } from '../public/shared-preparation.ts';
 
 export interface YandexWaveSetting {
   id: string;
@@ -130,7 +131,7 @@ export class YandexProvider implements Provider {
   private readonly progressivePlayback: boolean;
   private readonly uncensored: YandexUncensored;
   private readonly uncensoredEnabled: () => boolean;
-  private imports = new Map<string, Promise<string>>();
+  private imports = new SharedPreparation<string>();
   private covers = new Map<string, Promise<string | null>>();
   private reactionGeneration = 0;
   private connectAttempt = 0;
@@ -941,11 +942,15 @@ export class YandexProvider implements Provider {
   }
 
   /** The likes endpoint returns the library snapshot, not a 60-track recommendation page. */
-  async likeIds(): Promise<{ key: string; ids: string[]; duplicates?: number }> {
+  async likeIds(signal?: AbortSignal): Promise<{ key: string; ids: string[]; duplicates?: number }> {
+    signal?.throwIfAborted();
     const session = this.reactionSession();
     if (!session) throw new Error('Подключите Яндекс Музыку');
     const uid = await session.account();
-    const result = await this.call<{ library?: { tracks?: { id: string | number; albumId?: string | number; timestamp?: string }[] } }>('GET', `/users/${uid}/likes/tracks`);
+    signal?.throwIfAborted();
+    if (!session.current()) throw new Error('Подключение Яндекса изменилось');
+    const result = await this.call<{ library?: { tracks?: { id: string | number; albumId?: string | number; timestamp?: string }[] } }>('GET', `/users/${uid}/likes/tracks`, undefined, this.token(), false, signal);
+    signal?.throwIfAborted();
     if (!session.current()) throw new Error('Подключение Яндекса изменилось');
     const tracks = result.library?.tracks;
     if (!Array.isArray(tracks)) throw new Error('Яндекс не вернул список любимых треков');
@@ -1042,26 +1047,24 @@ export class YandexProvider implements Provider {
     return ids.flatMap((id) => { const t = byId.get(id.split(':')[0]); return t ? [this.external(t, id.split(':')[1])] : []; });
   }
 
-  importLikedMetadata(externalId: string): Promise<string> {
-    return this.importById(externalId, true);
+  importLikedMetadata(externalId: string, signal?: AbortSignal): Promise<string> {
+    // The importer checks for a newer local unlike and commits the saved flag.
+    return this.importById(externalId, true, false, signal);
   }
 
-  importTrack(t: ExternalTrack): Promise<string> {
-    return this.importById(String(t.externalId), this.metadataOnlyImport);
+  importTrack(t: ExternalTrack, options: { saved?: boolean; signal?: AbortSignal } = {}): Promise<string> {
+    return this.importById(String(t.externalId), this.metadataOnlyImport, options.saved ?? true, options.signal);
   }
 
   importForPlayback(t: ExternalTrack): Promise<string> {
     return this.importById(String(t.externalId), this.progressivePlayback || this.metadataOnlyImport);
   }
 
-  private importById(externalId: string, metadataOnly: boolean): Promise<string> {
+  private importById(externalId: string, metadataOnly: boolean, saved = true, signal?: AbortSignal): Promise<string> {
     const id = this.checkedId(externalId);
-    const key = `${id}:${metadataOnly}`;
-    const pending = this.imports.get(key);
-    if (pending) return pending;
-    const job = this.importOne(id, metadataOnly).finally(() => this.imports.delete(key));
-    this.imports.set(key, job);
-    return job;
+    const connection = this.reactionGeneration;
+    const key = `${connection}:${id}:${metadataOnly}:${saved}`;
+    return this.imports.run(key, { signal }, lifetime => this.importOne(id, metadataOnly, saved, connection, lifetime));
   }
 
   /** Fast metadata-only import for trusted mobile catalog/search hits that already carry verified metadata. */
@@ -1116,16 +1119,26 @@ export class YandexProvider implements Provider {
     return trackId;
   }
 
-  private async importOne(id: string, metadataOnly: boolean): Promise<string> {
+  private async importOne(id: string, metadataOnly: boolean, saved: boolean, connection: number, signal: AbortSignal): Promise<string> {
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (connection !== this.reactionGeneration) throw new DOMException('Подключение изменилось', 'AbortError');
+    };
+    assertCurrent();
     const found = this.lib.tracksBySource(this.id, id).find((t) => t.provider === this.id);
     if (found) return found.id;
-    // Trust server-side metadata, not the title/duration/URLs supplied by a browser.
-    const [track] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
+    // Trust server-side metadata, but verify both the recording and the requested edition.
+    const [track] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true, signal);
+    assertCurrent();
     if (!track) throw new UnavailableYandexTrack('Трек Яндекса не найден');
-    return this.saveTrack(track, id.split(':')[1], metadataOnly);
+    const [base, edition] = id.split(':');
+    if (String(track.id).split(':')[0].toLowerCase() !== base.toLowerCase()) {
+      throw new YandexRequestError(502, 'invalid_response', 'Яндекс Музыка вернула другую запись');
+    }
+    return this.saveTrack(track, edition, metadataOnly, saved, assertCurrent);
   }
 
-  private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport, saved = true): Promise<string> {
+  private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport, saved = true, assertCurrent?: () => void): Promise<string> {
     if (track.available === false && track.availableForPremiumUsers !== true) {
       throw new UnavailableYandexTrack('Этот трек недоступен вашему аккаунту');
     }
@@ -1136,6 +1149,7 @@ export class YandexProvider implements Provider {
     const canonical = this.lib.tracksBySource(this.id, canonicalId).find((t) => t.provider === this.id);
     if (canonical) return canonical.id;
     const media = metadataOnly ? null : await this.audio.prepare(canonicalId, ext.duration);
+    assertCurrent?.();
     // The cover (up to 4 s) must not delay Listen or a wave start; ensureCover fetches it from meta.coverUrl.
     const { id: trackId } = this.lib.addRemote({ provider: this.id, externalId: canonicalId, title: ext.title, artist: ext.artist, album: ext.album,
       duration: media?.probe.duration ?? ext.duration, year: album?.year ?? null, genre: album?.genre ?? '',
