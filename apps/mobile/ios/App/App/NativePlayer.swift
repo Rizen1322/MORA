@@ -3662,35 +3662,43 @@ private struct NativeLyricsView: View {
                 if synced {
                     HStack(spacing: 8) {
                         if showTimingTools {
-                            HStack(spacing: 4) {
-                                Button { shiftOffset(by: 250) } label: {
-                                    Image(systemName: "minus").font(.caption.weight(.bold)).frame(width: 30, height: 32)
+                            HStack(spacing: 0) {
+                                Button { shiftOffset(to: offsetMs + 250, recording: recording) } label: {
+                                    Image(systemName: "minus").font(.caption.weight(.bold))
+                                        .frame(width: 44, height: 44).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Текст раньше на 0,25 с")
-                                Button { shiftOffset(to: 0) } label: {
+                                Button { shiftOffset(to: 0, recording: recording) } label: {
                                     Text(Self.offsetText(offsetMs))
                                         .font(.caption.monospacedDigit().weight(.semibold))
+                                        .lineLimit(1).minimumScaleFactor(0.65)
                                         .foregroundStyle(ink.opacity(offsetMs == 0 ? 0.65 : 1))
-                                        .frame(minWidth: 52)
+                                        .frame(minWidth: 52, minHeight: 44).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Сбросить сдвиг текста")
-                                Button { shiftOffset(by: -250) } label: {
-                                    Image(systemName: "plus").font(.caption.weight(.bold)).frame(width: 30, height: 32)
+                                .accessibilityValue(Self.offsetText(offsetMs))
+                                Button { shiftOffset(to: offsetMs - 250, recording: recording) } label: {
+                                    Image(systemName: "plus").font(.caption.weight(.bold))
+                                        .frame(width: 44, height: 44).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Текст позже на 0,25 с")
                                 Divider().frame(height: 16).overlay(Color.white.opacity(0.2))
-                                Button { refreshRequested = true; retry &+= 1 } label: {
-                                    Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold)).frame(width: 30, height: 32)
+                                Button {
+                                    guard ownsTimingTools(recording) else { return }
+                                    refreshRequested = true
+                                    retry &+= 1
+                                } label: {
+                                    Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold))
+                                        .frame(width: 44, height: 44).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Обновить текст")
                             }
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, 4)
                             .background {
                                 if reduceTransparency {
                                     Capsule().fill(Color.moraSurfaceElevated)
@@ -3786,18 +3794,25 @@ private struct NativeLyricsView: View {
         .id(index)
     }
 
-    private func shiftOffset(by deltaMs: Double) { shiftOffset(to: offsetMs + deltaMs) }
-    private func shiftOffset(to rawMs: Double) {
+    private func shiftOffset(to rawMs: Double, recording: String) {
+        guard rawMs.isFinite, ownsTimingTools(recording) else { return }
         let clamped = min(30_000, max(-30_000, rawMs.rounded()))
+        guard clamped != offsetMs else { return }
         offsetMs = clamped
+        if model.cachedLyrics?.recording == recording { model.cachedLyrics?.result.offsetMs = clamped }
+        NativeLyricsService.shared.saveOffsetMs(clamped, for: recording)
+        let online = !model.offline && NativeShellStore.shared?.sharedLibrary == true
+        let path = online ? try? NativeLyricsService.lookupPath(recording, refresh: false) : nil
+        NativeLyricsOffsetWriter.shared.submit(Int(clamped), recording: recording, path: path) { path, value in
+            _ = try? await NativeServerApp.request("PUT", path + "/offset", body: ["offsetMs": value])
+        }
+    }
+
+    private func ownsTimingTools(_ recording: String) -> Bool {
         let id = model.state.trackId
-        guard !id.isEmpty else { return }
-        let keyId = NativeShellStore.shared?.byId[id]?.binding ?? id
-        if model.cachedLyrics?.recording == keyId { model.cachedLyrics?.result.offsetMs = clamped }
-        NativeLyricsService.shared.saveOffsetMs(clamped, for: keyId)
-        guard !model.offline, NativeShellStore.shared?.sharedLibrary == true else { return }
-        guard let path = try? NativeLyricsService.lookupPath(keyId, refresh: false) else { return }
-        Task { _ = try? await NativeServerApp.request("PUT", path + "/offset", body: ["offsetMs": Int(clamped)]) }
+        guard !id.isEmpty, !recording.isEmpty, let display, display.recording == recording else { return false }
+        return display.canSeek(currentRecording: NativeShellStore.shared?.byId[id]?.binding ?? id,
+                               stationChangedTrack: StationSelection.shared.changedTrack)
     }
 
     private static func offsetText(_ ms: Double) -> String {

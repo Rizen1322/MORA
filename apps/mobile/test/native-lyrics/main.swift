@@ -483,3 +483,35 @@ for rejected in ["tls", "json", "denied", "size", "cancelled"] {
 }
 
 print("Native lyrics: LRC, karaoke phases, playback clock, repeated seek, Station guard, cleaning, matching, Whisper, retries, sidecar and cache passed")
+
+// One slow offset write must not reorder a burst of taps or block another song.
+@MainActor final class OffsetProbe {
+    let writer = NativeLyricsOffsetWriter()
+    var calls: [String: [Int]] = [:]
+    var held: CheckedContinuation<Void, Never>?
+    func send(_ recording: String, _ value: Int, online: Bool = true) {
+        writer.submit(value, recording: recording, path: online ? recording : nil) { path, offset in
+            self.calls[path, default: []].append(offset)
+            if path == "held" && offset == 250 { await withCheckedContinuation { self.held = $0 } }
+        }
+    }
+    func exercise() async throws {
+        send("held", 250)
+        for _ in 0..<1000 where held == nil { try await Task.sleep(nanoseconds: 2_000_000) }
+        guard let held else { fail("offset request did not start") }
+        for i in 2...9 { send("held", i * 250) }
+        send("other", -250)
+        send("offline", 250, online: false)
+        for _ in 0..<1000 where calls["other"] == nil { try await Task.sleep(nanoseconds: 2_000_000) }
+        check(calls["held"] == [250] && calls["other"] == [-250], "one writer per recording")
+        check(calls["offline"] == nil, "offline timing is local")
+        held.resume()
+        for _ in 0..<1000 where calls["held"]?.count != 2 { try await Task.sleep(nanoseconds: 2_000_000) }
+        check(calls["held"] == [250, 2250], "latest offset follows first")
+        send("held", 0)
+        for _ in 0..<1000 where calls["held"]?.count != 3 { try await Task.sleep(nanoseconds: 2_000_000) }
+        check(calls["held"] == [250, 2250, 0], "reset after completed writer")
+    }
+}
+try await OffsetProbe().exercise()
+print("Native lyric offsets: serial updates and recording isolation passed")

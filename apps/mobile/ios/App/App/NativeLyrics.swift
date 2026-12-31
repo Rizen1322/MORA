@@ -549,6 +549,32 @@ enum NativeLyricsParser {
     }
 }
 
+/// Local timing edits are immediate. Serialize their best-effort server copy
+/// per recording, coalescing taps while a PUT is pending. A different song
+/// never waits for this one. Going offline discards unsent copies.
+@MainActor final class NativeLyricsOffsetWriter {
+    static let shared = NativeLyricsOffsetWriter()
+    private struct Edit: Equatable {
+        let value: Int
+        let path: String?
+    }
+    private var pending: [String: Edit] = [:]
+
+    func submit(_ value: Int, recording: String, path: String?,
+                send: @escaping @MainActor (String, Int) async -> Void) {
+        guard path != nil || pending[recording] != nil else { return }
+        let edit = Edit(value: value, path: path)
+        guard pending.updateValue(edit, forKey: recording) == nil else { return }
+        Task { @MainActor in
+            defer { pending[recording] = nil }
+            while let next = pending[recording], let path = next.path {
+                await send(path, next.value)
+                if pending[recording] == next { return }
+            }
+        }
+    }
+}
+
 /// Native LRCLIB + local cache + sidecar lyrics service (no WebView / JSC dependency).
 final class NativeLyricsService {
     struct Failure: LocalizedError {
