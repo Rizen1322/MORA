@@ -70,6 +70,17 @@ interface YandexAudioMeta extends Record<string, unknown> {
   restoredUrl?: string;
 }
 
+interface WaveOptions {
+  count?: number;
+  exclude?: string[];
+  seeds?: string[];
+  primarySeed?: string;
+  batchId?: string | null;
+  fresh?: boolean;
+  warmOnly?: boolean;
+  signal?: AbortSignal;
+}
+
 export interface YandexWaveItem {
   yandexId: string;
   title: string;
@@ -229,6 +240,8 @@ export class YandexProvider implements Provider {
     this.waveSettingsCache = undefined;
     this.resetWaveSession();
     this.reactionGeneration++;
+    this.feedbackSessions.clear();
+    this.playIds.clear();
     this.reactionAccounts.clear();
     this.invalidateReactionSnapshot();
     this.onReactionConnectionChanged?.();
@@ -342,11 +355,12 @@ export class YandexProvider implements Provider {
     finally { if (this.reactionRead?.promise === promise) this.reactionRead = null; }
   }
 
-  private async call<T>(method: 'GET' | 'POST', p: string, body?: unknown, token = this.token(), form = false, signal?: AbortSignal): Promise<T> {
+  private async call<T>(method: 'GET' | 'POST', p: string, body?: unknown, token = this.token(), form = false, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
     if (!token) throw new Error('нужен токен');
     const r = await httpJson<{ result: T; error?: { name: string; message: string } }>(`${this.base}${p}`, {
       method,
       signal,
+      timeoutMs,
       redirect: 'error',
       headers: {
         Authorization: `OAuth ${token}`,
@@ -459,7 +473,9 @@ export class YandexProvider implements Provider {
     return items;
   }
 
+  private waveLifetime = new AbortController();
   private waveInvalidatedSessions = new Set<string>();
+  private feedbackSessions = new Set<string>();
   private waveActiveSessions = new Set<string>();
   private waveBuffer = new Map<string, { at: number; batchId: string | null; sequence: { track: YTrack }[] }>();
   private playIds = new Map<string, string>();
@@ -489,7 +505,7 @@ export class YandexProvider implements Provider {
       'POST', sid ? `/rotor/session/${encodeURIComponent(sid)}/tracks` : '/rotor/session/new',
       sid ? { queue, ...(batchId ? { batchId } : {}) }
         : { seeds, includeTracksInResponse: true, interactive: true, ...(queue.length ? { queue } : {}) },
-      undefined, false, warm ? AbortSignal.timeout(3000) : signal);
+      undefined, false, signal, warm ? 3000 : undefined);
     if (warm) {
       this.pendingRotor = { key, at: Date.now(), response };
       void response.catch(() => { if (this.pendingRotor?.response === response) this.pendingRotor = undefined; });
@@ -504,6 +520,9 @@ export class YandexProvider implements Provider {
   }
 
   resetWaveSession(): void {
+    const previous = this.waveLifetime;
+    this.waveLifetime = new AbortController();
+    previous.abort();
     this.pendingRotor = undefined;
     this.waveBuffer.clear();
     for (const sid of this.waveActiveSessions) {
@@ -517,32 +536,64 @@ export class YandexProvider implements Provider {
   }
 
   /** «Моя волна» Яндекса, сопоставленная с вашей медиатекой. */
-  async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; warmOnly?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
-    const signal = options?.signal;
-    signal?.throwIfAborted();
+  async wave(sessionId?: string | null, queue: string[] = [], options?: WaveOptions) {
+    const lifetime = this.waveLifetime.signal, caller = options?.signal;
+    if (!caller) return this.waveBatch(sessionId, queue, options, lifetime);
+    caller.throwIfAborted();
+    const child = new AbortController();
+    const cancel = () => child.abort(caller.aborted ? caller.reason : lifetime.reason);
+    lifetime.addEventListener('abort', cancel, { once: true });
+    caller.addEventListener('abort', cancel, { once: true });
+    try { return await this.waveBatch(sessionId, queue, options, child.signal); }
+    finally {
+      lifetime.removeEventListener('abort', cancel);
+      caller.removeEventListener('abort', cancel);
+    }
+  }
+
+  private async waveBatch(sessionId: string | null | undefined, queue: string[], options: WaveOptions | undefined,
+    signal: AbortSignal): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
+    signal.throwIfAborted();
     const m = this.matcher();
     const count = Math.max(1, Math.min(4, Math.trunc(options?.count ?? 2)));
     const excluded = new Set((options?.exclude ?? []).map((id) => id.split(':')[0]));
     const seeds = [...new Set([options?.primarySeed ?? 'user:onyourwave', ...(options?.seeds ?? [])])];
+    // Bound each response independently. An excluded first page must not hide
+    // every later page, and excluded IDs need no database lookup.
+    const page = (rows?: { track: YTrack }[]) => Array.isArray(rows)
+      ? rows.slice(0, 100).filter(row => row?.track?.id && isYandexTrackId(String(row.track.id))) : [];
     const filterSequence = (sequence: { track: YTrack }[]) => {
-      const seen = new Set<string>();
-      return sequence.slice(0, 100).map((s) => this.item(s.track, m)).filter((item) => {
-        const id = item.yandexId.split(':')[0];
-        if (seen.has(id) || excluded.has(id) || this.localReactionFor?.(item.yandexId) === -1 || this.localReactionFor?.(id) === -1) return false;
+      const seen = new Set<string>(), items: YandexWaveItem[] = [];
+      for (const { track } of sequence) {
+        const id = String(track.id).split(':')[0];
+        if (seen.has(id) || excluded.has(id)) continue;
+        const item = this.item(track, m);
+        if (this.localReactionFor?.(item.yandexId) === -1 || this.localReactionFor?.(id) === -1) continue;
         seen.add(id);
-        return true;
-      });
+        items.push(item);
+        if (items.length === 100) break;
+      }
+      return items;
     };
     const saveTail = (sid: string, batchId: string | null, sequence: { track: YTrack }[], consumedItems: YandexWaveItem[]) => {
       if (!sid) return;
       this.waveActiveSessions.add(sid);
-      const consumedBaseIds = new Set(consumedItems.filter((i) => i.trackId).map((i) => i.yandexId.split(':')[0]));
+      if (this.waveActiveSessions.size > 100) this.waveActiveSessions.delete(this.waveActiveSessions.values().next().value!);
+      this.feedbackSessions.add(sid);
+      if (this.feedbackSessions.size > 100) this.feedbackSessions.delete(this.feedbackSessions.values().next().value!);
+      // The native player takes at most count playable entries. A known row
+      // beyond that window has not played merely because it already has an ID.
+      const ready = consumedItems.filter(i => i.trackId);
+      const consumed = this.metadataOnlyImport ? ready.slice(0, count) : ready;
+      const consumedBaseIds = new Set(consumed.map(i => i.yandexId.split(':')[0]));
+      const remaining = new Set(consumedBaseIds);
       let lastConsumedIdx = -1;
       for (let i = 0; i < sequence.length; i++) {
         const baseId = String(sequence[i].track.id).split(':')[0];
-        if (consumedBaseIds.has(baseId)) lastConsumedIdx = i;
+        if (remaining.delete(baseId)) lastConsumedIdx = i;
       }
-      const tail = lastConsumedIdx >= 0 ? sequence.slice(lastConsumedIdx + 1) : [];
+      const tail = lastConsumedIdx >= 0
+        ? sequence.slice(lastConsumedIdx + 1).filter(row => !consumedBaseIds.has(String(row.track.id).split(':')[0])) : [];
       if (tail.length) {
         this.waveBuffer.set(sid, { at: Date.now(), batchId, sequence: tail });
         if (this.waveBuffer.size > 20) {
@@ -554,10 +605,12 @@ export class YandexProvider implements Provider {
       }
     };
     const prepare = async (sid: string, batchId: string | null, sequence: { track: YTrack }[]) => {
+      signal.throwIfAborted();
       const items = filterSequence(sequence);
       // Start catalogue and file checks while the wave metadata is being saved.
       if (this.metadataOnlyImport) void this.warmCandidates(items.slice(0, count).map(item => item.yandexId));
       const prepared = await this.prepareWave(items, count, sequence.map(s => s.track), signal);
+      signal.throwIfAborted();
       saveTail(sid, batchId, sequence, prepared);
       return prepared;
     };
@@ -579,12 +632,15 @@ export class YandexProvider implements Provider {
             false,
             signal,
           );
-          if (next.unknownSession || !Array.isArray(next.sequence) || !next.sequence.length) break;
-          sequence = [...sequence, ...next.sequence];
+          signal.throwIfAborted();
+          const more = page(next.sequence);
+          if (next.unknownSession || !more.length) break;
+          sequence = [...sequence, ...more];
           if (next.batchId) batchId = next.batchId;
-          nextQueue = [...new Set([...nextQueue, ...extractIds(next.sequence)])].slice(-100);
-        } catch {
-          signal?.throwIfAborted();
+          nextQueue = [...new Set([...nextQueue, ...extractIds(more)])].slice(-100);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!filterSequence(sequence).length) throw error;
           break;
         }
       }
@@ -597,7 +653,8 @@ export class YandexProvider implements Provider {
       const sequence = buffer && Date.now() - buffer.at < 600_000 && filterSequence(buffer.sequence).length
         ? buffer.sequence
         : (await this.openRotor(seeds, queue, true, signal, existing ?? undefined, existing ? options.batchId : undefined)).sequence;
-      const items = filterSequence(sequence ?? []).slice(0, 1);
+      signal.throwIfAborted();
+      const items = filterSequence(page(sequence)).slice(0, 1);
       void this.warmCandidates(items.map(item => item.yandexId));
       return { sessionId: '', batchId: null, items };
     }
@@ -609,13 +666,16 @@ export class YandexProvider implements Provider {
       const cachedEntry = options?.exclude !== undefined ? this.waveBuffer.get(activeSessionId) : undefined;
       const buffered = cachedEntry && Date.now() - cachedEntry.at < 600_000 ? cachedEntry : null;
       if (!buffered && options?.exclude !== undefined) this.waveBuffer.delete(activeSessionId);
-      if (buffered && filterSequence(buffered.sequence).length >= count) {
+      if (buffered && filterSequence(buffered.sequence).length >= (this.metadataOnlyImport ? 1 : count)) {
         const usedBatchId = buffered.batchId ?? activeBatchId;
-        return { sessionId: activeSessionId, batchId: usedBatchId, items: await prepare(activeSessionId, usedBatchId, buffered.sequence) };
+        const items = await prepare(activeSessionId, usedBatchId, buffered.sequence);
+        if (items.some(item => item.trackId)) return { sessionId: activeSessionId, batchId: usedBatchId, items };
       }
       const r = await this.openRotor(seeds, queue, false, signal, activeSessionId, activeBatchId);
+      signal.throwIfAborted();
       if (!r.unknownSession) {
-        const combined = [...(buffered?.sequence ?? []), ...(r.sequence ?? [])];
+        const reusable = buffered && this.waveBuffer.get(activeSessionId) === buffered;
+        const combined = [...(reusable ? buffered.sequence : []), ...page(r.sequence)];
         const resolved = await fetchMoreTracks(activeSessionId, combined, r.batchId ?? buffered?.batchId ?? activeBatchId, queue, 2);
         return { sessionId: activeSessionId, batchId: resolved.batchId, items: await prepare(activeSessionId, resolved.batchId, resolved.sequence) };
       }
@@ -623,10 +683,11 @@ export class YandexProvider implements Provider {
       // Sessions expire server-side; preserve exclusions when opening a replacement.
     }
     const r = await this.openRotor(seeds, queue, false, signal);
+    signal.throwIfAborted();
     if (r.radioSessionId) this.waveInvalidatedSessions.delete(r.radioSessionId);
     const resolved = r.radioSessionId
-      ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, queue, 3)
-      : { sequence: r.sequence ?? [], batchId: r.batchId ?? null };
+      ? await fetchMoreTracks(r.radioSessionId, page(r.sequence), r.batchId ?? null, queue, 3)
+      : { sequence: page(r.sequence), batchId: r.batchId ?? null };
     return { sessionId: r.radioSessionId, batchId: resolved.batchId, items: await prepare(r.radioSessionId, resolved.batchId, resolved.sequence) };
   }
 
@@ -671,6 +732,11 @@ export class YandexProvider implements Provider {
   }
 
   async feedback(sessionId: string, batchId: string | null, event: { type: 'radioStarted' | 'trackStarted' | 'trackFinished' | 'skip' | 'like' | 'dislike'; trackId?: string; totalPlayedSeconds?: number; from?: string }): Promise<void> {
+    // A restored queue may exist on cold launch. After an explicit account
+    // change accept only sessions opened by this connection. Retuning the
+    // current account may still leave the previous song playing until EOF.
+    if (this.reactionGeneration && !this.feedbackSessions.has(sessionId)) return;
+    const connection = this.reactionGeneration;
     const from = event.from || 'mobile-radio-user-onyourwave';
     if (event.type === 'trackStarted' && event.trackId) {
       const key = `${sessionId}:${event.trackId.split(':')[0]}`;
@@ -684,6 +750,7 @@ export class YandexProvider implements Provider {
       event: { ...event, from, timestamp: new Date().toISOString() },
       ...(event.type === 'radioStarted' ? {} : { batchId: batchId ?? undefined }),
     });
+    if (connection !== this.reactionGeneration) return;
     if ((event.type === 'trackFinished' || (event.type === 'skip' && (event.totalPlayedSeconds ?? 0) >= 3)) && event.trackId) {
       const key = `${sessionId}:${event.trackId.split(':')[0]}`;
       const playId = this.playIds.get(key);

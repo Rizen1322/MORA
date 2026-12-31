@@ -262,3 +262,102 @@ it('reuses the first saved-session response only for the same continuation', asy
   expect(api).toHaveBeenCalledTimes(1);
   expect(api.mock.calls[0][1]).toBe('/rotor/session/saved/tracks');
 });
+
+describe('native Wave cursor and ownership', () => {
+  const rows = (...ids: number[]) => ids.map(id => ({ track: makeTrack(id) }));
+  const apiFor = (provider: YandexProvider) =>
+    vi.spyOn(provider as unknown as { call: (...args: unknown[]) => Promise<unknown> }, 'call');
+
+  it('serves even a short cached tail immediately with its own batch, before a failing request', async () => {
+    const { provider } = makeProvider();
+    const api = apiFor(provider)
+      .mockResolvedValueOnce({ radioSessionId: 's', batchId: 'a', sequence: rows(1, 2, 3, 4) })
+      .mockRejectedValue(new Error('fixture 503'));
+    await provider.wave(null, [], { count: 2, exclude: [] });
+    const short = await provider.wave('s', ['1', '2'], { count: 3, exclude: ['1', '2'], batchId: 'a' });
+    expect(short.batchId).toBe('a');
+    expect(short.items.map(item => item.yandexId)).toEqual(['3:103', '4:104']);
+    expect(api).toHaveBeenCalledTimes(1);
+    await expect(provider.wave('s', [], { count: 3, exclude: [] })).rejects.toThrow('503');
+  });
+
+  it('counts only the requested ready rows as consumed, including known recordings', async () => {
+    const { provider } = makeProvider({ tracksBySource: (_p, id) => [{ provider: 'yandex', id }] as TrackRow[] });
+    const api = apiFor(provider)
+      .mockResolvedValueOnce({ radioSessionId: 's', batchId: 'a', sequence: rows(1, 2, 3, 1, 4, 5) })
+      .mockResolvedValue({ sequence: [] });
+    await provider.wave(null, [], { count: 2 });
+    const short = await provider.wave('s', [], { count: 3, exclude: ['1:101', '2:102'] });
+    expect(short.items.map(item => item.yandexId)).toEqual(['3:103', '4:104', '5:105']);
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks past a full excluded page without rescanning it for three more hops', async () => {
+    const { provider } = makeProvider();
+    const excluded = Array.from({ length: 100 }, (_, i) => i + 1);
+    const api = apiFor(provider)
+      .mockResolvedValueOnce({ radioSessionId: 's', batchId: 'a', sequence: rows(...excluded) })
+      .mockResolvedValue({ batchId: 'b', sequence: rows(101, 102, 103) });
+    const next = await provider.wave(null, [], { count: 3, exclude: excluded.map(String) });
+    expect(next.items.map(item => item.yandexId)).toEqual(['101:201', '102:202', '103:203']);
+    expect(next.batchId).toBe('b');
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it('never represents a failed continuation as a successful empty response', async () => {
+    const { provider } = makeProvider();
+    const limited = Object.assign(new Error('fixture rate limit'), { status: 429 });
+    const api = apiFor(provider)
+      .mockResolvedValueOnce({ radioSessionId: 's', batchId: 'a', sequence: rows(1, 2) })
+      .mockRejectedValue(limited);
+    await expect(provider.wave(null, [], { exclude: ['1', '2'] })).rejects.toBe(limited);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['cold', 'warm', 'continued'] as const)('drops a late %s response after a filter reset', async kind => {
+    const { provider, library } = makeProvider();
+    let release!: (value: unknown) => void;
+    const wait = new Promise(resolve => { release = resolve; });
+    const api = apiFor(provider).mockReturnValueOnce(wait)
+      .mockResolvedValue({ radioSessionId: 'new', batchId: 'new-batch', sequence: rows(10) });
+    const caller = new AbortController();
+    const stale = provider.wave(kind === 'continued' ? 'old' : null, [], {
+      warmOnly: kind === 'warm', count: 1, signal: caller.signal,
+    });
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(1));
+    provider.resetWaveSession();
+    release({ radioSessionId: 'old', batchId: 'old-batch', sequence: rows(1, 2, 3) });
+    await expect(stale).rejects.toMatchObject({ name: 'AbortError' });
+    expect((api.mock.calls[0][5] as AbortSignal).aborted).toBe(true);
+    expect(caller.signal.aborted).toBe(false);
+    expect(library.addRemote).not.toHaveBeenCalled();
+    const current = await provider.wave(null, [], { count: 1, seeds: ['settingMood:happy'] });
+    expect(current.sessionId).toBe('new');
+    expect(current.items[0].yandexId).toBe('10:110');
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not send pending or queued playback feedback from the previous account', async () => {
+    const { provider } = makeProvider();
+    const mutable = provider as unknown as { resetReactionConnection(): void };
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const api = apiFor(provider).mockResolvedValueOnce({ radioSessionId: 'a', sequence: rows(1) })
+      .mockResolvedValueOnce({}).mockReturnValueOnce(wait)
+      .mockResolvedValue({ radioSessionId: 'b', sequence: rows(2) });
+    await provider.wave(null, [], { count: 1 });
+    await provider.feedback('a', null, { type: 'trackStarted', trackId: '1' });
+    const ending = provider.feedback('a', null, { type: 'trackFinished', trackId: '1', totalPlayedSeconds: 100 });
+    mutable.resetReactionConnection();
+    release();
+    await ending;
+    await provider.feedback('a', null, { type: 'trackStarted', trackId: '1' });
+    expect(api).toHaveBeenCalledTimes(3);
+    await provider.wave(null, [], { count: 1 });
+    provider.resetWaveSession(); // A change of filters is not a change of account.
+    await provider.feedback('b', null, { type: 'trackFinished', trackId: '2', totalPlayedSeconds: 100 });
+    expect(api.mock.calls.slice(3).map(call => call[1])).toEqual([
+      '/rotor/session/new', '/rotor/session/b/feedback', '/play-audio',
+    ]);
+  });
+});
