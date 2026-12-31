@@ -18,6 +18,23 @@ for action in ["seekto", "like", "dislike"] {
 precondition(!NativeMixTimeline.acceptsCommand("seekto", time: 4, expectedEntry: nil, current: nil))
 precondition(!NativeMixTimeline.acceptsCommand("seekto", time: .nan, expectedEntry: "b", current: live))
 precondition(NativeMixTimeline.acceptsCommand("pause", time: nil, expectedEntry: nil, current: nil))
+// A mix requested on the cover belongs to these occurrences, not just these songs.
+let repeated: [String: Any] = ["entryId": "repeat", "trackId": "song"]
+let replaced: [String: Any] = ["entryId": "other", "trackId": "song"]
+let pair = ("b", "repeat")
+let pending = NativeMixTarget(current: live, prepared: nil, loading: "repeat", expected: pair, manifest: nil)
+precondition(pending?.matches(live, repeated) == true)
+precondition(pending?.matches(live, replaced) == false)
+precondition(pending?.matches(replaced, repeated) == false)
+precondition(NativeMixTarget(current: live, prepared: repeated, loading: "later", expected: pair, manifest: nil) != nil)
+precondition(NativeMixTarget(current: live, prepared: replaced, loading: nil, expected: pair, manifest: nil) == nil)
+precondition(NativeMixTarget(current: live, prepared: nil, loading: "other", expected: pair, manifest: nil) == nil)
+precondition(NativeMixTarget(current: live, prepared: nil, loading: nil, expected: pair, manifest: nil) != nil)
+precondition(NativeMixTarget(current: replaced, prepared: repeated, loading: nil, expected: pair, manifest: nil) == nil)
+precondition(NativeMixTarget(current: live, prepared: nil, loading: nil, expected: nil, manifest: nil) == nil)
+let widgetTarget = NativeMixTarget(current: live, prepared: nil, loading: nil, expected: nil,
+    manifest: ["items": [replaced, live, repeated]])
+precondition(widgetTarget?.matches(live, repeated) == true)
 let exhausted: [String: Any] = ["ended": true, "canContinueWave": true, "playing": false]
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 0, count: 3, repeatMode: "off") == 1)
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 2, count: 3, repeatMode: "off") == nil)

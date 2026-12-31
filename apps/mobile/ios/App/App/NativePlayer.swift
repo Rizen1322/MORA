@@ -1013,34 +1013,37 @@ final class NativePlayerModel: ObservableObject {
     }
     func mixNow(style: String? = nil) {
         guard MainActor.assumeIsolated({ StationSelection.shared.device == nil }) else { return }
-        guard !mixingNow, !state.blending, !state.upcoming.isEmpty else { return }
+        guard !mixingNow, !state.blending, let next = state.upcoming.first else { return }
         mixingNow = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if !host.active, let store = NativeShellStore.shared {
+            guard !store.sharedLibrary else {
+                mixingNow = false
+                store.show("Сначала включите воспроизведение")
+                return
+            }
             Task { @MainActor in
                 defer { self.mixingNow = false }
                 do {
-                    if store.sharedLibrary {
-                        try await NativeQueueController.shared.command("mixnow")
-                    } else {
-                        var args: [String: Any] = ["action": "mixnow"]
-                        if let style { args["style"] = style }
-                        _ = try await store.call("playerCommand", args)
-                    }
+                    var args: [String: Any] = ["action": "mixnow"]
+                    if let style { args["style"] = style }
+                    _ = try await store.call("playerCommand", args)
                     store.show("Сведение подготовлено")
                 } catch { self.actionError = error.localizedDescription }
                 self.refresh()
             }
             return
         }
-        host.command("mixnow", style: style, source: "player") { [weak self] result in
+        host.command("mixnow", style: style, source: "player", expectedPair: (state.entryId, next.id)) { [weak self] result in
             Task { @MainActor in
                 guard let self else { return }
                 self.mixingNow = false
-                if case .failure = result {
+                switch result {
+                case .failure:
                     NativeShellStore.shared?.show("Не удалось свести прямо сейчас")
-                } else {
-                    NativeShellStore.shared?.show("Сводим со следующим треком")
+                case .success(let state):
+                    NativeShellStore.shared?.show(state["mixPending"] as? Bool == true
+                        ? "Ждём загрузки следующего трека" : "Сводим со следующим треком")
                 }
                 self.refresh()
             }

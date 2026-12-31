@@ -106,8 +106,7 @@ final class NativeMixHost {
     @MainActor var onRemotePrevious: (@MainActor () async -> Bool)?
     @MainActor var onRemoteRetry: (@MainActor () async -> Void)?
     @MainActor var onExternalControl: (@MainActor (String, Double?, String?) -> Bool)?
-    private var pendingMixNowStyle: String?
-    private var pendingMixNow = false
+    private var pendingMixNow: (target: NativeMixTarget, style: String?, control: Int, epoch: Int)?
     private var loggedTransitionEntries: Set<String> = []
     private var lastTransitionLog: (entryId: String, id: Int)?
     private var controlRevision = 0
@@ -778,6 +777,7 @@ final class NativeMixHost {
                 let policyChanged = policies.contains { self.analysisPolicies[$0.key] != nil && self.analysisPolicies[$0.key] != $0.value }
                 self.analysisPolicies = policies
                 if settingsChanged || policyChanged {
+                    self.pendingMixNow = nil
                     self.analysisWorker.cancel(); self.analysisWorker = NativeMixAnalysis(); self.analysisSettings = settings
                 }
                 let analysis = self.analysisWorker
@@ -926,10 +926,12 @@ final class NativeMixHost {
             }
             else {
                 publish("prepared")
-                if pendingMixNow && at == index + 1 {
-                    let style = pendingMixNowStyle
-                    pendingMixNow = false; pendingMixNowStyle = nil
-                    triggerMixNow(style: style) { _ in }
+                if let request = pendingMixNow, at == index + 1 {
+                    pendingMixNow = nil
+                    if request.control == controlRevision, request.epoch == epoch,
+                       request.target.matches(tracks[index], tracks[at]) {
+                        triggerMixNow(style: request.style) { _ in }
+                    }
                 }
             }
             if !early && at == index + 1 && tracks.indices.contains(index) && tracks[index]["growing"] as? Bool != true {
@@ -1071,7 +1073,7 @@ final class NativeMixHost {
         lastLogFrame = -1
         if self.index != index { manualAdvance = manual }
         self.index = index; self.position = position; self.blend = nil; self.skipTarget = -1; self.continueWhenPrepared = false
-        self.pendingMixNow = false; self.pendingMixNowStyle = nil
+        self.pendingMixNow = nil
         if tracks.indices.contains(index), let eid = tracks[index]["entryId"] as? String, !eid.isEmpty {
             loggedTransitionEntries.insert(eid)
         }
@@ -1396,7 +1398,16 @@ final class NativeMixHost {
                     throw Failure.invalid
                 }
                 var destination = self.index + 1
-                if let pair = expectedPair {
+                var mixTarget: NativeMixTarget?
+                if action == "mixnow" {
+                    let prepared = self.tracks.indices.contains(destination) ? self.tracks[destination] : nil
+                    guard self.initialTicket == nil, self.pendingSkips == 0, self.waitingSkip == nil,
+                          self.blend == nil, self.renderer?.isTransitionOrPromotionActive != true,
+                          let target = NativeMixTarget(current: current, prepared: prepared,
+                              loading: self.preparation?.snapshot["loadingEntryId"] as? String,
+                              expected: expectedPair, manifest: self.knownManifest) else { throw Failure.invalid }
+                    mixTarget = target
+                } else if let pair = expectedPair {
                     guard action == "nexttrack", self.initialTicket == nil, self.pendingSkips == 0,
                           self.wantsPlaying, self.tracks.indices.contains(self.index),
                           self.tracks[self.index]["entryId"] as? String == pair.0 else {
@@ -1418,18 +1429,20 @@ final class NativeMixHost {
                     }
                     destination = at
                 }
-                if action != "like" && action != "dislike" { self.controlRevision += 1 }
+                if action != "like" && action != "dislike" {
+                    self.controlRevision += 1
+                    self.pendingMixNow = nil
+                }
                 if source != "interruption" { self.resumeAfterInterruption = false }
                 switch action {
                 case "mixnow":
-                    guard self.blend == nil, !(self.renderer?.isTransitionOrPromotionActive == true) else { throw Failure.invalid }
+                    guard let mixTarget else { throw Failure.invalid }
                     if self.tracks.indices.contains(self.index + 1) && self.available(self.index + 1) {
                         self.triggerMixNow(style: style, commandId: id, completion: completion)
                         return
                     }
                     guard self.preparation?.hasRemaining == true || self.hasMoreQueue else { throw Failure.invalid }
-                    self.pendingMixNow = true
-                    self.pendingMixNowStyle = style
+                    self.pendingMixNow = (mixTarget, style, self.controlRevision, self.epoch)
                     self.preparation?.gate.advance(self.index + 1)
                 case "like", "dislike":
                     guard self.tracks.indices.contains(self.index), let trackId = self.tracks[self.index]["trackId"] as? String else { throw Failure.invalid }
@@ -1495,7 +1508,9 @@ final class NativeMixHost {
                 }
                 self.publish(action)
                 MoraPlaybackJournal.record("native.mix.applied", ["id": id, "outcome": "accepted"])
-                self.reply(completion, .success(self.snapshot))
+                var reply = self.snapshot
+                if action == "mixnow", self.pendingMixNow != nil { reply["mixPending"] = true }
+                self.reply(completion, .success(reply))
             } catch {
                 // Invalid commands do not destroy playback; renderer failures must not resume stale buffers.
                 switch error { case Failure.invalid: break; default: self.fail() }
@@ -1530,6 +1545,8 @@ final class NativeMixHost {
 
         let expectedEpoch = epoch
         let expectedIndex = index
+        let expectedControl = controlRevision
+        let expectedAnalysis = analysisWorker
         let currentTrack = tracks[index]
         let nextTrack = tracks[index + 1]
         let currentEntryId = currentTrack["entryId"] as? String ?? ""
@@ -1575,8 +1592,12 @@ final class NativeMixHost {
                 do {
                     guard self.folder != nil, !self.failed, !self.preparing,
                           self.epoch == expectedEpoch, self.index == expectedIndex,
+                          self.controlRevision == expectedControl, self.analysisWorker === expectedAnalysis,
                           self.tracks.indices.contains(expectedIndex + 1),
+                          self.tracks[expectedIndex]["entryId"] as? String == currentEntryId,
                           self.tracks[expectedIndex + 1]["entryId"] as? String == nextEntryId,
+                          Self.key(self.tracks[expectedIndex], expectedIndex) == Self.key(currentTrack, expectedIndex),
+                          Self.key(self.tracks[expectedIndex + 1], expectedIndex + 1) == Self.key(nextTrack, expectedIndex + 1),
                           self.blend == nil, !(self.renderer?.isTransitionOrPromotionActive == true) else {
                         throw Failure.invalid
                     }
@@ -1656,7 +1677,7 @@ final class NativeMixHost {
         work.async {
             self.initialTicket?.cancel(); self.initialTicket = nil; self.initialConfig = [:]; self.knownManifest = nil
             self.preparation?.cancel(); self.preparation = nil; self.continueWhenPrepared = false; self.skipTarget = -1
-            self.pendingMixNow = false; self.pendingMixNowStyle = nil; self.loggedTransitionEntries.removeAll(); self.lastTransitionLog = nil
+            self.pendingMixNow = nil; self.loggedTransitionEntries.removeAll(); self.lastTransitionLog = nil
             for ticket in self.growing.values { ticket.cancel() }; self.growing.removeAll()
             self.analysisWorker.cancel(); self.analysisWorker = NativeMixAnalysis()
             self.artworkLoader.cancel(); self.artworkLoader = NativeQueueArtwork()

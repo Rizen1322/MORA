@@ -1,5 +1,34 @@
 import Foundation
 
+/// Bind a long press to two queue occurrences. A repeat can have the very same
+/// track ID; a failed download can leave a different item at the same index.
+struct NativeMixTarget {
+    let from: String
+    let to: String
+
+    init?(current: [String: Any]?, prepared: [String: Any]?, loading: String?,
+          expected: (String, String)?, manifest: [String: Any]?) {
+        guard let id = current?["entryId"] as? String, !id.isEmpty else { return nil }
+        var target = prepared?["entryId"] as? String
+        if prepared == nil {
+            target = loading ?? expected?.1
+            // Widget commands have no screen projection to supply an expected pair.
+            if target == nil, let items = manifest?["items"] as? [[String: Any]] {
+                let start = items.lastIndex { $0["entryId"] as? String == id }.map { $0 + 1 } ?? 0
+                if items.indices.contains(start) { target = items[start]["entryId"] as? String }
+            }
+        }
+        guard let target, !target.isEmpty, target != id else { return nil }
+        if let expected, expected.0 != id || expected.1 != target { return nil }
+        from = id
+        to = target
+    }
+
+    func matches(_ current: [String: Any], _ next: [String: Any]) -> Bool {
+        current["entryId"] as? String == from && next["entryId"] as? String == to
+    }
+}
+
 enum NativeMixTimeline {
     static let sourceWindowSize = 8
 

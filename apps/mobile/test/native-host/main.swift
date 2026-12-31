@@ -556,6 +556,16 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         }
         _ = try await call { host.start(id: id, config: ["sampleRate": 48000.0, "position": 0.0, "index": 0, "paused": true,
             "tracks": [["file": 0, "totalFrames": frames, "gainDb": 0.0, "entryId": "E0", "trackId": "T0", "title": "Track 0"]]], completion: $0) }
+        // A stale long press must not claim playback, bump the navigation
+        // revision, or disturb the paused graph before the app sends its queue.
+        let preMixState = host.snapshot
+        var rejectedMix = false
+        do {
+            _ = try await call { host.command("mixnow", source: "player", expectedPair: ("past", "E1"), completion: $0) }
+        } catch { rejectedMix = true }
+        try require(rejectedMix && NativeMixTimeline.currentHostUpdate(preMixState, latest: host.snapshot)
+                    && host.snapshot["playing"] as? Bool == false && host.playReceipt(for: "E0")?.frames == 0,
+                    "Stale mix changed playback or counted prefetched audio")
         // Production mirrors source leases after start(), which deliberately clears old leases.
         let reserved = try await call { host.reserveSources(id: id, count: 7, completion: $0) }
         let keys = reserved["keys"] as! [Int]
