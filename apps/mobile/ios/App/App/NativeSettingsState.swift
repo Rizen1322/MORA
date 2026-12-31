@@ -146,6 +146,27 @@ struct NativeTrackListAppearance: Equatable {
     }
 }
 
+/// A full settings reply may predate a successful player edit. Keep just the
+/// fields actually changed since the read, including an on–off–on sequence.
+struct NativeMixEdits {
+    private var mode: (id: UUID, enabled: Bool)?
+    private var style: (id: UUID, value: String)?
+
+    mutating func note(enabled: Bool, style: String? = nil) {
+        mode = (UUID(), enabled)
+        if let style { self.style = (UUID(), style) }
+    }
+
+    func applying(to raw: [String: Any], since read: Self) -> [String: Any] {
+        guard mode?.id != read.mode?.id, var mix = raw["automix"] as? [String: Any] else { return raw }
+        if let mode { mix["enabled"] = mode.enabled }
+        if let style, style.id != read.style?.id { mix["style"] = style.value }
+        var updated = raw
+        updated["automix"] = mix
+        return updated
+    }
+}
+
 /// The album switch and AutoMix preferences edit one global setting with
 /// opposite labels. Keep the last confirmed value separate from fast taps.
 struct NativeAlbumTransitions {

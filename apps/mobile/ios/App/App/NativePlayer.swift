@@ -710,6 +710,8 @@ final class NativePlayerModel: ObservableObject {
     private var action = "close"
     private let host: NativeMixHost
     private var timer: Timer?
+    private var mixReadTask: Task<Void, Never>?
+    private var mixEdits = NativeMixEdits()
     private var artworkKey = ""
 
     init(host: NativeMixHost) {
@@ -787,20 +789,21 @@ final class NativePlayerModel: ObservableObject {
         retryMissingArtwork()
         refresh()
         if NativeShellStore.shared?.sharedLibrary == true {
-            Task { @MainActor [weak self, weak timer] in
-                guard let timer, self?.timer === timer,
+            let read = mixEdits
+            mixReadTask = Task { @MainActor [weak self, weak timer] in
+                guard !Task.isCancelled, let timer, self?.timer === timer,
                       let settings = try? await NativeServerApp.request("GET", "/api/settings"),
-                      let automix = settings["automix"] as? [String: Any],
-                      let self, self.timer === timer, !self.changingMode else { return }
-                let enabled = automix["enabled"] as? Bool ?? true
-                let style = automix["style"] as? String ?? "auto"
-                if self.automixStyle != style { self.automixStyle = style }
-                if self.modes.automix != enabled { self.modes.automix = enabled }
+                      !Task.isCancelled, let self, self.timer === timer,
+                      let automix = self.mixEdits.applying(to: settings, since: read)["automix"] as? [String: Any] else { return }
+                if let style = automix["style"] as? String, self.automixStyle != style { self.automixStyle = style }
+                if let enabled = automix["enabled"] as? Bool, self.modes.automix != enabled { self.modes.automix = enabled }
             }
         }
     }
     func stop() {
         timer?.invalidate(); timer = nil
+        mixReadTask?.cancel()
+        mixReadTask = nil
         if let task = artworkTask {
             task.cancel()
             artworkTask = nil
@@ -1166,7 +1169,7 @@ final class NativePlayerModel: ObservableObject {
         }
     }
 
-    func playbackMode(_ mode: String) {
+    func playbackMode(_ mode: String, enabled: Bool? = nil) {
         guard !changingMode, let store = NativeShellStore.shared else { return }
         changingMode = true
         UISelectionFeedbackGenerator().selectionChanged()
@@ -1174,8 +1177,14 @@ final class NativePlayerModel: ObservableObject {
             defer { changingMode = false }
             do {
                 if store.sharedLibrary {
-                    try await NativeQueueController.shared.setMode(mode)
                     let qc = NativeQueueController.shared
+                    if mode == "automix", let enabled {
+                        // A Switch expresses a value. Inverting a separate GET
+                        // can do the opposite when the displayed snapshot is old.
+                        try await qc.saveMixMode(enabled: enabled)
+                    } else {
+                        try await qc.setMode(mode)
+                    }
                     modes = NativePlaybackModes([
                         "shuffle": qc.shuffle,
                         "repeat": qc.repeatMode,
@@ -1185,6 +1194,7 @@ final class NativePlayerModel: ObservableObject {
                 } else {
                     modes = NativePlaybackModes(try await store.call("playbackMode", ["mode": mode]) as? [String: Any] ?? [:])
                 }
+                if mode == "automix" { mixEdits.note(enabled: modes.automix) }
             }
             catch { if !NativeShellStore.isCancelled(error) { actionError = error.localizedDescription } }
         }
@@ -1209,6 +1219,7 @@ final class NativePlayerModel: ObservableObject {
                 }
                 if style != "off" { automixStyle = style }
                 modes.automix = style != "off"
+                mixEdits.note(enabled: modes.automix, style: style == "off" ? nil : style)
                 store.show("AutoMix · \(label)")
             } catch {
                 if !NativeShellStore.isCancelled(error) { actionError = error.localizedDescription }
@@ -4000,7 +4011,7 @@ private struct NativeQueueModes: View {
                 Toggle("AutoMix", isOn: Binding(
                     get: { model.modes.automix },
                     set: { enabled in
-                        if enabled != model.modes.automix { model.playbackMode("automix") }
+                        if enabled != model.modes.automix { model.playbackMode("automix", enabled: enabled) }
                     }
                 ))
                 .font(.subheadline.weight(.semibold))

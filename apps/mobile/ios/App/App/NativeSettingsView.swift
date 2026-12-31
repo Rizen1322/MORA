@@ -204,6 +204,7 @@ struct NativeSettingsView: View {
     @State private var loading = false
     @State private var editingSlider = false
     @State private var settingsEdit = 0
+    @State private var mixEdits = NativeMixEdits()
     @State private var failure: String?
     @State private var message: String?
     @State private var advanced = false
@@ -381,6 +382,7 @@ struct NativeSettingsView: View {
     }
 
     private func reflectMixMode(_ enabled: Bool) {
+        mixEdits.note(enabled: enabled)
         if let updated = try? settings?.replacing("automix", "enabled", with: enabled) { settings = updated }
         if let updated = try? confirmed?.replacing("automix", "enabled", with: enabled) { confirmed = updated }
     }
@@ -708,6 +710,7 @@ struct NativeSettingsView: View {
     @MainActor private func load(silent: Bool = false) async {
         guard !busy, !loading, !editingSlider else { return }
         let edit = settingsEdit
+        let mixRead = mixEdits
         let albumRead = store.beginAlbumRead()
         // A silent GET can outlive a successful PUT. The spinner can already
         // be gone by then, so "not busy" alone cannot establish ownership.
@@ -719,7 +722,7 @@ struct NativeSettingsView: View {
         do {
             let raw = try await NativeServerApp.request("GET", "/api/settings")
             guard current() else { return }
-            let value = try NativeSettingsState(raw)
+            let value = try NativeSettingsState(mixEdits.applying(to: raw, since: mixRead))
             settings = value; confirmed = value; failure = nil
             store.applyAlbumRead(raw, ticket: albumRead)
             MoraThemeManager.shared.applyServerAppearance(value.raw["ui"] as? [String: Any])
@@ -742,8 +745,9 @@ struct NativeSettingsView: View {
                 } else {
                     patch = NativeSettingsState.patch(group, key, value)
                 }
+                let mixRead = mixEdits
                 let raw = try await NativeServerApp.request("PUT", "/api/settings", body: patch)
-                let saved = try NativeSettingsState(raw)
+                let saved = try NativeSettingsState(mixEdits.applying(to: raw, since: mixRead))
                 settings = saved; confirmed = saved
                 if group == "automix" { NativeQueueController.shared.refreshUpcomingTransitions() }
                 MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
@@ -804,8 +808,9 @@ struct NativeSettingsView: View {
             store.refreshLibrary()
             do {
                 let albumRead = store.beginAlbumRead()
+                let mixRead = mixEdits
                 let raw = try await NativeServerApp.request("GET", "/api/settings")
-                let saved = try NativeSettingsState(raw)
+                let saved = try NativeSettingsState(mixEdits.applying(to: raw, since: mixRead))
                 store.applyAlbumRead(raw, ticket: albumRead)
                 settings = saved; confirmed = saved
                 MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])

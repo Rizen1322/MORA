@@ -128,3 +128,23 @@ require(album.finish(true, saved: true) && album.pending == nil, "finish")
 require(album.request(false) && !album.request(true) && !album.request(false), "ABA")
 require(album.finish(false, saved: true) && !album.enabled && album.pending == nil, "ABA needs just one PUT")
 print("Album transition setting passed")
+
+// A late settings response must retain the selected mode and style, but must
+// still refresh fields not changed by the switch.
+var edits = NativeMixEdits()
+let oldMix: [String: Any] = ["automix": ["enabled": true, "style": "tight", "fallbackSeconds": 7], "wave": ["mood": "calm"]]
+let read = edits
+edits.note(enabled: false)
+let offMix = edits.applying(to: oldMix, since: read)
+let offOptions = offMix["automix"] as! [String: Any]
+require(offOptions["enabled"] as? Bool == false && offOptions["style"] as? String == "tight", "only mode edited")
+require((offMix["wave"] as? [String: String])?["mood"] == "calm", "preserve other sections")
+edits.note(enabled: true, style: "smooth")
+edits.note(enabled: false)
+let lateMix = edits.applying(to: oldMix, since: read)["automix"] as! [String: Any]
+require(lateMix["enabled"] as? Bool == false && lateMix["style"] as? String == "smooth", "stick to last style and switch")
+require(lateMix["fallbackSeconds"] as? Int == 7, "allow unrelated edits")
+let freshMix = edits.applying(to: oldMix, since: edits)["automix"] as! [String: Any]
+require(freshMix["enabled"] as? Bool == true && freshMix["style"] as? String == "tight", "new reads can observe outside edits")
+require(edits.applying(to: [:], since: read).isEmpty, "do not synthesize missing groups")
+print("AutoMix edits and overlapping settings replies passed")
