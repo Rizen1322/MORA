@@ -203,6 +203,7 @@ struct NativeSettingsView: View {
     @State private var busy = false
     @State private var loading = false
     @State private var editingSlider = false
+    @State private var settingsEdit = 0
     @State private var failure: String?
     @State private var message: String?
     @State private var advanced = false
@@ -703,19 +704,28 @@ struct NativeSettingsView: View {
 
     @MainActor private func load(silent: Bool = false) async {
         guard !busy, !loading, !editingSlider else { return }
+        let edit = settingsEdit
+        // A silent GET can outlive a successful PUT. The spinner can already
+        // be gone by then, so "not busy" alone cannot establish ownership.
+        func current() -> Bool {
+            !Task.isCancelled && settingsEdit == edit && (!silent || (!busy && !editingSlider))
+        }
         if silent { loading = true } else { busy = true }
         defer { if silent { loading = false } else { busy = false } }
         do {
             let raw = try await NativeServerApp.request("GET", "/api/settings")
+            guard current() else { return }
             let value = try NativeSettingsState(raw)
-            guard !silent || !busy else { return }
             settings = value; confirmed = value; failure = nil
             MoraThemeManager.shared.applyServerAppearance(value.raw["ui"] as? [String: Any])
             NativeDownloadManager.shared.applySettings(value.raw["downloads"] as? [String: Any] ?? [:])
-        } catch { failure = error.localizedDescription }
+        } catch {
+            if current() && !NativeShellStore.isCancelled(error) { failure = error.localizedDescription }
+        }
     }
     private func save(_ group: String, _ key: String, _ value: Any) {
         guard !busy, settings != nil else { return }
+        settingsEdit &+= 1
         busy = true; failure = nil; message = nil
         settings = try? settings?.replacing(group, key, with: value)
         Task { @MainActor in
@@ -781,6 +791,7 @@ struct NativeSettingsView: View {
     }
     private func restoreBackup() {
         guard let backup else { return }
+        settingsEdit &+= 1
         perform {
             let result = try await NativeServerApp.request("POST", "/api/backup/playlists/restore", body: backup.raw)
             self.backup = nil

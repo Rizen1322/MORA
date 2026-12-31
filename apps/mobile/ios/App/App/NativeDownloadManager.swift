@@ -20,9 +20,11 @@ import Network
     private var limitBytes: Int64 = 512 * 1024 * 1024
     private var serverAvailableBytes: Int64?
     private var cacheBudget: Int64 { min(limitBytes, serverAvailableBytes ?? limitBytes) }
-    private(set) var keepWave: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepWave")
+    private(set) var settingsRevision = 0
+    private(set) var settingsLoadedAt: TimeInterval?
+    private(set) var keepWave: Int = max(0, min(50, UserDefaults.standard.integer(forKey: "mora.downloads.keepWave")))
     private(set) var autoLiked = UserDefaults.standard.bool(forKey: "mora.downloads.autoLiked")
-    private(set) var keepLikes: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepLikes")
+    private(set) var keepLikes: Int = max(0, min(200, UserDefaults.standard.integer(forKey: "mora.downloads.keepLikes")))
     private var completion: (() -> Void)?
     #if DEBUG
     private var visualFixtureId: String?
@@ -284,6 +286,7 @@ import Network
     }
     func setWiFiOnly(_ enabled: Bool) {
         guard enabled != wifiOnly else { return }
+        settingsRevision &+= 1
         UserDefaults.standard.set(enabled, forKey: "mora.downloads.wifiOnly")
         for (id, task) in Array(tasks) {
             guard var request = task.originalRequest else { continue }
@@ -297,12 +300,15 @@ import Network
         publish(force: true)
     }
     func applySettings(_ downloads: [String: Any]) {
+        guard !downloads.isEmpty else { return }
+        settingsRevision &+= 1
         if let enabled = downloads["autoLiked"] as? Bool {
             autoLiked = enabled
             UserDefaults.standard.set(enabled, forKey: "mora.downloads.autoLiked")
         }
         if let wifi = downloads["wifiOnly"] as? Bool { setWiFiOnly(wifi) }
         if let kw = (downloads["keepWave"] as? NSNumber)?.intValue {
+            settingsLoadedAt = ProcessInfo.processInfo.systemUptime
             keepWave = max(0, min(50, kw))
             UserDefaults.standard.set(keepWave, forKey: "mora.downloads.keepWave")
         }

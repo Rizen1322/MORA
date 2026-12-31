@@ -162,6 +162,7 @@ import Foundation
             if let refillFailure, waveError == refillFailure.message { waveError = nil }
             refillFailure = nil
             cancelCatalogLookup()
+            cancelDownloadSettings()
             cancelSelection()
             retuneTask?.cancel()
             retuneTask = nil
@@ -354,7 +355,7 @@ import Foundation
     private var restoringQueue = false
     private var recordingRevision = 0
     private var lastFailedJob: String?
-    private var cachedKeepWave: (count: Int, at: Date)?
+    private var downloadSettingsTask: Task<[String: Any]?, Never>?
     private var rescuedEndedEntryId: String?
     private var waveRecoveryTask: Task<Void, Never>?
     private var stalledWaveTask: (interrupted: Bool, task: Task<Void, Never>)?
@@ -1504,6 +1505,7 @@ import Foundation
     func handleNetworkChange(offline: Bool) {
         let changed = offline != waveOffline
         waveOffline = offline
+        if offline { cancelDownloadSettings() }
         if changed, !isWave, startingRevision == nil, NativeMixHost.shared.active {
             scheduleSync(preservePendingSkip: true)
         }
@@ -2781,25 +2783,43 @@ import Foundation
         append(picks.map { Entry(entryId: UUID().uuidString, trackId: $0) })
     }
 
+    private func cancelDownloadSettings() {
+        downloadSettingsTask?.cancel()
+        downloadSettingsTask = nil
+    }
+
     private func prefetchUpcomingIfNeeded() async {
-        guard !waveOfflineOnly, !waveFallbackActive, !(NativeShellStore.shared?.offline ?? waveOffline) else { return }
-        let request = waveRequestId
-        let store = NativeShellStore.shared
-        let keepWave: Int
-        if let cached = cachedKeepWave, Date().timeIntervalSince(cached.at) < 60 {
-            keepWave = cached.count
-        } else {
-            let settings = try? await NativeServerApp.request("GET", "/api/settings", body: nil)
-            let downloads = settings?["downloads"] as? [String: Any] ?? [:]
-            NativeDownloadManager.shared.applySettings(downloads)
-            let count = (downloads["keepWave"] as? NSNumber)?.intValue ?? 0
-            cachedKeepWave = (count, Date())
-            keepWave = count
+        func eligible() -> Bool {
+            !Task.isCancelled && !waveOfflineOnly && !waveFallbackActive && !(NativeShellStore.shared?.offline ?? waveOffline)
         }
-        guard request == waveRequestId else { return }
-        let waveIds = isWave && keepWave > 0 ? entries.dropFirst(index + 1).prefix(min(keepWave, 10)).map(\.trackId) : []
-        let likeIds = store?.liked.prefix(NativeDownloadManager.shared.keepLikes).map(\.id) ?? []
-        await NativeDownloadManager.shared.syncSmartCache(waveTrackIds: waveIds, likedTrackIds: likeIds)
+        guard eligible() else { return }
+        let manager = NativeDownloadManager.shared
+        let request = waveRequestId
+        if manager.settingsLoadedAt.map({ ProcessInfo.processInfo.systemUptime - $0 < 60 }) != true {
+            // One reader per active queue. Its continuation takes the latest
+            // window so a simultaneous refill needs no second fetch or worker.
+            guard downloadSettingsTask == nil else { return }
+            let revision = manager.settingsRevision
+            let task = Task { @MainActor () -> [String: Any]? in
+                guard !Task.isCancelled else { return nil }
+                return try? await NativeServerApp.request("GET", "/api/settings", body: nil)
+            }
+            downloadSettingsTask = task
+            let raw = await task.value
+            guard request == waveRequestId, !task.isCancelled else { return }
+            downloadSettingsTask = nil
+            guard eligible() else { return }
+            if revision == manager.settingsRevision {
+                // Neither a failed request nor a partial response is a request
+                // to turn off smart caching for the next minute.
+                guard let downloads = raw?["downloads"] as? [String: Any], downloads["keepWave"] is NSNumber else { return }
+                manager.applySettings(downloads)
+            }
+        }
+        guard request == waveRequestId, eligible() else { return }
+        let waveIds = isWave && manager.keepWave > 0 ? entries.dropFirst(index + 1).prefix(min(manager.keepWave, 10)).map(\.trackId) : []
+        let likeIds = NativeShellStore.shared?.liked.prefix(max(0, manager.keepLikes)).map(\.id) ?? []
+        await manager.syncSmartCache(waveTrackIds: waveIds, likedTrackIds: likeIds)
     }
 
     private func collectYandexWaveEntries(from res: [String: Any], limit: Int, excluding: Set<String>,

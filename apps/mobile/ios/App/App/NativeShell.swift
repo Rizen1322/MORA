@@ -2718,11 +2718,16 @@ final class NativeShellStore: ObservableObject {
         guard timer == nil, UIApplication.shared.applicationState != .background else { return }
         if !syncedSettingsOnce && sharedLibrary {
             syncedSettingsOnce = true
+            let manager = NativeDownloadManager.shared
+            let revision = manager.settingsRevision
             Task { @MainActor in
-                guard let raw = try? await NativeServerApp.request("GET", "/api/settings") else { return }
+                guard let raw = try? await NativeServerApp.request("GET", "/api/settings") else {
+                    self.syncedSettingsOnce = false
+                    return
+                }
                 MoraThemeManager.shared.applyServerAppearance(raw["ui"] as? [String: Any])
-                if let dl = raw["downloads"] as? [String: Any] {
-                    NativeDownloadManager.shared.applySettings(dl)
+                if revision == manager.settingsRevision, let dl = raw["downloads"] as? [String: Any] {
+                    manager.applySettings(dl)
                 }
             }
         }

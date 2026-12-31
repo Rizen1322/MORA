@@ -86,8 +86,20 @@ enum NativePCMDecoder {
             return job
         }
     }
-    func applySettings(_ raw: [String: Any]) {}
-    func syncSmartCache(waveTrackIds: [String], likedTrackIds: [String]) async {}
+    var applied: [Int] = [], smartTargets: [[String]] = []
+    var keepWave = 0, settingsRevision = 0
+    var settingsLoadedAt: TimeInterval?
+    func applySettings(_ raw: [String: Any]) {
+        settingsRevision &+= 1
+        if let count = (raw["keepWave"] as? NSNumber)?.intValue {
+            keepWave = count
+            settingsLoadedAt = ProcessInfo.processInfo.systemUptime
+        }
+        applied.append((raw["keepWave"] as? NSNumber)?.intValue ?? -1)
+    }
+    func syncSmartCache(waveTrackIds: [String], likedTrackIds: [String]) async {
+        smartTargets.append(waveTrackIds)
+    }
 }
 final class NativeShellStore {
     static let shared: NativeShellStore? = NativeShellStore()
@@ -682,6 +694,67 @@ enum NativeServer {
         host.starts == ["1-1"] && feedback.count == 2 && Set(feedback) == ["radioStarted","trackStarted"]
 }
 
+@MainActor private func checkSmartPrefetch(_ scenario: String, _ q: NativeQueueController) async throws -> Bool {
+    let store = NativeShellStore.shared!, manager = NativeDownloadManager.shared, transport = NativeServerApp.fixture!
+    let album = NativeQueueController.Context(type: "album", id: "old", label: "Test")
+    var held: CheckedContinuation<Void,Never>?
+    var settings = 0, waves = 0, cancelled = false
+    let failed = scenario == "smart-failed" || scenario == "smart-empty"
+    NativeServerApp.fixture = { path, body in
+        if path == "/api/settings" {
+            settings += 1
+            let number = settings
+            if number == 1 {
+                if scenario == "smart-failed" { throw URLError(.timedOut) }
+                if scenario == "smart-empty" { return [:] }
+                if scenario != "smart-rehit" {
+                    await withCheckedContinuation { held = $0 }
+                    cancelled = Task.isCancelled
+                }
+            }
+            return ["downloads": ["keepWave": number == 1 && scenario != "smart-rehit" ? 7 : 2]]
+        }
+        if path == "/api/providers/yandex/wave" {
+            waves += 1
+            let ids = scenario == "smart-joined" ? (waves == 1 ? ["a"] : ["b","c","d"]) : ["a","b","c","d"]
+            return ["items": ids.map { ["trackId": $0] }]
+        }
+        return try await transport(path, body)
+    }
+    func wait(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<200 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
+        return condition()
+    }
+    if scenario == "smart-joined" || scenario == "smart-update" { try await q.startWave(source: "yandex", offline: false) }
+    else { try await q.play(trackIds: ["before"], at: 0, context: album) }
+    guard try await wait({ settings > 0 }) else { return false }
+    if !failed && scenario != "smart-rehit" { guard try await wait({ held != nil }) else { return false } }
+    switch scenario {
+    case "smart-joined": guard try await wait({ q.entries.count == 4 }) else { held?.resume(); return false }
+    case "smart-update": manager.applySettings(["keepWave": 1])
+    case "smart-offline":
+        store.offline = true
+        q.handleNetworkChange(offline: true)
+    default:
+        if failed || scenario == "smart-rehit" { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await q.startWave(source: "yandex", offline: false)
+        if scenario == "smart-replace" { _ = try await wait({ manager.applied.contains(2) }) }
+    }
+    held?.resume()
+    try await Task.sleep(nanoseconds: 55_000_000)
+    print("settings=\(settings) waves=\(waves) applied=\(manager.applied) cancelled=\(cancelled) targets=\(manager.smartTargets)")
+    let selections = manager.smartTargets.filter { !$0.isEmpty }
+    switch scenario {
+    case "smart-joined": return settings == 1 && manager.applied == [7] && selections == [["b","c","d"]]
+    case "smart-update": return settings == 1 && manager.applied == [1] && selections == [["b"]]
+    case "smart-offline": return manager.applied.isEmpty && manager.smartTargets.isEmpty
+    case "smart-rehit": return settings == 1 && manager.applied == [2] && selections == [["b","c"]]
+    default:
+        return settings == 2 && manager.applied == [2] && selections == [["b","c"]] &&
+            (scenario != "smart-replace" || cancelled)
+    }
+}
+
 @MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, store = NativeShellStore.shared!
     let refill = scenario.hasPrefix("api-refill")
@@ -862,6 +935,8 @@ enum NativeServer {
         return try await checkArtistSelection(scenario, queue)
     case "track-source", "track-offline", "track-malformed", "track-foreign-session", "artist-legacy":
         return try await checkTrackRadio(scenario, queue)
+    case "smart-replace", "smart-failed", "smart-empty", "smart-update", "smart-joined", "smart-offline", "smart-rehit":
+        return try await checkSmartPrefetch(scenario, queue)
     case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
         return try await checkAPIFailure(scenario, queue)
     case "empty-restore":
