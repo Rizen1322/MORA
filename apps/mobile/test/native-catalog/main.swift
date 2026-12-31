@@ -501,3 +501,91 @@ do {
     _ = try await cancelled.value
     fail("cancelled public search published")
 } catch is CancellationError {}
+
+actor HeldArtistCatalog {
+    var gate: CheckedContinuation<Void, Never>?
+    func respond(_ url: URL) async -> (Int, Data) {
+        switch url.path {
+        case "/artists/7/brief-info":
+            return (200, json(["result": [
+                "artist": ["id": 7, "name": "Fixture"],
+                "popularTracks": [["id": 1, "title": "Initial"]],
+            ]]))
+        case "/artists/7/direct-albums":
+            let first = url.query?.contains("page=0&") == true
+            if !first { await withCheckedContinuation { gate = $0 } }
+            return (200, json(["result": [
+                "total": 2, "perPage": 1, "albums": [["id": first ? 11 : 12, "title": first ? "One" : "Two"]],
+            ]]))
+        case "/artists/7/tracks":
+            return (200, json(["result": [
+                "total": 1, "perPage": 50,
+                "tracks": [["id": 9, "title": "Complete", "durationMs": 90000]],
+            ]]))
+        default: fail("unexpected fixture request")
+        }
+    }
+    func waitForAlbums() async throws {
+        for _ in 0..<2000 {
+            if gate != nil { return }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        fail("album page did not start")
+    }
+    func resumeAlbums() { gate?.resume(); gate = nil }
+}
+
+// Albums and all tracks are independent controls on a single artist page.
+do {
+    let state = NativeCatalogState()
+    let artist = HeldArtistCatalog()
+    state.yandex = NativeYandexCatalog(credentialsLoader: { ("stub", "https://catalog.invalid") }, fetch: { request, _ in
+        await artist.respond(request.url!)
+    })
+    _ = try await state.page("/catalog/artist/7", request: failRequest)
+    let slow = Task { try await state.completeArtistSection("catalogMore", args: ["id": "7"], request: failRequest) }
+    try await artist.waitForAlbums()
+    try await state.completeArtistSection("catalogMoreTracks", args: ["id": "7"], request: failRequest)
+    let loaded = try await state.page("/catalog/artist/7", request: failRequest)
+    check(rows(sections(loaded)[1]).first?["title"] as? String == "Complete", "full track list loaded before album page")
+    await artist.resumeAlbums()
+    try await slow.value
+    let final = try await state.page("/catalog/artist/7", request: failRequest)
+    check(rows(sections(final)[1]).first?["title"] as? String == "Complete", "slow albums must preserve all tracks")
+    check((rows(sections(final)[2]).first?["items"] as? [[String: Any]])?.count == 2, "both albums retained")
+}
+
+do {
+    let search = NativeCatalogState()
+    let first = try await search.searchYandex(query: "First", scope: "all", more: false, previousSession: nil, request: { _, _, _ in
+        ["page": 0, "hasMore": ["tracks": true]]
+    })
+    let sid = first["session"] as? String
+    do {
+        _ = try await search.searchYandex(query: "First", scope: "all", more: true, previousSession: sid, request: { _, _, _ in
+            ["page": 0, "hasMore": ["tracks": true]]
+        })
+        fail("wrong page accepted")
+    } catch {}
+    let last = try await search.searchYandex(query: "First", scope: "all", more: true, previousSession: sid, request: { _, path, _ in
+        check(path.contains("page=1"), "retry uses same page after stale response")
+        return ["page": 1, "hasMore": ["tracks": false]]
+    })
+    do {
+        _ = try await search.searchYandex(query: "First", scope: "all", more: true, previousSession: last["session"] as? String, request: failRequest)
+        fail("past end pagination")
+    } catch {}
+}
+print("Native artist sections and search cursor passed")
+
+do {
+    let state = NativeCatalogState()
+    let page = try await state.page("/catalog/artist/44", request: { _, _, _ in
+        ["artist": ["name": "Fixture"], "popularTracks": [
+            ["id": "44", "title": "Unknown time", "duration": 1e150],
+            ["id": "45", "title": "Valid time", "duration": 181.2],
+        ]]
+    })
+    let durations = rows(sections(page)[1])
+    check(durations.count == 2 && durations[0]["tag"] == nil && durations[1]["tag"] as? String == "3:01", "track duration rendering")
+}

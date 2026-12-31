@@ -156,43 +156,56 @@ final class NativeCatalogState {
         name == "catalogMore" || name == "catalogMoreTracks"
     }
 
+    /// The two cursors share a cache entry. Merge against its latest contents
+    /// under the same lock, including when the older network call returns last.
+    private func mergeArtistPage(_ key: String, generation: Int, snapshot: [String: Any],
+                                 cursor: String, page: Int, apply: (inout [String: Any]) -> Void) throws {
+        try stateLock.withLock {
+            guard !Task.isCancelled, _pageGeneration == generation else { throw CancellationError() }
+            var latest = cached(key) ?? snapshot
+            if let current = latest[cursor] as? Int, current >= page { return }
+            apply(&latest)
+            latest[cursor] = page
+            store(key, data: latest, generation: generation)
+        }
+    }
+
     func execute(_ name: String, _ args: [String: Any], request: Request) async throws {
         guard Self.supports(name), let id = args["id"] as? String, !id.isEmpty else { return }
         let key = "yandex/artist/\(id)"
         let pageGen = pageGeneration
-        var data = cached(key) ?? [:]
-        if name == "catalogMoreTracks", let yandex {
-            let page = ((data["trackPage"] as? Int) ?? -1) + 1
+        let data = cached(key) ?? [:]
+        if name == "catalogMoreTracks" {
+            guard let yandex, data["hasMoreTracks"] as? Bool != false else { return }
+            let current = data["trackPage"] as? Int ?? -1
+            guard (-1..<100).contains(current) else { return }
+            let page = current + 1
             let result = try await yandex.artistTracks(id, page: page)
-            guard pageGen == pageGeneration else { throw CancellationError() }
-            var latest = cached(key) ?? data
-            let tracks = (latest["allTracks"] as? [[String: Any]] ?? []) + result.tracks
-            latest["allTracks"] = Self.unique(tracks) { ($0["externalId"] ?? $0["id"]) as? String ?? "" }
-            latest["trackPage"] = page
-            latest["hasMoreTracks"] = result.more
-            store(key, data: latest, generation: pageGen)
+            try mergeArtistPage(key, generation: pageGen, snapshot: data, cursor: "trackPage", page: page) { latest in
+                let tracks = (latest["allTracks"] as? [[String: Any]] ?? []) + result.tracks
+                latest["allTracks"] = Self.unique(tracks) { ($0["externalId"] ?? $0["id"]) as? String ?? "" }
+                latest["hasMoreTracks"] = page < 100 && result.more
+            }
             return
         }
-        let nextPage = (data["page"] as? NSNumber)?.intValue ?? 0
-        let account = yandexGeneration
+        let nextPage = data["page"] as? Int ?? 0
+        guard (0..<100).contains(nextPage), data["hasMoreAlbums"] as? Bool != false else { return }
         let more: [String: Any]
         if let yandex {
             more = try await yandex.artistPage(id, page: nextPage + 1)
         } else {
             more = try await request("GET", "/api/catalog/yandex/artists/\(Self.enc(id))?page=\(nextPage + 1)&sort=year", nil)
         }
-        guard yandexGeneration == account else { throw CancellationError() }
-        let existing = data["albums"] as? [[String: Any]] ?? []
-        let added = more["albums"] as? [[String: Any]] ?? []
-        var seen = Set(existing.compactMap { $0["id"] as? String })
-        let merged = existing + added.filter {
-            guard let aid = $0["id"] as? String else { return false }
-            return seen.insert(aid).inserted
+        try mergeArtistPage(key, generation: pageGen, snapshot: data, cursor: "page", page: nextPage + 1) { latest in
+            let existing = latest["albums"] as? [[String: Any]] ?? []
+            let added = more["albums"] as? [[String: Any]] ?? []
+            var seen = Set(existing.compactMap { $0["id"] as? String })
+            latest["albums"] = existing + added.filter {
+                guard let aid = $0["id"] as? String else { return false }
+                return seen.insert(aid).inserted
+            }
+            latest["hasMoreAlbums"] = nextPage + 1 < 100 && more["hasMoreAlbums"] as? Bool == true
         }
-        data["albums"] = merged
-        data["hasMoreAlbums"] = more["hasMoreAlbums"] as? Bool ?? false
-        data["page"] = nextPage + 1
-        store(key, data: data, generation: pageGen)
     }
 
     /// One user action drains the provider cursor. Only materialize the SwiftUI rows once.
@@ -442,15 +455,15 @@ final class NativeCatalogState {
             guard prev.source == "yandex", prev.query == cleanQuery, prev.scope == validScope else {
                 throw NSError(domain: "NativeCatalogState", code: 3, userInfo: [NSLocalizedDescriptionKey: "Поиск уже изменился"])
             }
+            guard prev.more, (0..<100).contains(prev.page) else {
+                throw NSError(domain: "NativeCatalogState", code: 4, userInfo: [NSLocalizedDescriptionKey: "Больше результатов нет"])
+            }
             previous = prev
         } else {
             previous = nil
         }
 
         let nextPage = previous.map { $0.page + 1 } ?? 0
-        guard nextPage <= 100 else {
-            throw NSError(domain: "NativeCatalogState", code: 4, userInfo: [NSLocalizedDescriptionKey: "Слишком много страниц результатов"])
-        }
 
         let found: [String: Any]
         if let yandex {
@@ -461,7 +474,10 @@ final class NativeCatalogState {
                 : "/api/catalog/yandex/search?q=\(Self.enc(cleanQuery))&page=\(nextPage)&type=\(Self.enc(validScope))"
             found = try await request("GET", path, nil)
         }
-        guard yandexGeneration == account else { throw CancellationError() }
+        guard !Task.isCancelled, yandexGeneration == account else { throw CancellationError() }
+        if let returnedPage = found["page"], returnedPage as? Int != nextPage {
+            throw NSError(domain: "NativeCatalogState", code: 4, userInfo: [NSLocalizedDescriptionKey: "Сервис вернул другую страницу. Повторите загрузку."])
+        }
 
         let incomingTracks = Self.enrichTracks(found["tracks"] as? [[String: Any]] ?? [], defaultProvider: "yandex", lookup: localLookup, pendingReactions: externalReactions)
         let incomingArtists = (found["artists"] as? [[String: Any]] ?? []).map { raw -> [String: Any] in
@@ -484,13 +500,12 @@ final class NativeCatalogState {
         let mergedPlaylists = Self.unique((previous?.playlists ?? []) + incomingPlaylists) { $0["id"] as? String ?? "" }
         let hasMoreMap = found["hasMore"] as? [String: Any] ?? [:]
         let hasMore = (hasMoreMap["tracks"] as? Bool == true) || (hasMoreMap["artists"] as? Bool == true) || (hasMoreMap["albums"] as? Bool == true) || (hasMoreMap["playlists"] as? Bool == true)
-        let page = (found["page"] as? NSNumber)?.intValue ?? nextPage
 
         let token = UUID().uuidString
         let label = "Яндекс Музыка" + (cleanQuery.isEmpty ? "" : " · " + cleanQuery)
         let session = SearchSession(
-            id: token, source: "yandex", query: cleanQuery, scope: validScope, page: page,
-            items: mergedTracks, artists: mergedArtists, albums: mergedAlbums, playlists: mergedPlaylists, more: hasMore,
+            id: token, source: "yandex", query: cleanQuery, scope: validScope, page: nextPage,
+            items: mergedTracks, artists: mergedArtists, albums: mergedAlbums, playlists: mergedPlaylists, more: nextPage < 100 && hasMore,
             context: ["type": "search", "label": label]
         )
         try storeSession(session, account: account)
@@ -812,8 +827,9 @@ final class NativeCatalogState {
     private static func enc(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? value
     }
-    private static func time(_ seconds: Double) -> String {
-        let value = max(0, Int(seconds))
+    private static func time(_ seconds: Double) -> String? {
+        guard seconds.isFinite, seconds > 0,
+              let value = Int32(exactly: seconds.rounded(.towardZero)) else { return nil }
         return String(format: "%d:%02d", value / 60, value % 60)
     }
     private static func tracksWord(_ n: Int) -> String {

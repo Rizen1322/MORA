@@ -478,3 +478,17 @@ func verifyTransportErrors() async {
 await verifyTransportErrors()
 
 print("Native Yandex catalog: search, home, artist/album pagination, HTML stripping, image security and 401 refresh passed")
+
+// Provider pager metadata is not a bound on a local Int multiplication.
+// A final valid catalog cursor must not show a broken "more" action.
+do {
+    let pager = NativeYandexCatalog(credentialsLoader: { ("stub", "https://catalog.invalid") }, fetch: { request, _ in
+        let perPage = request.url!.query!.contains("text=large") ? (1 << 62) : 2
+        return (200, jsonData(["result": ["tracks": ["total": 203, "perPage": perPage]]]))
+    })
+    for (query, page, expected) in [("large", 1, false), ("ok", 0, true), ("ok", 99, true), ("ok", 100, false)] {
+        let result = try await pager.search(query, page: page, type: "track")
+        check((result["hasMore"] as? [String: Bool])?["tracks"] == expected, "pager bounds on \(page)")
+    }
+}
+print("Native Yandex pager arithmetic passed")

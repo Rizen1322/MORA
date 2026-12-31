@@ -1104,8 +1104,9 @@ final class NativeYandexCatalog {
         let pager = object(section["pager"])
         guard let total = count(section["total"] ?? pager["total"]),
               let perPage = count(section["perPage"] ?? pager["perPage"]),
-              perPage > 0 else { return false }
-        return (page + 1) * perPage < total
+              (0..<100).contains(page), total > 0, perPage > 0 else { return false }
+        // Avoid multiplying untrusted metadata. The last legal page is 100.
+        return page < (total - 1) / perPage
     }
 
     private static func formEncode(_ pairs: [(String, String)]) -> String {
