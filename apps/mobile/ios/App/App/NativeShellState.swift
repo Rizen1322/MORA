@@ -172,6 +172,13 @@ struct NativeWave: Equatable {
     }
 }
 
+/// One cover can arrive late or be replaced without a change of queue index.
+struct NativeMiniArtworkKey: Equatable {
+    let entry: String
+    let track: String
+    let item: ObjectIdentifier?
+}
+
 struct NativeNow: Equatable {
     let id: String, title: String, artist: String, label: String
     let cover: String?

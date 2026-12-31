@@ -1256,8 +1256,11 @@ final class NativeShellStore: ObservableObject {
     private var timer: Timer?
     private var libraryPollTick = 0
     private var userPickedSearchSource = false
-    private var artworkKey = ""
+    private var artworkKey: NativeMiniArtworkKey?
+    private var artworkTask: Task<Void, Never>?
+    private var ambientTask: Task<Void, Never>?
     private var ambientKey = ""
+    private var ambientMissed = false
     private var libraryArtistPaths: [String: String] = [:]
     private var artistRequests: [String: Task<MoraArtistProfile?, Never>] = [:]
     private var artistNavigation: Task<Void, Never>?
@@ -1703,7 +1706,7 @@ final class NativeShellStore: ObservableObject {
             Task { @MainActor in NativeQueueController.shared.saveCurrentPosition() }
         }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in self?.startPolling(); self?.refreshYandexLink(); self?.flushReactions(); self?.sendNetwork() }
-        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.flushReactions() }
+        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.startPolling(); self?.flushReactions() }
         network.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
                 let offline = path.status != .satisfied
@@ -1713,6 +1716,7 @@ final class NativeShellStore: ObservableObject {
                     self.catalog.resetNetworkBreakers()
                     self.onlineEpoch &+= 1
                     self.checkNewYandexLikes()
+                    if self.ambientMissed { self.ambientKey = ""; self.updateAmbientColor() }
                     NotificationCenter.default.post(name: NativeCovers.retryNotification, object: nil)
                     self.flushReactions()
                     self.show("Сеть снова доступна")
@@ -1771,50 +1775,41 @@ final class NativeShellStore: ObservableObject {
     }
 
     private func updateAmbientColor() {
-        guard miniTitle != nil else {
+        guard timer != nil else { return }
+        // A supplied MPMediaItemArtwork is being resized. Wait for it instead
+        // of fetching a second image or attributing the old color to the new ID.
+        if nativePlaying, artworkTask != nil { return }
+        let cover = nativePlaying ? artwork : nil
+        let currentId = nativePlaying ? player.trackId : ui.now?.id
+        let url = (!nativePlaying ? ui.now?.cover : nil) ?? currentId.flatMap { byId[$0]?.cover }
+        guard miniTitle != nil, cover != nil || url?.isEmpty == false else {
+            ambientTask?.cancel()
+            ambientTask = nil
             ambientKey = ""
+            ambientMissed = false
             if ambientColor != .moraMint { ambientColor = .moraMint }
             return
         }
-        let currentId = nativePlaying ? player.trackId : ui.now?.id
-        if nativePlaying, let art = artwork {
-            let key = "img|\(currentId ?? "")|\(artworkKey)"
-            guard key != ambientKey else { return }
-            ambientKey = key
-            Task.detached(priority: .utility) { [weak self] in
-                let color = NativeCovers.dominantColor(from: art)
-                await MainActor.run {
-                    guard let self, self.ambientKey == key else { return }
-                    MoraThemeManager.shared.updateDynamic(from: art)
-                    guard self.ambientColor != color else { return }
-                    self.ambientColor = color
-                }
-            }
-            return
-        }
-        if let coverUrl = (!nativePlaying ? ui.now?.cover : nil) ?? currentId.flatMap({ byId[$0]?.cover }), !coverUrl.isEmpty {
-            let key = "url|\(coverUrl)"
-            guard key != ambientKey else { return }
-            ambientKey = key
-            if let cached = NativeCovers.cached(coverUrl) {
-                Task.detached(priority: .utility) { [weak self] in
-                    let color = NativeCovers.dominantColor(from: cached)
-                    await MainActor.run {
-                        guard let self, self.ambientKey == key else { return }
-                        MoraThemeManager.shared.updateDynamic(from: cached)
-                        guard self.ambientColor != color else { return }
-                        self.ambientColor = color
-                    }
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let img = await NativeCovers.image(coverUrl) else { return }
-                    let color = await Task.detached(priority: .utility) { NativeCovers.dominantColor(from: img) }.value
-                    guard let self, self.ambientKey == key else { return }
-                    MoraThemeManager.shared.updateDynamic(from: img)
-                    guard self.ambientColor != color else { return }
-                    self.ambientColor = color
-                }
+        let key = cover.map { "img|\(ObjectIdentifier($0))" } ?? "url|\(url ?? "")"
+        guard key != ambientKey else { return }
+        ambientKey = key
+        ambientMissed = false
+        ambientTask?.cancel()
+        ambientTask = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let image: UIImage?
+            if let cover { image = cover }
+            else if let url { image = await NativeCovers.image(url) }
+            else { image = nil }
+            guard !Task.isCancelled else { return }
+            let color = image.map { NativeCovers.dominantColor(from: $0) } ?? .moraMint
+            if let image { _ = NativeCoverPalette.colors(for: image) }
+            await MainActor.run { [weak self] in
+                guard !Task.isCancelled, let self, self.ambientKey == key else { return }
+                self.ambientTask = nil
+                self.ambientMissed = image == nil
+                if let image { MoraThemeManager.shared.updateDynamic(from: image) }
+                if self.ambientColor != color { self.ambientColor = color }
             }
         }
     }
@@ -2758,10 +2753,6 @@ final class NativeShellStore: ObservableObject {
                 }
             }
         }
-        refreshPlayer()
-        refreshLibrary()
-        refreshYandexLink()
-        if nativeYandexLinkChecked { checkNewYandexLikes() }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.refreshPlayer()
@@ -2773,45 +2764,78 @@ final class NativeShellStore: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
+        refreshPlayer()
+        updateAmbientColor()
+        refreshLibrary()
+        refreshYandexLink()
+        if nativeYandexLinkChecked { checkNewYandexLikes() }
     }
-    func stopPolling() { timer?.invalidate(); timer = nil }
+    func stopPolling() {
+        timer?.invalidate(); timer = nil
+        if let task = artworkTask {
+            task.cancel()
+            artworkTask = nil
+            artworkKey = nil
+        }
+        if ambientTask != nil || ambientMissed {
+            ambientTask?.cancel()
+            ambientTask = nil
+            ambientKey = ""
+        }
+    }
+
+    /// The polling reply and the Now Playing event must invalidate the same
+    /// image, even when the new song has no artwork at all.
+    private func updateMiniArtwork(_ next: NativePlayerState, item: MPMediaItemArtwork?) -> Bool {
+        let key = NativeMiniArtworkKey(entry: next.entryId, track: next.trackId, item: item.map(ObjectIdentifier.init))
+        guard artworkKey != key else { return false }
+        artworkTask?.cancel()
+        artworkTask = nil
+        ambientTask?.cancel()
+        ambientTask = nil
+        ambientKey = ""
+        if artwork != nil { artwork = nil }
+        artworkKey = timer == nil ? nil : key
+        guard timer != nil, let item else { return true }
+        artworkTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let rendered = item.image(at: CGSize(width: 120, height: 120))
+            await MainActor.run { [weak self] in
+                guard !Task.isCancelled, let self, self.artworkKey == key else { return }
+                self.artworkTask = nil
+                if let rendered { self.artwork = rendered }
+                self.updateAmbientColor()
+            }
+        }
+        return true
+    }
 
     private func refreshPlayer() {
+        guard let timer else { return }
         guard let host, host.active else {
             if player.active {
-                player = NativePlayerState(); artwork = nil; artworkKey = ""
+                player = NativePlayerState()
+                _ = updateMiniArtwork(player, item: nil)
                 playbackProgress.reset()
                 updateNowPlayingBadge()
                 updateAmbientColor()
             }
             return
         }
-        host.playerState(includeQueue: false) { [weak self] result in
-            guard let self, case .success(let value) = result,
+        host.playerState(includeQueue: false) { [weak self, weak timer] result in
+            guard let self, let timer, self.timer === timer, case .success(let value) = result,
                   NativeMixTimeline.currentHostUpdate(value, latest: NativeMixHost.shared.snapshot) else { return }
             Task { @MainActor in NativeQueueController.shared.syncFromHost(value) }
             let next = NativePlayerState(value)
             let metaChanged = next.trackId != self.player.trackId || next.entryId != self.player.entryId || next.title != self.player.title || next.artist != self.player.artist || next.playing != self.player.playing || next.active != self.player.active
             self.playbackProgress.update(next)
+            let artChanged = self.updateMiniArtwork(next, item: value["artwork"] as? MPMediaItemArtwork)
             if metaChanged {
                 self.player = next
                 self.updateNowPlayingBadge()
-                self.updateAmbientColor()
                 self.publishWidget()
             }
-            let key = "\(next.entryId)|\(next.artworkReady)"
-            if key != self.artworkKey {
-                self.artworkKey = key
-                let itemArtwork = value["artwork"] as? MPMediaItemArtwork
-                Task.detached(priority: .userInitiated) { [weak self] in
-                    let rendered = itemArtwork?.image(at: CGSize(width: 120, height: 120))
-                    await MainActor.run {
-                        guard let self, self.artworkKey == key else { return }
-                        self.artwork = rendered
-                        self.updateAmbientColor()
-                    }
-                }
-            }
+            if metaChanged || artChanged { self.updateAmbientColor() }
         }
     }
 
@@ -2828,25 +2852,14 @@ final class NativeShellStore: ObservableObject {
         // The mini player and the lock-screen widget read `player`: keep them current in the foreground too.
         var next = NativePlayerState(state)
         if ended { next.playing = false }
-        let key = "\(next.entryId)|\(next.artworkReady)"
-        if key != artworkKey, let itemArtwork = state["artwork"] as? MPMediaItemArtwork {
-            artworkKey = key
-            Task.detached(priority: .userInitiated) { [weak self] in
-                let rendered = itemArtwork.image(at: CGSize(width: 120, height: 120))
-                await MainActor.run {
-                    guard let self, self.artworkKey == key else { return }
-                    self.artwork = rendered
-                    self.updateAmbientColor()
-                }
-            }
-        }
+        let artChanged = updateMiniArtwork(next, item: state["artwork"] as? MPMediaItemArtwork)
         let metaChanged = next.trackId != player.trackId || next.playing != player.playing || next.title != player.title
             || next.artist != player.artist || next.active != player.active || next.entryId != player.entryId
         playbackProgress.update(next)
+        if metaChanged { player = next }
+        if metaChanged || artChanged { updateAmbientColor() }
         guard metaChanged else { return }
-        player = next
         updateNowPlayingBadge()
-        updateAmbientColor()
         publishWidget()
         if sharedLibrary || next.trackId != ui.now?.id { syncQueueControllerState() }
     }
@@ -2875,6 +2888,11 @@ final class NativeShellStore: ObservableObject {
     var miniTitle: String? { nativePlaying ? player.title : ui.now?.title }
     var miniArtist: String { nativePlaying ? player.artist : ui.now?.artist ?? "" }
     var miniPlaying: Bool { nativePlaying ? player.playing : ui.now?.playing == true }
+    var miniCoverURL: String? {
+        guard nativePlaying else { return ui.now?.cover }
+        guard artwork == nil, artworkTask == nil else { return nil }
+        return byId[player.trackId]?.cover
+    }
     var miniProgress: Double {
         guard nativePlaying, player.duration > 0 else { return 0 }
         return min(1, max(0, player.position / player.duration))
@@ -3436,7 +3454,8 @@ struct NativeShellBar: View {
         HStack(spacing: 0) {
             Button { store.openPlayerFromMini() } label: {
                 HStack(spacing: 10) {
-                    NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 42, radius: 9, image: store.nativePlaying && !station.changedTrack ? store.artwork : nil)
+                    NativeCover(url: station.changedTrack ? nil : store.miniCoverURL, size: 42, radius: 9,
+                                image: store.nativePlaying && !station.changedTrack ? store.artwork : nil)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title.isEmpty ? "MORA" : title).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if !artist.isEmpty {

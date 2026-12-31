@@ -940,7 +940,7 @@ final class NativePlayerModel: ObservableObject {
                     if let image { _ = NativeCoverPalette.colors(for: image) }
                     guard !Task.isCancelled else { return }
                     let blurred = image.flatMap(Self.makeBlurredArtwork)
-                    await MainActor.run {
+                    await MainActor.run { [weak self] in
                         guard !Task.isCancelled, let self, self.artworkKey == key else { return }
                         self.artworkTask = nil
                         if self.artwork !== image { self.artwork = image }
@@ -1633,7 +1633,7 @@ extension Color {
     static var moraBorder: Color { Color(uiColor: MoraThemeStore.shared.textPrimary).opacity(0.10) }
 }
 
-private enum NativeCoverPalette {
+enum NativeCoverPalette {
     struct Colors: Equatable {
         let primary: Color
         let secondary: Color

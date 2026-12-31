@@ -22,6 +22,15 @@ let rows: [[String: Any]] = [
     ["title": "no id"],
 ]
 let tracks = rows.compactMap(NativeTrack.init)
+do {
+    let a = NSObject(), b = NSObject()
+    let key = NativeMiniArtworkKey(entry: "e", track: "song", item: ObjectIdentifier(a))
+    precondition(key == NativeMiniArtworkKey(entry: "e", track: "song", item: ObjectIdentifier(a)))
+    precondition(key != NativeMiniArtworkKey(entry: "e", track: "song", item: ObjectIdentifier(b)))
+    precondition(key != NativeMiniArtworkKey(entry: "e", track: "song", item: nil))
+    precondition(key != NativeMiniArtworkKey(entry: "e", track: "other", item: ObjectIdentifier(a)))
+    precondition(key != NativeMiniArtworkKey(entry: "repeat", track: "song", item: ObjectIdentifier(a)))
+}
 precondition(tracks.map(\.id) == ["a", "b"] && tracks[0].liked && !tracks[1].liked && !tracks[1].ok && tracks[1].duration == 0)
 precondition(NativeSearchText.filter(tracks, "елка звер").map(\.id) == ["a"], "ё and case are ignored, every word must match")
 precondition(NativeSearchText.filter(tracks, "  ").count == 2 && NativeSearchText.filter(tracks, "outrun KAV").map(\.id) == ["b"])
