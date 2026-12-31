@@ -1,5 +1,29 @@
 import Foundation
 
+func checkEvictions() {
+    func done(_ key: String) -> NativeDownloadJob {
+        var job = NativeDownloadJob(trackId: key, title: "", artist: "", album: "", duration: 3, expectedBytes: 512)
+        job.finish(.success(512))
+        return job
+    }
+    let a = done("old"), b = done("protected"), c = done("next")
+    var reads = 0
+    func plan(_ amount: Int64, budget: Int64, replacing: String? = nil) -> Set<String> {
+        NativeDownloadJob.evictionPlan([a,b,c], occupied: replacing == nil ? 1536 : 1024,
+                                       budget: budget, reserve: amount, replacing: replacing) {
+            reads += 1
+            return ["protected"]
+        }
+    }
+    precondition(plan(0, budget: 1536).isEmpty && plan(1, budget: 2048).isEmpty && reads == 0)
+    precondition(plan(512, budget: 1536) == [a.id])
+    precondition(plan(1024, budget: 1536) == [a.id, c.id])
+    precondition(plan(1025, budget: 1536).isEmpty, "The reservation cannot fit even after removing every unpinned item")
+    precondition(plan(1024, budget: 1536, replacing: a.id) == [c.id])
+    precondition(plan(0, budget: 256) == [a.id, c.id])
+}
+checkEvictions()
+
 func checkReceipts() {
     func valid(_ status: Int, _ bytes: Int64 = 512, _ length: String? = "512", _ range: String? = nil,
                type: String? = "audio/mpeg", coding: String? = nil) -> Bool {

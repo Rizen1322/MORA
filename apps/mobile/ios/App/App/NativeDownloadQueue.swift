@@ -56,6 +56,23 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
         }
     }
 
+    /// Decide whether a reservation is possible before deleting any file.
+    /// Reducing the existing cache budget (no reservation) is best effort.
+    static func evictionPlan(_ jobs: [Self], occupied: Int64, budget: Int64, reserve: Int64,
+                             replacing: String?, protecting pinned: () -> Set<String>) -> Set<String> {
+        guard reserve >= 0, budget >= reserve, occupied > budget - reserve else { return [] }
+        var missing = occupied - (budget - reserve)
+        let protected = pinned()
+        var selected = Set<String>()
+        for job in jobs where job.id != replacing && job.state == .done &&
+            job.reservedBytes > 0 && !protected.contains(job.trackId) {
+            selected.insert(job.id)
+            missing -= job.reservedBytes
+            if missing <= 0 { return selected }
+        }
+        return reserve == 0 ? selected : []
+    }
+
     var id = UUID().uuidString
     var trackId: String
     var title: String, artist: String, album: String

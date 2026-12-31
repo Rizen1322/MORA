@@ -250,9 +250,7 @@ import Network
         do {
             try await insertions.persist(on: io, to: root.appendingPathComponent("queue.json")) {
                 guard pendingAdds[trackId] == job.id else { throw CancellationError() }
-                var protected = currentPinnedSet()
-                protected.insert(trackId)
-                evictOldestIfNeeded(protecting: protected, reserveBytes: estimate)
+                evictOldestIfNeeded(protecting: currentPinnedSet().union([trackId]), reserveBytes: estimate, limit: available)
                 guard occupiedBytes() + estimate <= min(available, cacheBudget) else {
                     throw failure("Недостаточно места или превышен лимит кэша")
                 }
@@ -373,24 +371,23 @@ import Network
         }
     }
 
-    func evictOldestIfNeeded(protecting pinned: Set<String>, reserveBytes: Int64 = 0, replacing id: String? = nil) {
-        guard let root = Self.root else { return }
-        var occupied = occupiedBytes(excluding: id)
-        guard occupied + reserveBytes > cacheBudget else { return }
-        var evicted = false
-        while occupied + reserveBytes > cacheBudget {
-            guard let victimIdx = jobs.firstIndex(where: { $0.id != id && $0.state == .done && !pinned.contains($0.trackId) }) else { break }
-            let victim = jobs.remove(at: victimIdx)
-            occupied -= victim.reservedBytes
-            readyFiles.removeValue(forKey: victim.trackId)
-            let file = root.appendingPathComponent(victim.id + ".media")
-            try? FileManager.default.removeItem(at: file)
-            evicted = true
+    func evictOldestIfNeeded(protecting pinned: @autoclosure () -> Set<String>, reserveBytes: Int64 = 0,
+                             replacing id: String? = nil, limit: Int64 = .max) {
+        let victims = NativeDownloadJob.evictionPlan(jobs, occupied: occupiedBytes(excluding: id), budget: min(limit, cacheBudget),
+                                                      reserve: reserveBytes, replacing: id, protecting: pinned)
+        guard !victims.isEmpty, let root = Self.root else { return }
+        var removed = Set<String>()
+        for job in jobs where victims.contains(job.id) {
+            let file = root.appendingPathComponent(job.id + ".media")
+            do { try FileManager.default.removeItem(at: file) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { /* already removed */ }
+            catch { continue }
+            readyFiles.removeValue(forKey: job.trackId)
+            removed.insert(job.id)
         }
-        if evicted {
-            try? save()
-            publish(force: true)
-        }
+        guard !removed.isEmpty else { return }
+        jobs.removeAll { removed.contains($0.id) }
+        publish(force: true)
     }
     private var pendingSmartCache: [String]?
     func syncSmartCache(waveTrackIds: [String], likedTrackIds: [String]) async {
@@ -401,8 +398,7 @@ import Network
         for id in waveTargets + likeTargets where !id.isEmpty && seen.insert(id).inserted {
             ordered.append(id)
         }
-        let protected = seen.union(currentPinnedSet())
-        evictOldestIfNeeded(protecting: protected, reserveBytes: 0)
+        evictOldestIfNeeded(protecting: seen.union(currentPinnedSet()))
         // A burst of skips must not spin up a new smart-cache worker per song.
         if pendingSmartCache != nil { pendingSmartCache = ordered; return }
         pendingSmartCache = ordered
@@ -548,9 +544,8 @@ import Network
                                                       mediaType: response.value(forHTTPHeaderField: "Content-Type"),
                                                       encoding: response.value(forHTTPHeaderField: "Content-Encoding"))
                 guard Int64(bytes) <= self.cacheBudget else { throw self.failure("Превышен лимит кэша") }
-                var protected = self.currentPinnedSet()
-                protected.insert(job.trackId)
-                self.evictOldestIfNeeded(protecting: protected, reserveBytes: Int64(bytes), replacing: id)
+                self.evictOldestIfNeeded(protecting: self.currentPinnedSet().union([job.trackId]),
+                                         reserveBytes: Int64(bytes), replacing: id)
                 guard Int64(bytes) + self.occupiedBytes(excluding: id) <= self.cacheBudget else { throw self.failure("Превышен лимит кэша") }
                 guard let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
                 let destination = file.deletingLastPathComponent().appendingPathComponent(id + ".media")
