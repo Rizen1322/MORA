@@ -549,25 +549,32 @@ enum NativeLyricsParser {
     }
 }
 
-private final class NativeLyricsRedirectBlocker: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 /// Native LRCLIB + local cache + sidecar lyrics service (no WebView / JSC dependency).
 final class NativeLyricsService {
     struct Failure: LocalizedError {
         let message: String
+        var status: Int? = nil
+        var retryAfterSeconds: Int? = nil
         var errorDescription: String? { message }
     }
+
+    static func refusal(_ status: Int, retryAfterSeconds: Int? = nil) -> Failure {
+        let message: String
+        switch status {
+        case 429: message = "Слишком много запросов текста. Попробуйте позже."
+        case 408, 504: message = "Сервис текстов не ответил. Попробуйте чуть позже."
+        case 401, 403: message = "Сервис текстов отклонил запрос."
+        default: message = "Сервис текстов временно недоступен. Повторите попытку."
+        }
+        let delay = [429, 503].contains(status) ? retryAfterSeconds : nil
+        return Failure(message: message, status: status, retryAfterSeconds: delay ?? (status == 429 ? 12 : nil))
+    }
+
     typealias Fetch = (_ request: URLRequest) async throws -> (Int, Data)
 
-    static let shared = NativeLyricsService()
     private static let userAgent = "MORA/0.1 (iOS native music player)"
     private static let noneTTL: TimeInterval = 24 * 3600
-    private static let maxResponseBytes = 2 << 20
+    static let maxResponseBytes = 2 << 20
     private static let totalDeadlineSeconds: TimeInterval = 12
 
     private struct RequestKey: Hashable {
@@ -589,9 +596,14 @@ final class NativeLyricsService {
     // Never hold the waiter lock over filesystem work or task cancellation.
     private let diskLock = NSLock()
 
-    init(fetch: @escaping Fetch = NativeLyricsService.urlSessionFetch, defaults: UserDefaults = .standard) {
+    private var cooldown: (until: TimeInterval, error: Failure)?
+    private let uptime: () -> TimeInterval
+
+    init(fetch: @escaping Fetch, defaults: UserDefaults = .standard,
+         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.fetch = fetch
         self.defaults = defaults
+        self.uptime = uptime
     }
 
     private func locked<T>(_ work: () -> T) -> T {
@@ -749,17 +761,15 @@ final class NativeLyricsService {
         return result
     }
 
-    private static func isConnectionLoss(_ error: Error) -> Bool {
-        let ns = error as NSError
-        guard ns.domain == NSURLErrorDomain else { return false }
-        return [NSURLErrorTimedOut, NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
-                NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost].contains(ns.code)
-    }
-
     private static func friendlyError(_ error: Error) -> Error {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             switch ns.code {
+            case NSURLErrorDataLengthExceedsMaximum:
+                return Failure(message: "Слишком большой ответ сервиса текстов")
+            case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid:
+                return Failure(message: "Не удалось установить защищённое соединение с сервисом текстов.")
             case NSURLErrorNotConnectedToInternet:
                 return Failure(message: "Нет подключения к интернету")
             case NSURLErrorTimedOut:
@@ -772,7 +782,7 @@ final class NativeLyricsService {
         return error
     }
 
-    /// Exact lookup by artist, title and duration first; falls back to scored search within 4 seconds.
+    /// Search by name only after a genuine miss. Both requests share the same deadline.
     func findLyrics(title: String, artist: String, album: String = "", duration: Double) async throws -> NativeLyricsResult {
         let deadline = Date().addingTimeInterval(Self.totalDeadlineSeconds)
         let clean = NativeLyricsParser.cleanTitle(title)
@@ -786,31 +796,21 @@ final class NativeLyricsService {
         if !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             exactParams.append(("album_name", album))
         }
-        if duration.isFinite, duration > 0 {
-            exactParams.append(("duration", String(Int(duration.rounded()))))
+        if duration.isFinite, duration > 0, let seconds = Int(exactly: duration.rounded()) {
+            exactParams.append(("duration", String(seconds)))
         }
 
-        var lookupError: Error?
-        var exactRow: [String: Any]?
-        do {
-            exactRow = try await lrclib("/api/get", params: exactParams, deadline: deadline) as? [String: Any]
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            if Self.isConnectionLoss(error) { throw Self.friendlyError(error) }
-            lookupError = error
+        if let exact = try await lrclib("/api/get", params: exactParams, deadline: deadline) {
+            guard let exactRow = exact as? [String: Any], exactRow["trackName"] is String,
+                  exactRow["artistName"] is String else { throw Self.malformed }
+            if hasText(exactRow) { return fromRow(exactRow) }
         }
 
-        if let exactRow, hasText(exactRow) {
-            return fromRow(exactRow)
-        }
-
-        let found: [[String: Any]]
-        do {
-            found = try await lrclib("/api/search", params: [("track_name", clean), ("artist_name", primary)], deadline: deadline) as? [[String: Any]] ?? []
-        } catch {
-            throw Self.friendlyError(error)
-        }
+        guard let search = try await lrclib("/api/search", params: [("track_name", clean), ("artist_name", primary)],
+                                           deadline: deadline) else { return .none }
+        guard let found = search as? [[String: Any]],
+              found.isEmpty || found.contains(where: { $0["trackName"] is String && $0["artistName"] is String })
+        else { throw Self.malformed }
         let best = found
             .filter { row in
                 guard hasText(row) else { return false }
@@ -833,9 +833,6 @@ final class NativeLyricsService {
 
         if let best, best.score >= 0.7 {
             return fromRow(best.row)
-        }
-        if let lookupError {
-            throw lookupError
         }
         return .none
     }
@@ -907,6 +904,8 @@ final class NativeLyricsService {
         return nil
     }
 
+    private static let malformed = Failure(message: "Не удалось прочитать ответ сервиса текстов. Повторите попытку.")
+
     private func lrclib(_ pathname: String, params: [(String, String)], deadline: Date) async throws -> Any? {
         var components = URLComponents(string: "https://lrclib.net" + pathname)!
         components.queryItems = params.filter { !$0.1.isEmpty }.map { URLQueryItem(name: $0.0, value: $0.1) }
@@ -917,6 +916,7 @@ final class NativeLyricsService {
         var attempt = 0
         while true {
             try Task.checkCancellation()
+            if let blocked = locked({ cooldown }), blocked.until > uptime() { throw blocked.error }
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0.05 else {
                 throw Failure(message: "Сервис текстов не ответил. Попробуйте чуть позже.")
@@ -926,24 +926,27 @@ final class NativeLyricsService {
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             do {
                 let (status, data) = try await fetch(request)
-                if attempt == 0 && (status == 408 || status >= 500) {
-                    attempt += 1
-                    try await Task.sleep(for: .milliseconds(350))
-                    continue
-                }
-                if status == 404 { return nil }
-                guard (200..<300).contains(status) else {
-                    throw Failure(message: "Сервис текстов ответил \(status)")
-                }
+                try Task.checkCancellation()
+                guard (200..<300).contains(status) else { throw Self.refusal(status) }
                 guard data.count <= Self.maxResponseBytes else {
                     throw Failure(message: "Слишком большой ответ сервиса текстов")
                 }
-                return try JSONSerialization.jsonObject(with: data)
-            } catch is CancellationError {
-                throw CancellationError()
+                guard let value = try? JSONSerialization.jsonObject(with: data) else { throw Self.malformed }
+                return value
             } catch {
                 try Task.checkCancellation()
-                if attempt > 0 || !shouldRetry(error) {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+                if let failure = error as? Failure {
+                    if failure.status == 404 { return nil }
+                    if let seconds = failure.retryAfterSeconds, seconds > 0 {
+                        let until = uptime() + Double(seconds)
+                        locked {
+                            if cooldown?.until ?? 0 < until { cooldown = (until, failure) }
+                        }
+                        throw failure
+                    }
+                }
+                if attempt > 0 || !shouldRetry(error) || deadline.timeIntervalSinceNow <= 0.4 {
                     throw Self.friendlyError(error)
                 }
                 attempt += 1
@@ -953,6 +956,7 @@ final class NativeLyricsService {
     }
 
     private func shouldRetry(_ error: Error) -> Bool {
+        if let status = (error as? Failure)?.status { return [408, 500, 502, 503, 504].contains(status) }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             return [
@@ -994,20 +998,5 @@ final class NativeLyricsService {
         defer { diskLock.unlock() }
         guard locked({ inFlight[key] === owner }) else { return }
         try? data.write(to: file, options: .atomic)
-    }
-
-    private static let sharedRedirectBlocker = NativeLyricsRedirectBlocker()
-    private static let sharedSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpMaximumConnectionsPerHost = 4
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 12
-        configuration.timeoutIntervalForResource = 20
-        return URLSession(configuration: configuration, delegate: sharedRedirectBlocker, delegateQueue: nil)
-    }()
-
-    private static func urlSessionFetch(_ request: URLRequest) async throws -> (Int, Data) {
-        let (data, response) = try await sharedSession.data(for: request)
-        return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
     }
 }

@@ -183,3 +183,32 @@ extension MoraAudioPlugin {
         call.resolve()
     }
 }
+
+// Keep the network dependency at the application boundary. The catalogue and
+// lyric clients use independent ephemeral sessions and rate-limit windows.
+extension NativeLyricsService {
+    static let shared = NativeLyricsService(fetch: urlSessionFetch)
+    private static let transport = NativeBoundedHTTP { status, after in
+        refusal(status, retryAfterSeconds: NativeHTTPRetryAfter.seconds(after))
+    }
+    private static let sharedSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 12
+        configuration.timeoutIntervalForResource = 20
+        return URLSession(configuration: configuration, delegate: transport, delegateQueue: nil)
+    }()
+
+    private static func urlSessionFetch(_ request: URLRequest) async throws -> (Int, Data) {
+        do {
+            return try await transport.fetch(sharedSession.dataTask(with: request), limit: maxResponseBytes)
+        } catch let failure as Failure where request.url?.host != "lrclib.net" {
+            return (failure.status ?? 0, Data())
+        }
+    }
+}

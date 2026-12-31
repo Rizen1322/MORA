@@ -21,9 +21,15 @@ enum NativeHTTPRetryAfter {
     }
 }
 
-/// Shared ephemeral session. Bound both declared size and received bytes
-/// (including chunked or compressed responses) before parsing any metadata.
-private final class NativeYandexHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// One delegate per ephemeral session. Bound both declared size and received
+/// bytes (including chunked or compressed responses) before parsing any metadata.
+final class NativeBoundedHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let refusal: (Int, String?) -> Error
+    init(refusal: @escaping (Int, String?) -> Error) {
+        self.refusal = refusal
+        super.init()
+    }
+
     private struct Transfer {
         let limit: Int
         let waiter: CheckedContinuation<(Int, Data), Error>
@@ -76,7 +82,7 @@ private final class NativeYandexHTTP: NSObject, URLSessionDataDelegate, @uncheck
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             // No provider error body (which can include user data) is needed.
             let after = http.value(forHTTPHeaderField: "Retry-After")
-            finish(dataTask, error: NativeYandexCatalog.refusal(http.statusCode, retryAfter: after))
+            finish(dataTask, error: refusal(http.statusCode, after))
             completionHandler(.cancel)
         } else if response.expectedContentLength > Int64(limit) {
             finish(dataTask, error: URLError(.dataLengthExceedsMaximum))
@@ -1093,7 +1099,7 @@ final class NativeYandexCatalog {
         return pairs.map { "\(esc($0.0))=\(esc($0.1))" }.joined(separator: "&")
     }
 
-    private static let transport = NativeYandexHTTP()
+    private static let transport = NativeBoundedHTTP(refusal: NativeYandexCatalog.refusal)
     private static let sharedSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false

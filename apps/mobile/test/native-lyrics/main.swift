@@ -441,4 +441,45 @@ check(fresh.plain == "refreshed" && other?.plain == fresh.plain && diskAfterRefr
       "a superseded result reaches neither a listener nor disk")
 check(preserved && independent && independentOffset, "preserve library UUIDs but isolate ambiguous keys")
 
+// Never send a second endpoint request during a cooldown or on a TLS failure.
+var lyricNow = 70.0, lyricHits = 0
+let refusedService = NativeLyricsService(fetch: { _ in
+    lyricHits += 1
+    if lyricHits == 1 { throw NativeLyricsService.refusal(503, retryAfterSeconds: 5) }
+    if lyricHits == 2 { return (429, Data()) }
+    return (200, jsonData(row))
+}, defaults: defaults, uptime: { lyricNow })
+for (now, status, hits) in [(70.0,503,1), (74.99,503,1), (75,429,2), (86.9,429,2)] {
+    lyricNow = now
+    do {
+        _ = try await refusedService.findLyrics(title:"Song", artist:"Artist", duration:180)
+        fail("service refusal cached as missing")
+    } catch let failure as NativeLyricsService.Failure {
+        check(failure.status == status && lyricHits == hits, "observe retry-after on both exact and search paths")
+    }
+}
+lyricNow = 87
+let available = try await refusedService.findLyrics(title:"Song", artist:"Artist", duration:180)
+check(available.status == "synced" && lyricHits == 3, "service becomes available at deadline")
+for rejected in ["tls", "json", "denied", "size", "cancelled"] {
+    var requests = 0
+    let broken = NativeLyricsService(fetch: { _ in
+        requests += 1
+        switch rejected {
+        case "tls": throw URLError(.serverCertificateUntrusted)
+        case "json": return (200, jsonData(["unknown":1]))
+        case "denied": return (403, Data())
+        case "size": throw URLError(.dataLengthExceedsMaximum)
+        default: throw URLError(.cancelled)
+        }
+    }, defaults: defaults)
+    do {
+        _ = try await broken.findLyrics(title: "Test", artist: "Demo", duration: .greatestFiniteMagnitude)
+        fail("invalid response converted to missing")
+    } catch {
+        check(requests == 1 && (rejected == "cancelled" ? error is CancellationError : error is NativeLyricsService.Failure),
+              "no replay for \(rejected)")
+    }
+}
+
 print("Native lyrics: LRC, karaoke phases, playback clock, repeated seek, Station guard, cleaning, matching, Whisper, retries, sidecar and cache passed")
