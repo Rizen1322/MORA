@@ -1675,10 +1675,10 @@ final class NativeShellStore: ObservableObject {
     }
 
     private func applyPendingReactions() {
-        for (id, value) in reactions.pending {
+        for (id, value) in reactions.pending where byId[id]?.reaction != value {
             byId[id]?.reaction = value
-            if let index = library.firstIndex(where: { $0.id == id }) { library[index].reaction = value }
         }
+        if let updated = NativeLibraryReactions.overlay(reactions.pending, on: library) { library = updated }
     }
 
     init() {
@@ -2257,6 +2257,7 @@ final class NativeShellStore: ObservableObject {
                 if nextLib != library {
                     library = nextLib
                     byId = Dictionary(library.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    applyPendingReactions()
                     rebuildLibraryCaches()
                     DispatchQueue.main.async { NativeSpotlight.update(self.library) }
                     libraryOrAccountChanged = true
@@ -2304,7 +2305,6 @@ final class NativeShellStore: ObservableObject {
                 path = next.path
             }
         }
-        applyPendingReactions()
         flushReactions()
         if widgetChanged { publishWidget() }
         if libraryOrAccountChanged { revision &+= 1 }
@@ -2672,11 +2672,17 @@ final class NativeShellStore: ObservableObject {
         }
         flushReactions()
     }
-    func likeAll(_ ids: [String]) {
+    @MainActor func likeAll(_ ids: [String]) {
         let todo = NativeLibraryReactions.toLike(ids) { byId[$0] == nil ? nil : reaction($0) }
         let kept = Set(ids).filter { byId[$0] != nil && reaction($0) < 0 }.count
-        for id in todo { react(id: id, value: 1) }
-        let summary = todo.isEmpty ? "Новых лайков нет — всё уже в любимом" : "В любимое добавлено: \(todo.count)"
+        if !todo.isEmpty {
+            reactions.set(todo, 1)
+            applyPendingReactions()
+            rebuildLibraryCaches()
+            if sharedLibrary { NativeQueueController.shared.sendYandexLikeFeedback(todo) }
+            flushReactions()
+        }
+        let summary = todo.isEmpty ? "Новых лайков нет" : "В любимое добавлено: \(todo.count)"
         show(summary + (kept > 0 ? " · с дизлайком оставлено как есть: \(kept)" : ""))
     }
     private func flushReactions() {

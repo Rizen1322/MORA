@@ -2914,6 +2914,25 @@ import Foundation
         }
     }
 
+    /// A bulk library action must not search the whole queue or schedule a
+    /// task per unrelated track. Preserve current-entry and account precedence.
+    func sendYandexLikeFeedback(_ ids: [String]) {
+        guard waveSource == "yandex", !ids.isEmpty else { return }
+        var wanted = Set(ids)
+        var matched: [String: Entry] = [:]
+        if let currentEntry, wanted.remove(currentEntry.trackId) != nil {
+            matched[currentEntry.trackId] = currentEntry
+        }
+        for entry in entries {
+            if wanted.isEmpty { break }
+            if wanted.remove(entry.trackId) != nil { matched[entry.trackId] = entry }
+        }
+        for id in ids {
+            guard let entry = matched.removeValue(forKey: id) else { continue }
+            sendYandexReactionFeedback(trackId: id, value: 1, entry: entry)
+        }
+    }
+
     @MainActor func sendYandexReactionFeedback(trackId: String, value: Int, entry: Entry? = nil) {
         guard waveSource == "yandex", value == 1 || value == -1 else { return }
         let matched = entry ?? (currentEntry?.trackId == trackId ? currentEntry : entries.first(where: { $0.trackId == trackId }))

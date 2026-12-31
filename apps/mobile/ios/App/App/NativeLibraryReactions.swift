@@ -22,7 +22,20 @@ enum NativeLibraryReactions {
     }
     static func toLike(_ ids: [String], reaction: (String) -> Int?) -> [String] {
         var seen = Set<String>()
-        return ids.filter { seen.insert($0).inserted && reaction($0) == 0 }
+        return ids.filter { !$0.isEmpty && $0.utf8.count <= 512 && seen.insert($0).inserted && reaction($0) == 0 }
+    }
+
+    /// Overlay a restored or bulk edit in library order. Nil means that
+    /// SwiftUI is already showing every pending value and needs no update.
+    static func overlay(_ pending: [String: Int], on tracks: [NativeTrack]) -> [NativeTrack]? {
+        guard !pending.isEmpty else { return nil }
+        var modified = false, updated = tracks
+        for (index, track) in tracks.enumerated() {
+            guard let value = pending[track.id], track.reaction != value else { continue }
+            updated[index].reaction = value
+            modified = true
+        }
+        return modified ? updated : nil
     }
     @MainActor static func drain(next: @MainActor () -> (String, Int)?,
         send: @MainActor (String, Int) async throws -> Void,

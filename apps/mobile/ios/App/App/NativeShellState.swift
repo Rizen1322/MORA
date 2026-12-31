@@ -487,12 +487,23 @@ struct NativeReactionOutbox {
     private(set) var pending: [String: Int]
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        pending = (defaults.dictionary(forKey: "mora.pendingReactions") as? [String: Int] ?? [:]).filter { !$0.key.isEmpty && [-1, 0, 1].contains($0.value) }
+        pending = [:]
+        for (id, raw) in defaults.dictionary(forKey: "mora.pendingReactions") ?? [:] {
+            guard !id.isEmpty, id.utf8.count <= 512, let value = raw as? Int, [-1, 0, 1].contains(value) else { continue }
+            pending[id] = value
+        }
     }
     mutating func set(_ id: String, _ value: Int) {
-        guard !id.isEmpty, [-1, 0, 1].contains(value) else { return }
-        pending[id] = value
-        defaults.set(pending, forKey: "mora.pendingReactions")
+        set([id], value)
+    }
+    mutating func set(_ ids: [String], _ value: Int) {
+        guard [-1, 0, 1].contains(value) else { return }
+        var changed = false
+        for id in ids where !id.isEmpty && id.utf8.count <= 512 && pending[id] != value {
+            pending[id] = value
+            changed = true
+        }
+        if changed { defaults.set(pending, forKey: "mora.pendingReactions") }
     }
     mutating func acknowledge(_ id: String, _ value: Int) {
         guard pending[id] == value else { return }

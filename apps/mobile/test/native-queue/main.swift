@@ -397,6 +397,7 @@ enum NativeServer {
 @MainActor private func checkStationOwnership(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, provider = NativeServerApp.fixture!
     var feedback = 0, firstRequest = false, preview: [String: Any]?
+    var liked = [String]()
     let album = NativeQueueController.Context(type: "album", id: "original", label: "Fixture")
     NativeServerApp.fixture = { path, body in
         switch path {
@@ -408,6 +409,8 @@ enum NativeServer {
             return ["sessionId": "former", "batchId": "previous", "items": items]
         case "/api/providers/yandex/feedback":
             feedback += 1
+            if let event = body["event"] as? [String: Any], event["type"] as? String == "like",
+               let id = event["trackId"] as? String { liked.append(id) }
             return [:]
         case "/api/mobile/native-sources":
             if let rows = body["entries"] as? [[String: Any]], rows.first?["trackId"] as? String == "unavailable" {
@@ -424,6 +427,18 @@ enum NativeServer {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         return predicate()
+    }
+    if scenario == "bulk-feedback" {
+        try await queue.startWave(source: "yandex", offline: false)
+        guard try await wait({ host.prepared.count == 3 && feedback >= 2 }) else { return false }
+        queue.sendYandexLikeFeedback(["item-1", "item-3", "missing", "item-3", "item-1"])
+        guard try await wait({ liked.count == 2 }) else { return false }
+        let before = feedback
+        queue.sendYandexLikeFeedback(["item-2"])
+        queue.yandexAccountChanged(linked: true)
+        queue.sendYandexLikeFeedback(["item-4"])
+        try await Task.sleep(nanoseconds: 35_000_000)
+        return liked.sorted() == ["1:1","3:1"] && feedback == before && host.starts == ["item-1"]
     }
     if scenario == "account-relink" || scenario == "account-disconnect" {
         try await queue.startWave(source: "yandex", offline: false)
@@ -1069,7 +1084,7 @@ enum NativeServer {
 
     switch scenario {
     #if !MORA_BASELINE
-    case "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
+    case "bulk-feedback", "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
         return try await checkStationOwnership(scenario, queue)
     case "catalog-download", "catalog-pause", "catalog-newer", "catalog-link", "catalog-tail", "catalog-tail-linked", "catalog-order", "catalog-radio", "catalog-cancel", "catalog-retune":
         return try await checkCatalogSelection(scenario, queue)

@@ -46,6 +46,29 @@ func reject(_ operation: () throws -> Void) {
 
     let reactions = ["neutral": 0, "liked": 1, "disliked": -1]
     precondition(NativeLibraryReactions.toLike(["neutral", "neutral", "liked", "disliked", "unknown"], reaction: { reactions[$0] }) == ["neutral"])
+    let oversizeID = String(repeating: "x", count: 513)
+    defaults.set(["saved": 1, "corrupt": "value", oversizeID: -1, "": 0] as [String: Any], forKey:"mora.pendingReactions")
+    outbox = NativeReactionOutbox(defaults: defaults)
+    precondition(outbox.pending == ["saved": 1], "One bad item must not discard valid offline edits or block the queue")
+    let tracks = (0..<108).map { index in NativeTrack(["id":"t\(index)", "reaction":index == 0 ? -1 : index == 1 ? 1 : 0])! }
+    let known = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0.reaction) })
+    let todo = NativeLibraryReactions.toLike(tracks.map(\.id) + ["t5", "missing", "", oversizeID]) { known[$0] }
+    precondition(todo.count == 106 && todo.first == "t2" && todo.last == "t107")
+    outbox.set(todo, 1)
+    let restored = NativeReactionOutbox(defaults: defaults)
+    precondition(restored.pending.count == 107 && restored.pending["saved"] == 1)
+    let applied = NativeLibraryReactions.overlay(restored.pending, on: tracks)!
+    precondition(applied.map(\.id) == tracks.map(\.id) && applied.first?.reaction == -1 && applied.filter(\.liked).count == 107)
+    precondition(NativeLibraryReactions.overlay(restored.pending, on: applied) == nil, "Avoid publishing an identical library")
+    outbox.set("t2", -1)
+    outbox.acknowledge("t2", 1)
+    precondition(NativeReactionOutbox(defaults: defaults).pending["t2"] == -1)
+    var sentBulk = 0
+    try await NativeLibraryReactions.drain(next: { outbox.pending.first.map { ($0.key, $0.value) } }, send: { _, value in
+        try NativeLibraryReactions.validate(["ok": true, "value": value], value: value)
+        sentBulk += 1
+    }, acknowledge: { outbox.acknowledge($0, $1) })
+    precondition(sentBulk == 107 && NativeReactionOutbox(defaults: defaults).pending.isEmpty)
     let escaped = try NativeLibraryReactions.path("id/with?query#%.")
     precondition(escaped == "/api/tracks/id%2Fwith%3Fquery%23%25%2E/reaction")
     reject { _ = try NativeLibraryReactions.path("") }
