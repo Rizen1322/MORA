@@ -367,6 +367,99 @@ enum NativeServer {
 }
 
 #if !MORA_BASELINE
+@MainActor private func checkStationOwnership(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
+    let host = NativeMixHost.shared, provider = NativeServerApp.fixture!
+    var feedback = 0, firstRequest = false, preview: [String: Any]?
+    let album = NativeQueueController.Context(type: "album", id: "original", label: "Fixture")
+    NativeServerApp.fixture = { path, body in
+        switch path {
+        case "/api/providers/yandex/wave":
+            if body["warmOnly"] as? Bool == true { preview = body }
+            firstRequest = true
+            if scenario == "account-pending" { try? await Task.sleep(nanoseconds: 80_000_000) }
+            let items = (1...4).map { ["trackId": "item-\($0)", "yandexId": "\($0):1"] }
+            return ["sessionId": "former", "batchId": "previous", "items": items]
+        case "/api/providers/yandex/feedback":
+            feedback += 1
+            return [:]
+        case "/api/mobile/native-sources":
+            if let rows = body["entries"] as? [[String: Any]], rows.first?["trackId"] as? String == "unavailable" {
+                host.resumeStart?()
+                return ["items": []]
+            }
+        default: break
+        }
+        return try await provider(path, body)
+    }
+    func wait(_ predicate: () -> Bool) async throws -> Bool {
+        for _ in 0..<200 {
+            if predicate() { return true }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return predicate()
+    }
+    if scenario == "account-relink" || scenario == "account-disconnect" {
+        try await queue.startWave(source: "yandex", offline: false)
+        guard try await wait({ host.prepared.count == 3 && feedback >= 2 }),
+              let current = queue.currentEntry else { return false }
+        let ids = queue.entries.map(\.entryId), initialFeedback = feedback
+        let linked = scenario == "account-relink"
+        host.snapshot["position"] = 19.5
+        queue.sendYandexReactionFeedback(trackId: current.trackId, value: 1)
+        queue.yandexAccountChanged(linked: linked)
+        queue.sendYandexReactionFeedback(trackId: current.trackId, value: -1, entry: current)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let defaults = UserDefaults.standard
+        let forgotten = ["Session", "Batch", "Queue"].allSatisfy { defaults.object(forKey: "mora.yandexWave\($0).v1") == nil }
+        let stable = host.starts == ["item-1"] && queue.entries.map(\.entryId) == ids &&
+            host.snapshot["position"] as? Double == 19.5 && host.snapshot["playing"] as? Bool == true &&
+            host.prepared.count == 3 && queue.currentEntry?.entryId == current.entryId
+        print("priorCursorRemoved=\(forgotten) playbackStable=\(stable) lateFeedback=\(feedback-initialFeedback)")
+        guard stable, feedback == initialFeedback, forgotten, (queue.waveSource == "yandex") == linked else { return false }
+        try await queue.play(trackIds: ["album-a"], at: 0, context: album)
+        if linked { _ = await queue.previewYandexStart() }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        guard feedback == initialFeedback else { return false }
+        return !linked || (preview?["fresh"] as? Bool == true && preview?["session"] == nil &&
+                          preview?["batchId"] == nil && (preview?["queue"] as? [String])?.isEmpty == true)
+    }
+    try await queue.play(trackIds: ["album-a", "album-b"], at: 0, context: album)
+    let initial = queue.entries
+    if scenario == "history-failure" || scenario == "history-insert" {
+        let reject = scenario == "history-failure"
+        do {
+            try await queue.playRecentTrack(reject ? "unavailable" : "recent")
+            if reject { return false }
+        } catch { if !reject { return false } }
+        print("audible=\(host.starts) selected=\(queue.currentEntry?.trackId ?? "nil")")
+        return reject ? queue.entries == initial && queue.index == 0 && host.starts == ["album-a"] :
+            queue.entries.map(\.trackId) == ["album-a", "recent", "album-b"] && queue.index == 1 && host.starts == ["album-a", "recent"]
+    }
+    if scenario == "account-unrelated" {
+        host.holdStart = "album-c"
+        let local = Task { @MainActor in try await queue.play(trackIds: ["album-c"], at: 0, context: album) }
+        guard try await wait({ host.resumeStart != nil }) else { return false }
+        queue.yandexAccountChanged(linked: true)
+        host.resumeStart?()
+        try await local.value
+        return host.starts == ["album-a", "album-c"] && queue.currentEntry?.trackId == "album-c"
+    }
+    if scenario == "station-overlap" { host.holdStart = "item-1" }
+    let pending = Task { @MainActor in try await queue.startWave(source: "yandex", offline: false) }
+    if scenario == "account-pending" {
+        guard try await wait({ firstRequest }) else { return false }
+        queue.yandexAccountChanged(linked: true)
+    } else {
+        guard try await wait({ host.resumeStart != nil }) else { return false }
+        do { try await queue.play(trackIds: ["unavailable"], at: 0, context: album); return false }
+        catch { guard (error as NSError).code == 5 else { return false } }
+    }
+    try await pending.value
+    print("audible=\(host.starts) station=\(queue.waveSource ?? "none") loading=\(queue.waveLoading)")
+    return !queue.waveLoading && !queue.isWave && queue.entries == initial && queue.index == 0 &&
+        queue.context == album && host.starts == ["album-a"] && feedback == 0
+}
+
 @MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, store = NativeShellStore.shared!
     let refill = scenario.hasPrefix("api-refill")
@@ -539,6 +632,8 @@ enum NativeServer {
 
     switch scenario {
     #if !MORA_BASELINE
+    case "account-relink", "account-disconnect", "account-pending", "account-unrelated", "station-overlap", "history-failure", "history-insert":
+        return try await checkStationOwnership(scenario, queue)
     case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
         return try await checkAPIFailure(scenario, queue)
     case "empty-restore":

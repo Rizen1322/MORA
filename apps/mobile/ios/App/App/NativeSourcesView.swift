@@ -255,8 +255,11 @@ struct NativeSourcesView: View {
         busy = true; generation &+= 1
         defer { busy = false }
         do {
+            let version = store.catalog.yandexGeneration
             let account = try await NativeSourcesState.account(force: force, request: request)
-            self.account = account; store.updateYandexConnection(account.linked)
+            guard !Task.isCancelled, version == store.catalog.yandexGeneration else { return }
+            self.account = account
+            store.updateYandexConnection(account.linked)
             let loaded = try NativeSettingsState(await request("GET", "/api/settings", nil))
             settings = loaded
             if loaded.bool("yandex", "uncensored", fallback: false) {
@@ -289,7 +292,13 @@ struct NativeSourcesView: View {
     private func connect(_ account: NativeSourceAccount) {
         perform {
             let connected = try await NativeSourcesState.connect(account, values: values, request: request)
-            values.removeAll(); self.account = connected; store.updateYandexConnection(connected.linked)
+            values.removeAll()
+            self.account = connected
+            likes = nil
+            likesFailure = nil
+            settings = nil
+            catalog = nil
+            store.updateYandexConnection(connected.linked, credentialsChanged: true)
             message = "Яндекс подключён"
             let loaded = try NativeSettingsState(await request("GET", "/api/settings", nil))
             settings = loaded
@@ -303,7 +312,7 @@ struct NativeSourcesView: View {
             try await NativeSourcesState.disconnect(request: request)
             values.removeAll(); account = nil; likes = nil; likesFailure = nil
             settings = nil; catalog = nil
-            store.updateYandexConnection(false); message = "Аккаунт отключён"
+            store.updateYandexConnection(false, credentialsChanged: true); message = "Аккаунт отключён"
             account = try await NativeSourcesState.account(request: request)
         }
     }

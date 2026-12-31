@@ -9,6 +9,7 @@ import Foundation
         var yandexId: String? = nil
         var yandexSessionId: String? = nil
         var yandexBatchId: String? = nil
+        var yandexOwner = 0
     }
     struct Context: Equatable {
         let type: String
@@ -132,7 +133,10 @@ import Foundation
     private(set) var repeatMode = "off" { didSet { invalidateQueueSnapshot() } } // off | all | one
     private(set) var automixEnabled = true
     private(set) var waveSource: String? // own | yandex | online | nil
-    private(set) var waveLoading = false
+    private var pendingStation: (source: String, original: String?, restore: () -> Void)?
+    private(set) var waveLoading = false {
+        didSet { if !waveLoading { pendingStation = nil } }
+    }
     private(set) var waveError: String?
     private(set) var recentHistory: [RecentTrack] = []
 
@@ -148,6 +152,13 @@ import Foundation
     private var refillFailure: NativeServer.RequestFailure?
     private(set) var waveRequestId = 0 {
         didSet {
+            // The superseded caller will skip its defer once the request ID
+            // changes. Roll back its tentative station *before* the next caller
+            // snapshots it. A host that already advanced owns the new state.
+            if let pendingStation {
+                if pendingStation.original == currentEntry?.entryId { pendingStation.restore() }
+                waveLoading = false
+            }
             if let refillFailure, waveError == refillFailure.message { waveError = nil }
             refillFailure = nil
             cancelSelection()
@@ -239,6 +250,8 @@ import Foundation
     private var activePlayRecord: Task<Int?, Never>?
     private var activePlayEntry: Entry?
     private var playStartedAt = Date()
+    private var yandexAccountRevision = 0
+    private var yandexLinked = false
     private var yandexSessionId: String?
     private var yandexBatchId: String?
     private var yandexWaveNeedsFresh = false
@@ -300,7 +313,7 @@ import Foundation
                 if source == "yandex" {
                     guard !offline else { return }
                     var body = yandexStartBody(basis?.seed)
-                    if let id = current.yandexId { body["queue"] = [id] }
+                    if current.yandexOwner == yandexAccountRevision, let id = current.yandexId { body["queue"] = [id] }
                     let response = try await waveRequest("/api/providers/yandex/wave", body)
                     try Task.checkCancellation()
                     rotor = response
@@ -430,12 +443,17 @@ import Foundation
             try await playEntries([entry], at: 0, context: Context(type: "history", id: nil, label: "Недавно играли"))
             return
         }
+        waveRequestId &+= 1
         let insertAt = min(entries.count, max(0, index) + 1)
-        entries.insert(entry, at: insertAt)
-        if let cur = currentEntry { moveOriginal(entry.entryId, after: cur.entryId) }
-        index = insertAt
-        onStateChange?()
-        try await startAt(insertAt, paused: false)
+        var next = entries
+        next.insert(entry, at: insertAt)
+        var order = originalOrder
+        if let current = currentEntry, let i = order?.firstIndex(of: current.entryId) {
+            order?.insert(entry.entryId, at: i + 1)
+        }
+        let proposal = Replacement(entries: next, index: insertAt, context: context, order: order,
+                                   shuffle: shuffle, keepWave: true)
+        try await startAt(insertAt, paused: false, validity: queueSnapshot, replacement: proposal)
     }
 
     func play(trackIds: [String], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false, startPosition: Double = 0) async throws {
@@ -459,15 +477,20 @@ import Foundation
 
     /// A failed selection must leave Next and feedback attached to the music still playing.
     /// Call only if the caller still owns the request and its original entry.
-    private func stationRollback() -> () -> Void {
+    private func stationRollback(for chosen: String) -> () -> Void {
+        let account = yandexAccountRevision
         let source = (waveSource, waveOfflineOnly, waveFallbackActive, waveOffline, nextWaveAttemptAt, recoveryBoundary, fallbackAttempt)
         let station = (artistStationName, yandexStationSeed, yandexSessionId, yandexBatchId, yandexQueueIds, yandexWaveNeedsFresh)
-        return {
+        let restore = { [weak self] in
+            guard let self else { return }
             (self.waveSource, self.waveOfflineOnly, self.waveFallbackActive, self.waveOffline,
              self.nextWaveAttemptAt, self.recoveryBoundary, self.fallbackAttempt) = source
             (self.artistStationName, self.yandexStationSeed, self.yandexSessionId, self.yandexBatchId,
              self.yandexQueueIds, self.yandexWaveNeedsFresh) = station
+            if account != self.yandexAccountRevision { self.forgetYandexCursor() }
         }
+        pendingStation = (chosen, currentEntry?.entryId, restore)
+        return restore
     }
 
     private func pausedSince(_ revision: Int?) -> Bool {
@@ -1072,7 +1095,7 @@ import Foundation
         guard !picks.isEmpty else {
             throw NSError(domain: "NativeWave", code: 5, userInfo: [NSLocalizedDescriptionKey: "В медиатеке нет похожих треков"])
         }
-        let restoreStation = stationRollback()
+        let restoreStation = stationRollback(for: "own")
         let oldEntry = currentEntry?.entryId
         defer { if request == waveRequestId, oldEntry == currentEntry?.entryId { restoreStation() } }
         waveSource = "own"
@@ -1082,6 +1105,53 @@ import Foundation
         artistStationName = title
         yandexStationSeed = nil
         try await play(trackIds: picks, at: 0, context: Context(type: "wave", id: id, label: "Волна · \(title)"), keepWave: true)
+    }
+
+    /// Do not send the former user's rotor cursor or feedback under a new
+    /// credential. The audio host owns its current file, position and prepared
+    /// successors independently of these account-specific values.
+    func yandexAccountChanged(linked: Bool) {
+        let loadingYandex = pendingStation?.source == "yandex"
+        if loadingYandex || (waveSource == "yandex" && !leavingWave && pendingStation == nil) {
+            waveRequestId &+= 1
+            waveLoading = false
+            waveError = nil
+        }
+        yandexAccountRevision &+= 1
+        yandexLinked = linked
+        let activeYandex = context.type == "yandex-wave"
+        forgetYandexCursor()
+        let defaults = UserDefaults.standard
+        for key in [Self.yandexSessionKey, Self.yandexBatchKey, Self.yandexQueueKey] {
+            defaults.removeObject(forKey: key)
+        }
+        if activeYandex {
+            saveCurrentPosition()
+            onStateChange?()
+            scheduleWaveRecovery()
+        }
+    }
+
+    private func forgetYandexCursor() {
+        yandexSessionId = nil
+        yandexBatchId = nil
+        yandexQueueIds = []
+        yandexWaveNeedsFresh = true
+        guard waveSource == "yandex" else { return }
+        nextWaveAttemptAt = 0
+        yandexStationSeed = nil
+        artistStationName = nil
+        waveError = nil
+        if yandexLinked {
+            context = waveContext(for: "yandex", offlineFallback: waveFallbackActive)
+        } else {
+            waveSource = nil
+            waveOfflineOnly = false
+            waveFallbackActive = false
+            recoveryBoundary = nil
+            fallbackAttempt = nil
+            context = Context(type: "queue", id: nil, label: "Очередь")
+        }
     }
 
     private func yandexStartBody(_ trackSeed: String?) -> [String: Any] {
@@ -1140,7 +1210,7 @@ import Foundation
         waveRequestId &+= 1
         let reqId = waveRequestId
         let oldEntry = currentEntry?.entryId
-        let restoreStation = stationRollback()
+        let restoreStation = stationRollback(for: chosen)
         let previousError = waveError
         let previousControl = NativeMixHost.shared.snapshot["controlRevision"] as? Int
         func userPaused() -> Bool { pausedSince(previousControl) }
@@ -1502,7 +1572,7 @@ import Foundation
             : (NativeShellStore.shared.map { ($0.waveSource ?? $0.ui.wave.preferred).rawValue } ?? "own")
         waveRequestId &+= 1
         let request = waveRequestId
-        let restoreStation = stationRollback()
+        let restoreStation = stationRollback(for: chosen)
         let oldEntry = currentEntry?.entryId
         let control = NativeMixHost.shared.snapshot["controlRevision"] as? Int
         waveLoading = true
@@ -1656,7 +1726,7 @@ import Foundation
     }
 
     func remapTracks(_ mapping: [String: String]) {
-        let remap = { (e: Entry) in Entry(entryId: e.entryId, trackId: mapping[e.trackId] ?? e.trackId, yandexId: e.yandexId, yandexSessionId: e.yandexSessionId, yandexBatchId: e.yandexBatchId) }
+        let remap = { (e: Entry) in Entry(entryId: e.entryId, trackId: mapping[e.trackId] ?? e.trackId, yandexId: e.yandexId, yandexSessionId: e.yandexSessionId, yandexBatchId: e.yandexBatchId, yandexOwner: e.yandexOwner) }
         entries = entries.map(remap)
         var changedRecent = false
         recentHistory = recentHistory.map { item in
@@ -1773,6 +1843,7 @@ import Foundation
     /// Wave settings changed: the next launch must build a fresh queue with them.
     func resetForNewSettings() -> Bool {
         let resetPlayback = isWave || waveLoading
+        pendingStation = nil
         waveSource = nil
         waveOfflineOnly = false
         waveFallbackActive = false
@@ -2612,12 +2683,14 @@ import Foundation
     }
 
     private func collectYandexWaveEntries(from res: [String: Any], limit: Int, excluding: Set<String>) async -> [Entry] {
+        let owner = yandexAccountRevision, request = waveRequestId
         let sid = (res["sessionId"] as? String) ?? (res["session"] as? String) ?? yandexSessionId
         let batchId = res["batchId"] as? String
         let items = res["items"] as? [[String: Any]] ?? []
         var picked: [Entry] = []
         var seen = Set<String>()
         for item in items {
+            guard owner == yandexAccountRevision, request == waveRequestId, !Task.isCancelled else { return [] }
             guard picked.count < limit else { break }
             let yid = item["yandexId"] as? String
             let tid: String?
@@ -2627,7 +2700,7 @@ import Foundation
                 tid = imp["trackId"] as? String
             } else { tid = nil }
             if let tid, !excluding.contains(tid), seen.insert(tid).inserted, (NativeShellStore.shared?.reaction(tid) ?? 0) >= 0 {
-                picked.append(Entry(entryId: UUID().uuidString, trackId: tid, yandexId: yid, yandexSessionId: sid, yandexBatchId: batchId))
+                picked.append(Entry(entryId: UUID().uuidString, trackId: tid, yandexId: yid, yandexSessionId: sid, yandexBatchId: batchId, yandexOwner: owner))
             }
         }
         return picked
@@ -2655,7 +2728,7 @@ import Foundation
     @MainActor func sendYandexReactionFeedback(trackId: String, value: Int, entry: Entry? = nil) {
         guard waveSource == "yandex", value == 1 || value == -1 else { return }
         let matched = entry ?? (currentEntry?.trackId == trackId ? currentEntry : entries.first(where: { $0.trackId == trackId }))
-        guard let matched, let yid = matched.yandexId, !yid.isEmpty,
+        guard let matched, matched.yandexOwner == yandexAccountRevision, let yid = matched.yandexId, !yid.isEmpty,
               let sid = matched.yandexSessionId ?? yandexSessionId, !sid.isEmpty else { return }
         sendYandexFeedback(sessionId: sid, batchId: matched.yandexBatchId, event: [
             "type": value == 1 ? "like" : "dislike",
@@ -2667,7 +2740,11 @@ import Foundation
     private func sendYandexFeedback(sessionId: String, batchId: String?, event: [String: Any]) {
         var body: [String: Any] = ["sessionId": sessionId, "event": event]
         if let batchId, !batchId.isEmpty { body["batchId"] = batchId } else { body["batchId"] = NSNull() }
-        Task { _ = try? await NativeServerApp.request("POST", "/api/providers/yandex/feedback", body: body) }
+        let owner = yandexAccountRevision
+        Task {
+            guard owner == yandexAccountRevision else { return }
+            _ = try? await NativeServerApp.request("POST", "/api/providers/yandex/feedback", body: body)
+        }
     }
 
     private func stopPlayback() {
@@ -2690,7 +2767,7 @@ import Foundation
         playStartedAt = Date()
         activePlayEntry = entry
         recordRecentTrack(entry.trackId)
-        if let sid = entry.yandexSessionId, !sid.isEmpty, let yid = entry.yandexId, !yid.isEmpty {
+        if entry.yandexOwner == yandexAccountRevision, let sid = entry.yandexSessionId, !sid.isEmpty, let yid = entry.yandexId, !yid.isEmpty {
             sendYandexFeedback(sessionId: sid, batchId: entry.yandexBatchId, event: ["type": "trackStarted", "trackId": yid, "from": yandexFeedbackFrom])
         }
         let tid = entry.trackId, ctx = context.type
@@ -2725,7 +2802,7 @@ import Foundation
         let playedSec = max(0.0, Date().timeIntervalSince(playStartedAt))
         let finishedEntry = activePlayEntry
         activePlayEntry = nil
-        if let finishedEntry, let sid = finishedEntry.yandexSessionId, !sid.isEmpty, let yid = finishedEntry.yandexId, !yid.isEmpty {
+        if let finishedEntry, finishedEntry.yandexOwner == yandexAccountRevision, let sid = finishedEntry.yandexSessionId, !sid.isEmpty, let yid = finishedEntry.yandexId, !yid.isEmpty {
             let type: String?
             if reason == "transition" || reason == "ended" || playedSec >= 30 { type = "trackFinished" }
             else if reason == "skip" { type = "skip" }

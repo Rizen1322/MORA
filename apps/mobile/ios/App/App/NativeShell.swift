@@ -1889,21 +1889,33 @@ final class NativeShellStore: ObservableObject {
         old?.id != new?.id || old?.playing != new?.playing
     }
 
-    func updateYandexConnection(_ linked: Bool) {
+    /// A successful re-link can replace an account without toggling the
+    /// "linked" bit. Background status polls should not invalidate warm pages.
+    @MainActor func updateYandexConnection(_ linked: Bool, credentialsChanged: Bool = false) {
         #if DEBUG
         guard !catalogFixtureLinked else { return }
         #endif
         yandexLinkVersion &+= 1
-        if linked && (!nativeYandexLinkChecked || nativeYandexLinked != true) { checkNewYandexLikes() }
+        let changed = credentialsChanged || (nativeYandexLinked == true && !linked)
+        let checkLikes = linked && (changed || !nativeYandexLinkChecked || nativeYandexLinked != true)
         nativeYandexLinkChecked = true
-        nativeYandexLinked = linked
-        UserDefaults.standard.set(linked, forKey: Self.yandexLinkedKey)
-        guard ui.wave.yandex != linked else { return }
-        ui.wave.yandex = linked
-        syncDefaultSearchSource(yandexLinked: linked)
-        if !linked && waveSource == .yandex { waveSource = nil }
-        catalog.clearYandex()
-        prefetchArtistPhotosIfNeeded()
+        if nativeYandexLinked != linked {
+            nativeYandexLinked = linked
+            UserDefaults.standard.set(linked, forKey: Self.yandexLinkedKey)
+        }
+        if changed || ui.wave.yandex != linked {
+            likesCheck?.task.cancel()
+            likesCheck = nil
+            catalog.clearYandex()
+            if changed {
+                NativeQueueController.shared.yandexAccountChanged(linked: linked)
+            }
+            ui.wave.yandex = linked
+            syncDefaultSearchSource(yandexLinked: linked)
+            if !linked && waveSource == .yandex { waveSource = nil }
+            prefetchArtistPhotosIfNeeded()
+        }
+        if checkLikes { checkNewYandexLikes() }
     }
 
     private func refreshYandexLink() {
@@ -2738,20 +2750,24 @@ final class NativeShellStore: ObservableObject {
     /// Native playback state, polled once a second while the app is in the foreground; the page's
     /// `now` stands in when the web engine plays.
     private var syncedSettingsOnce = false
-    private var checkingNewLikes = false
+    private var likesCheck: (id: UUID, task: Task<Void, Never>)?
     private func checkNewYandexLikes() {
-        guard sharedLibrary, !offline, !checkingNewLikes else { return }
-        checkingNewLikes = true
-        Task { @MainActor in
-            defer { checkingNewLikes = false }
-            guard let result = try? await NativeServerApp.request("POST", "/api/providers/yandex/likes/check", body: [:], timeout: 120),
+        guard sharedLibrary, nativeYandexLinked == true, !offline, likesCheck == nil else { return }
+        let account = catalog.yandexGeneration
+        let id = UUID()
+        let task = Task { @MainActor in
+            defer { if likesCheck?.id == id { likesCheck = nil } }
+            guard !Task.isCancelled, account == catalog.yandexGeneration,
+                  let result = try? await NativeServerApp.request("POST", "/api/providers/yandex/likes/check", body: [:], timeout: 120),
+                  !Task.isCancelled, account == catalog.yandexGeneration,
                   let ids = result["added"] as? [String], !ids.isEmpty else { return }
             try? await refreshLibraryAfterMutation()
             for id in ids {
-                guard NativeDownloadManager.shared.autoLiked else { break }
+                guard !Task.isCancelled, account == catalog.yandexGeneration, NativeDownloadManager.shared.autoLiked else { break }
                 try? await NativeDownloadManager.shared.enqueue(trackId: id, album: byId[id]?.album ?? "")
             }
         }
+        likesCheck = (id, task)
     }
 
     func startPolling() {
