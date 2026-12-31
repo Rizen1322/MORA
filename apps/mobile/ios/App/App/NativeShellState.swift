@@ -446,6 +446,21 @@ struct NativePageSection {
     let reorder: NativePageAct?
 }
 
+/// The same route can represent different data after an account or Wave change.
+struct NativePageScope: Equatable {
+    let path: String
+    let source: NativeWaveSource?
+    let account: Int?
+
+    init(path: String, source: NativeWaveSource?, generation: @autoclosure () -> Int) {
+        self.path = path
+        self.source = source
+        let usesYandex = path.hasPrefix("/catalog/") || path == "/yandex-playlists" ||
+            source == .yandex || (path == "/wave" && source == nil)
+        account = usesYandex ? generation() : nil
+    }
+}
+
 struct NativePage {
     let title: String
     let sections: [NativePageSection]

@@ -1928,6 +1928,9 @@ final class NativeShellStore: ObservableObject {
         if changed || ui.wave.yandex != linked {
             likesCheck?.task.cancel()
             likesCheck = nil
+            pendingYandexWarm?.cancel()
+            pendingYandexWarm = nil
+            if catalogPreview?.path.hasPrefix("/catalog/") == true { catalogPreview = nil }
             catalog.clearYandex()
             wave.accountChanged()
             if changed {

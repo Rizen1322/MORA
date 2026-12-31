@@ -58,6 +58,9 @@ struct NativePageView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page: NativePage?
+    @State private var loadedScope: NativePageScope?
+    @State private var pageRequest: UUID?
+    @State private var expandedRequest: UUID?
     @State private var failure: String?
     @State private var form: [String: String] = [:]
     @State private var pendingToggles: [String: Bool] = [:]
@@ -80,6 +83,10 @@ struct NativePageView: View {
     @State private var heroVisible = true
 
     private var activePath: String { routePath ?? store.path }
+    private var pageScope: NativePageScope {
+        NativePageScope(path: activePath, source: waveSource?.wrappedValue ?? (activePath == "/wave" ? store.waveSource : nil),
+                        generation: store.catalog.yandexGeneration)
+    }
 
     var body: some View {
         let current = resolvePage()
@@ -97,7 +104,7 @@ struct NativePageView: View {
 
     // Split out of body: as one expression it exceeds the Swift type checker's time limit.
     private func resolvePage() -> NativePage? {
-        if let page { return page }
+        if let page, loadedScope == pageScope { return page }
         guard failure == nil, waveSource == nil else { return nil }
         return (try? store.libraryPage(for: activePath)).flatMap(NativePage.init)
     }
@@ -177,7 +184,12 @@ struct NativePageView: View {
             if let name = importingFile { ProgressView("Добавляем «" + name + "»…").frame(maxWidth: .infinity).listRowBackground(Color.clear) }
             if let waveSource { waveHeader(waveSource) }
             if let current {
-                if let failure { Text(failure).foregroundStyle(.red) }
+                if let failure {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(failure).foregroundStyle(.red)
+                        Button("Повторить") { reload &+= 1 }.buttonStyle(.borderless)
+                    }
+                }
                 if !hero, let prompt = current.search, !prompt.isEmpty { pageSearchField(prompt) }
                 ForEach(Array(current.sections.enumerated()), id: \.offset) { index, section in
                     if hero, index == current.sections.count - 1, let prompt = current.search, !prompt.isEmpty,
@@ -381,22 +393,29 @@ struct NativePageView: View {
     }
 
     @MainActor private func completeSection(_ section: NativePageSection, index: Int) async {
+        guard !Task.isCancelled else { return }
+        let ticket = UUID()
+        let scope = pageScope
+        expandedRequest = ticket
         expandedError = nil
+        expandedLoading = false
         guard store.sharedLibrary, isArtistProfile else { return }
-        let path = activePath
+        func current() -> Bool {
+            !Task.isCancelled && expandedRequest == ticket && expandedSection == index && pageScope == scope
+        }
         for row in section.rows {
             guard case .button(_, _, let act, _, _, _, _) = row, NativeCatalogState.supports(act.name) else { continue }
             expandedLoading = true
-            defer { expandedLoading = false }
+            defer { if expandedRequest == ticket { expandedLoading = false } }
             do {
                 try await store.catalog.completeArtistSection(act.name, args: act.args, request: {
                     try await NativeServerApp.request($0, $1, body: $2)
                 })
-                try Task.checkCancellation()
-                guard expandedSection == index, activePath == path else { return }
+                guard current() else { return }
                 await load()
             } catch {
-                if !Task.isCancelled { expandedError = error.localizedDescription }
+                guard current() else { return }
+                expandedError = error.localizedDescription
             }
         }
     }
@@ -413,9 +432,16 @@ struct NativePageView: View {
         }
     }
 
+    private struct PageTask: Equatable {
+        let scope: NativePageScope
+        let revision: Int
+        let reload: Int
+    }
+
     private func dialogs(_ list: some View, refresh: Double?) -> some View {
-        refreshablePage(list)
-            .task(id: "\(activePath)|\(nativeImport || nativeSmart || nativeDiagnostics ? 0 : store.revision)|\(reload)|\(waveSource?.wrappedValue.rawValue ?? "")") { await load() }
+        let revision = nativeImport || nativeSmart || nativeDiagnostics ? 0 : store.revision
+        return refreshablePage(list)
+            .task(id: PageTask(scope: pageScope, revision: revision, reload: reload)) { await load() }
             .task(id: refresh) {
                 guard let seconds = refresh else { return }
                 while !Task.isCancelled {
@@ -436,16 +462,30 @@ struct NativePageView: View {
                 heroVisible = true
                 if page == nil, waveSource == nil, let local = try? store.libraryPage(for: activePath), let built = NativePage(local) {
                     page = built
+                    loadedScope = pageScope
                 }
             }
             .onChange(of: activePath) {
                 heroVisible = true
                 if waveSource == nil, let local = try? store.libraryPage(for: activePath), let built = NativePage(local) {
                     page = built
+                    loadedScope = pageScope
                 } else {
                     page = nil
                 }
                 failure = nil; loadingRowTitle = nil; form = [:]; pendingToggles = [:]; pendingChoices = [:]; query = ""
+            }
+            .onChange(of: pageScope.account) {
+                expandedSection = nil
+                expandedError = nil
+                confirm = nil
+                prompt = nil
+                if loadedScope != pageScope {
+                    page = nil
+                    failure = nil
+                    pendingToggles = [:]
+                    pendingChoices = [:]
+                }
             }
             .onChange(of: waveSource?.wrappedValue) { failure = nil; pendingToggles = [:]; pendingChoices = [:] }
             .safeAreaInset(edge: .bottom) {
@@ -1156,6 +1196,15 @@ struct NativePageView: View {
     // MARK: page calls
 
     @MainActor private func load() async {
+        // .refreshable, the route task and expanding an artist section can all
+        // request the same page. SwiftUI cancels only some of these overlaps.
+        guard !Task.isCancelled else { return }
+        let ticket = UUID()
+        let scope = pageScope
+        pageRequest = ticket
+        func current() -> Bool {
+            !Task.isCancelled && pageRequest == ticket && scope == pageScope
+        }
         do {
             let value: Any?
             if waveSource == nil, store.sharedLibrary, NativeImportState.handles(activePath) {
@@ -1185,10 +1234,15 @@ struct NativePageView: View {
             }
             else if waveSource == nil, let local = try store.libraryPage(for: activePath) { value = local }
             else { value = try await store.call(waveSource == nil ? "page" : "waveSettings", waveSource.map { ["source": $0.wrappedValue.rawValue] } ?? [:]) }
-            guard !Task.isCancelled else { return }
-            page = NativePage(value)
-            if activePath.hasPrefix("/catalog/"), let page {
-                outer: for section in page.sections {
+            guard current() else { return }
+            guard let loaded = NativePage(value) else {
+                failure = "Сервер вернул неполную страницу."
+                return
+            }
+            loadedScope = scope
+            page = loaded
+            if activePath.hasPrefix("/catalog/") {
+                outer: for section in loaded.sections {
                     for row in section.rows {
                         if case .item(_, _, _, _, _, _, let act, _, _) = row,
                            act?.name == "catalogPlay", let tracks = act?.args["tracks"] as? [[String: Any]] {
@@ -1201,9 +1255,9 @@ struct NativePageView: View {
             pendingToggles.removeAll()
             pendingChoices.removeAll()
             failure = nil
-            await loadAlbumTransitions(page)
+            await loadAlbumTransitions(loaded)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard current() else { return }
             failure = Self.message(error)
         }
     }

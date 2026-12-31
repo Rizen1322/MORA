@@ -350,3 +350,16 @@ for provider in ["duo", "soundcloud", "local"] {
 let previousSearchBatch = NativeSearchBatch(key: allProviders)
 precondition(previousSearchBatch != NativeSearchBatch(key: allProviders), "same-key refresh owns a new batch")
 print("Native search query, account, scope and refresh ownership passed")
+
+func pageScope(_ path: String, _ account: Int, _ source: NativeWaveSource? = nil) -> NativePageScope {
+    NativePageScope(path: path, source: source, generation: account)
+}
+for path in ["/catalog/artist/local-id", "/catalog/playlist/test", "/yandex-playlists", "/wave"] {
+    precondition(pageScope(path, 1) != pageScope(path, 2), "relink must invalidate protected content")
+}
+precondition(pageScope("/wave", 1, .own) == pageScope("/wave", 2, .own))
+precondition(pageScope("/wave", 1, .yandex) != pageScope("/wave", 2, .yandex))
+precondition(pageScope("/wave", 1, .own) != pageScope("/wave", 1, .online))
+precondition(pageScope("/public/album/1", 1) == pageScope("/public/album/1", 2))
+precondition(pageScope("/public/album/1", 1) != pageScope("/public/album/2", 1))
+print("Page route, account and source scope passed")
