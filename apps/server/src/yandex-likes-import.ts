@@ -3,11 +3,11 @@ import { getSettings } from './automix.ts';
 import { kvGet, kvSet, q, tx, type Db } from './db.ts';
 import type { Library } from './library.ts';
 import type { EventHub } from './events.ts';
-import { UnavailableYandexTrack, type YandexProvider } from './providers/yandex.ts';
+import { UnavailableYandexTrack, YandexRequestError, type YandexProvider } from './providers/yandex.ts';
 
 export type LikesImportDestination = { playlistId: string } | { playlistName: string };
 type Playlist = { id: string; name: string };
-interface Job { duplicates?: number; playlist?: Playlist; id: string; account: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; startedAt: number; total: number; message: string }
+interface Job { retryAt?: number; duplicates?: number; playlist?: Playlist; id: string; account: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; startedAt: number; total: number; message: string }
 type Item = { position: number; external_id: string; state: string; track_id: string | null };
 const AUTO_KEY = 'yandex.automatic-likes';
 const KEY = 'yandex.likes-import';
@@ -39,6 +39,49 @@ export class YandexLikesImport {
     }
   }
   private checking?: { task: Promise<string[]>; controller: AbortController };
+
+  private cooldown?: { account: string; until: number };
+
+  private remaining(account: string): number {
+    const delay = this.cooldown?.account === account ? this.cooldown.until : 0;
+    const persisted = this.job?.account === account ? this.job.retryAt ?? 0 : 0;
+    return Math.max(0, Math.ceil((Math.max(delay, persisted) - Date.now()) / 1000));
+  }
+
+  private requireReady(account: string) {
+    const seconds = this.remaining(account);
+    if (seconds) throw new Error(`Яндекс Музыка просит подождать. Повторите через ${seconds} с.`);
+  }
+
+  // A service refusal is not a bad recording. Stop claiming positions until
+  // the user can resume, without preserving any raw upstream response.
+  private interruption(error: unknown, account: string): string | null {
+    if (!(error instanceof YandexRequestError)) return null;
+    if (error.status === 401) return 'Подключите Яндекс Музыку заново, затем продолжите импорт.';
+    if (error.status === 403) return 'Яндекс Музыка ограничила доступ к коллекции.';
+    if (error.status === 429 || error.status === 503) {
+      const seconds = error.retryAfterSeconds ?? (error.status === 429 ? 12 : 0);
+      const until = Date.now() + 1000 * seconds;
+      if (seconds && (!this.cooldown || this.cooldown.account !== account || this.cooldown.until < until)) {
+        this.cooldown = { account, until };
+      }
+      if (error.providerCode === 'offline') return 'Нет подключения к интернету. Продолжите импорт, когда появится сеть.';
+      return error.status === 429 ? 'Яндекс Музыка ограничила частоту запросов. Продолжите позже.' :
+        'Яндекс Музыка временно недоступна. Продолжите позже.';
+    }
+    if (error.providerCode === 'tls') return 'Не удалось установить защищённое соединение. Импорт на паузе.';
+    return null;
+  }
+
+  private pauseForService(job: Job, error: unknown): boolean {
+    const message = this.interruption(error, job.account);
+    if (!message) return false;
+    job.state = 'paused';
+    job.message = message;
+    if (this.cooldown?.account === job.account) job.retryAt = this.cooldown.until;
+    this.save();
+    return true;
+  }
 
   private stopChecking() {
     this.checking?.controller.abort();
@@ -78,10 +121,13 @@ export class YandexLikesImport {
   private async readNew(signal: AbortSignal) {
     const session = this.provider.reactionSession();
     const added: string[] = [];
-    if (!session) return added;
+    if (!session || this.remaining(session.key)) return added;
     const current = () => !this.stopped && !signal.aborted && session.current();
     const started = Date.now();
-    const { key, ids } = await this.provider.likeIds(signal);
+    const { key, ids } = await this.provider.likeIds(signal).catch(error => {
+      if (current()) this.interruption(error, session.key);
+      throw error;
+    });
     if (!current() || key !== session.key) return [];
     const previous = kvGet<{ key: string; ids: string[] } | null>(this.db, AUTO_KEY, null);
     // First successful check establishes a baseline. Full import stays a separate action.
@@ -92,7 +138,17 @@ export class YandexLikesImport {
       if (!current()) return [];
       let id: string;
       try { id = await this.provider.importLikedMetadata(external, signal); }
-      catch { failed.add(external); continue; }
+      catch (error) {
+        if (!current()) return [];
+        if (this.interruption(error, key)) {
+          // Leave the untouched tail eligible at the next automatic check,
+          // including the item that received the service-wide rejection.
+          for (let i = position; i < ids.length; ++i) if (!known.has(ids[i])) failed.add(ids[i]);
+          break;
+        }
+        failed.add(external);
+        continue;
+      }
       if (!current()) return [];
       const local = q(this.db, 'SELECT value, updated_at FROM reactions WHERE track_id=?').get(id) as { value: number; updated_at: number } | undefined;
       const pending = q(this.db, "SELECT value FROM yandex_reaction_sync WHERE external_id=? AND status!='synced' AND account_key=?").get(external, key) as { value: number } | undefined;
@@ -132,6 +188,7 @@ export class YandexLikesImport {
     if (!getSettings(this.db).yandex.importLikes) throw new Error('Импорт лайков из Яндекса выключен в настройках источников');
     const session = this.provider.reactionSession();
     if (!session) throw new Error('Подключите Яндекс Музыку');
+    this.requireReady(session.key);
     const now = Date.now();
     const existing = destination && 'playlistId' in destination ? this.playlist(destination.playlistId) : undefined;
     if (destination && 'playlistId' in destination && !existing) throw new Error('Плейлист MORA не найден');
@@ -166,6 +223,8 @@ export class YandexLikesImport {
     if (!getSettings(this.db).yandex.importLikes) throw new Error('Импорт лайков из Яндекса выключен в настройках источников');
     if (this.provider.reactionSession()?.key !== this.job.account) throw new Error('Подключите тот аккаунт Яндекса, с которого начат импорт');
     if (this.job.playlist && !this.playlist(this.job.playlist.id)) throw new Error('Плейлист удалён. Завершите этот импорт и выберите другой.');
+    this.requireReady(this.job.account);
+    delete this.job.retryAt;
     if (retryFailed) q(this.db, "UPDATE yandex_likes_import_items SET state='pending' WHERE job_id=? AND state='failed'").run(this.job.id);
     this.stopped = false; this.job.state = this.job.total ? 'running' : 'listing'; this.job.message = ''; this.save(); this.launch(); return this.status();
   }
@@ -181,9 +240,12 @@ export class YandexLikesImport {
   async settled() { await this.task; }
   private launch() {
     const job = this.job!;
-    const controller = this.manual = new AbortController();
-    this.task = this.run(job, controller.signal).catch(() => {
-      if (job.state !== 'cancelled' && job.state !== 'paused') { job.state = 'error'; job.message = 'Не удалось продолжить импорт. Проверьте подключение и повторите.'; }
+    const controller = new AbortController();
+    this.manual = controller;
+    this.task = this.run(job, controller.signal).catch(error => {
+      if (job.state === 'cancelled' || job.state === 'paused' || this.pauseForService(job, error)) return;
+      job.state = 'error';
+      job.message = 'Не удалось продолжить импорт. Проверьте подключение и повторите.';
       this.save();
     }).finally(() => { this.manual = undefined; this.task = null; this.events.emit({ type: 'library', reason: 'yandex-likes-import' }); });
   }
@@ -268,6 +330,10 @@ export class YandexLikesImport {
           this.events.emit({ type: 'library', reason: 'yandex-likes-import', trackId: id });
         } catch (error) {
           if (releaseStale(item)) return;
+          if (this.pauseForService(job, error)) {
+            q(this.db, "UPDATE yandex_likes_import_items SET state='pending' WHERE job_id=? AND position=?").run(job.id, item.position);
+            return;
+          }
           if (error instanceof UnavailableYandexTrack) {
             q(this.db, "UPDATE yandex_likes_import_items SET state='unavailable' WHERE job_id=? AND position=?").run(job.id, item.position);
             consecutiveFailures = 0;

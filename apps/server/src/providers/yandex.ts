@@ -310,7 +310,8 @@ export class YandexProvider implements Provider {
             const uid = String(result?.account?.uid ?? '');
             if (!/^\d{1,20}$/.test(uid)) throw new Error('Некорректный аккаунт');
             return uid;
-          } catch {
+          } catch (error) {
+            if (error instanceof YandexRequestError) throw error;
             throw new Error('Не удалось проверить аккаунт Яндекс Музыки');
           }
         })();

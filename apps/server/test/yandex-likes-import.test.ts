@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { YandexLikesImport } from '../src/yandex-likes-import.ts';
 import { kvGet, kvSet, q } from '../src/db.ts';
-import { UnavailableYandexTrack } from '../src/providers/yandex.ts';
+import { UnavailableYandexTrack, YandexRequestError } from '../src/providers/yandex.ts';
 import type { ExternalTrack } from '../src/providers/types.ts';
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -17,6 +17,7 @@ async function fixture(count = 6) {
   const ids = Array.from({ length: count }, (_, i) => `${1000 + i}:10`);
   const known = new Map<string, string>(); const calls: string[] = [];
   let key = 'account-one', active = 0, peak = 0, failures = false, gate: Promise<void> | null = null;
+  let injected: Error | null = null, injectAt: string | undefined;
   const provider = {
     reactionSession: () => { const captured = key; return { key, current: () => key === captured, account: async () => '42', write: async () => { throw new Error('must never mutate remote likes'); } }; },
     likeIds: async () => ({ key, ids }),
@@ -26,6 +27,7 @@ async function fixture(count = 6) {
         await (gate ?? new Promise<void>((r) => setImmediate(r)));
         if (track.externalId === 'unavailable') throw new UnavailableYandexTrack();
         if (track.externalId === 'fault') throw new Error('network');
+        if (injected && (!injectAt || injectAt === track.externalId)) throw injected;
         if (failures) throw new Error('offline');
         if (!known.has(track.externalId)) known.set(track.externalId, a.services.lib.addRemote({ provider: 'yandex', externalId: track.externalId, title: track.externalId, artist: 'Fixture', duration: 180, meta: {} }).id);
         return known.get(track.externalId)!;
@@ -37,10 +39,58 @@ async function fixture(count = 6) {
     ...provider, importLikedMetadata: externalId => provider.importTrack({ externalId } as ExternalTrack),
   }, a.services.events, id => downloads.push(id));
   const job = make(); cleanup.push(() => job.stop());
-  return { a, ids, downloads, known, calls, job, make, peak: () => peak, account: (next: string) => { key = next; }, failures: (on: boolean) => { failures = on; }, gate: (next: Promise<void> | null) => { gate = next; } };
+  return { a, ids, downloads, known, calls, job, make, inject: (error: Error | null, id?: string) => { injected = error; injectAt = id; }, peak: () => peak, account: (next: string) => { key = next; }, failures: (on: boolean) => { failures = on; }, gate: (next: Promise<void> | null) => { gate = next; } };
 }
 
 describe('durable complete Yandex likes import', () => {
+
+  it.each([401, 403, 429, 503])('pauses the job on HTTP %i, keeping both claims retryable and respecting Retry-After', async status => {
+    const f = await fixture(12);
+    const time = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(time);
+    try {
+      const code = status === 401 ? 'auth' : status === 403 ? 'denied' : status === 429 ? 'rate_limit' : 'service';
+      f.inject(new YandexRequestError(status, code, 'private provider body', [429, 503].includes(status) ? 8 : undefined));
+      f.job.start();
+      await f.job.settled();
+      const paused = f.job.status()!;
+      expect(paused).toMatchObject({ state: 'paused', total: 12, failed: 0, done: 0, preparing: 0 });
+      expect(paused.message).not.toContain('private');
+      expect(f.calls).toHaveLength(2);
+      if (status === 429 || status === 503) {
+        clock.mockReturnValue(time + 7999);
+        expect(() => f.job.resume()).toThrow(/1 с/);
+        expect(f.calls).toHaveLength(2);
+        clock.mockReturnValue(time + 8000);
+      }
+      f.inject(null);
+      f.job.resume();
+      await f.job.settled();
+      expect(f.job.status()).toMatchObject({ state: 'done', done: 12, failed: 0 });
+      expect(f.calls.slice(2)).toEqual(f.ids);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('keeps the unseen automatic tail after throttling and resumes only uncommitted metadata', async () => {
+    const f = await fixture(1);
+    const time = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(time);
+    try {
+      kvSet(f.a.services.db, 'settings', { version: 2, yandex: { autoImportLikes: true } });
+      expect(await f.job.checkNew()).toEqual([]);
+      f.ids.unshift('71:10', '72:10', '73:10', '74:10');
+      f.inject(new YandexRequestError(429, 'rate_limit', 'private', 4), '72:10');
+      expect(await f.job.checkNew()).toEqual([f.known.get('71:10')]);
+      expect(f.calls).toEqual(['71:10', '72:10']);
+      expect(await f.job.checkNew()).toEqual([]);
+      expect(f.calls).toHaveLength(2);
+      clock.mockReturnValue(time + 4000);
+      f.inject(null);
+      expect(await f.job.checkNew()).toHaveLength(3);
+      expect(f.calls.slice(2)).toEqual(['72:10', '73:10', '74:10']);
+      expect(await f.job.checkNew()).toEqual([]);
+    } finally { clock.mockRestore(); }
+  });
 
   it.each(['cancel', 'disconnect', 'pause'] as const)('honors %s through the mobile routes with two in-flight metadata reads', async action => {
     const f = await fixture(4);
