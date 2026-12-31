@@ -19,7 +19,15 @@ check(NativeYandexCatalog.image("https://avatars.yandex.net/a.jpg?token=1", apiB
 // MARK: catalog fixture flows
 
 var tokenVersion = 1
-var calls: [(method: String, path: String, auth: String)] = []
+final class CatalogCallLog {
+    typealias Call = (method: String, path: String, auth: String)
+    private let lock = NSLock()
+    private var values: [Call] = []
+    var count: Int { lock.withLock { values.count } }
+    var last: Call? { lock.withLock { values.last } }
+    func append(_ call: Call) { lock.withLock { values.append(call) } }
+}
+let calls = CatalogCallLog()
 
 let catalog = NativeYandexCatalog(
     credentialsLoader: {
@@ -149,5 +157,131 @@ check(calls.count > callsBeforeClear, "clear() evicted cached album")
 do { _ = try await catalog.search("   "); fail("blank search accepted") } catch {}
 do { _ = try await catalog.artistPage("abc"); fail("non-numeric artist accepted") } catch {}
 do { _ = try await catalog.albumPage("abc"); fail("non-numeric album accepted") } catch {}
+
+
+// A held transport deliberately delivers data after cancellation, like a
+// callback already queued by URLSession. No requests leave this process.
+actor HeldSearch {
+    private var replies = [CheckedContinuation<Void, Never>]()
+    private(set) var started = 0
+    private(set) var loads = 0
+    private(set) var cancelled = 0
+    private(set) var stopped = 0
+
+    func credentials() -> (String, String) {
+        loads += 1
+        return ("test-\(loads)", "https://catalog.invalid")
+    }
+    func fetch() async throws -> (Int, Data) {
+        started += 1
+        let version = started
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { replies.append($0) }
+        } onCancel: {
+            Task { await self.transportCancelled() }
+        }
+        let tracks: [String: Any] = ["results": [["id": version, "title": "Synthetic"]]]
+        return (200, jsonData(["result": ["tracks": tracks]]))
+    }
+    func transportCancelled() { stopped += 1 }
+    func markCancelled() { cancelled += 1 }
+    func releaseFirst() { replies.removeFirst().resume() }
+    enum Metric { case started, cancelled, stopped }
+    func waitFor(_ key: Metric, _ count: Int, _ reason: String) async {
+        for _ in 0..<1000 {
+            let value = key == .started ? started : (key == .cancelled ? cancelled : stopped)
+            if value >= count { return }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        fail(reason)
+    }
+}
+
+func runSharedSearch(_ catalog: NativeYandexCatalog, _ stub: HeldSearch) async -> String {
+    do {
+        let value = try await catalog.search("held")
+        return (value["tracks"] as? [[String: Any]])?.first?["id"] as? String ?? "missing"
+    } catch is CancellationError {
+        await stub.markCancelled()
+        return "cancelled"
+    } catch {
+        return "unexpected"
+    }
+}
+
+func verifySearchSharing() async {
+    let stub = HeldSearch()
+    let client = NativeYandexCatalog(credentialsLoader: { await stub.credentials() }, fetch: { _, _ in try await stub.fetch() })
+    let survivor = Task { await runSharedSearch(client, stub) }
+    await stub.waitFor(.started, 1, "initial fetch")
+    let peers = (0..<64).map { _ in Task { await runSharedSearch(client, stub) } }
+    try? await Task.sleep(nanoseconds: 10_000_000)
+    peers[0].cancel()
+    await stub.waitFor(.cancelled, 1, "cancelled waiter must not wait for the shared response")
+    check(await stub.stopped == 0, "other waiters keep transport alive")
+    await stub.releaseFirst()
+    check(await survivor.value == "1", "survivor gets held search")
+    for (index, result) in peers.enumerated() {
+        check(await result.value == (index == 0 ? "cancelled" : "1"), "deduplicated peer \(index)")
+    }
+    check(await stub.started == 1, "shared transport")
+    check(await stub.loads == 1, "shared credentials")
+
+    // Last waiter, cache invalidation and account reset must *all* detach
+    // the old worker even when it ignores cancellation and completes late.
+    for mode in 0...2 {
+        client.invalidate()
+        let stale = Task { await runSharedSearch(client, stub) }
+        let old = 2 + mode * 2
+        await stub.waitFor(.started, old, "stale search began")
+        switch mode {
+        case 0: stale.cancel()
+        case 1: client.invalidate()
+        default: client.clear()
+        }
+        await stub.waitFor(.cancelled, 2 + mode, "cancel stale waiter \(mode)")
+        await stub.waitFor(.stopped, 1 + mode, "cancel orphaned fetch \(mode)")
+        let active = Task { await runSharedSearch(client, stub) }
+        await stub.waitFor(.started, old + 1, "replacement search began")
+        await stub.releaseFirst()
+        await stub.releaseFirst()
+        check(await stale.value == "cancelled", "no delivery after invalidation")
+        check(await active.value == String(old + 1), "replacement result")
+        check(await runSharedSearch(client, stub) == String(old + 1), "old completion cannot overwrite cache")
+        check(await stub.started == old + 1, "warm search was cached")
+        check(await stub.loads == (mode == 2 ? 2 : 1), "only clear drops credentials")
+    }
+}
+await verifySearchSharing()
+
+func verifyCredentialSharing() async {
+    let stub = HeldSearch()
+    let calls = CatalogCallLog()
+    let client = NativeYandexCatalog(credentialsLoader: {
+        let key = await stub.credentials()
+        _ = try await stub.fetch()
+        return key
+    }, fetch: { request, _ in
+        let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+        calls.append(("GET", "/search", auth))
+        return (200, jsonData(["result": ["tracks": ["results": [["id": 1, "title": "Synthetic"]]]]]))
+    })
+    let old = Task { await runSharedSearch(client, stub) }
+    await stub.waitFor(.started, 1, "previous credentials began")
+    client.clear()
+    await stub.waitFor(.stopped, 1, "previous credential request cancelled")
+    let searches = (0..<20).map { i in Task { try await client.search("new \(i)") } }
+    await stub.waitFor(.started, 2, "replacement credentials began")
+    await stub.releaseFirst()
+    await stub.releaseFirst()
+    check(await old.value == "cancelled", "signed out during credential load")
+    for search in searches {
+        do { _ = try await search.value } catch { fail("new credential request failed") }
+    }
+    check(await stub.loads == 2, "distinct searches share a credential handoff")
+    check(calls.count == 20 && calls.last?.auth == "OAuth test-2", "only replacement account queries dispatched")
+    check(await runSharedSearch(client, stub) == "1" && calls.last?.auth == "OAuth test-2", "late credential ignored")
+}
+await verifyCredentialSharing()
 
 print("Native Yandex catalog: search, home, artist/album pagination, HTML stripping, image security and 401 refresh passed")

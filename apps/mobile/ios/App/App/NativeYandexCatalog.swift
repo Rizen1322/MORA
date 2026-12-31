@@ -49,8 +49,28 @@ final class NativeYandexCatalog {
     private var creds: CredCache?
     private var cache: [String: CacheEntry] = [:]
     private var cacheOrder: [String] = []
-    private var inFlight: [String: Task<[String: Any], Error>] = [:]
-    private var inFlightCreds: Task<(token: String, apiBase: String), Error>?
+    // Catalog and credential requests use the same lock as their caches.
+    // Reservation, last-waiter removal and cache publication are atomic.
+    private final class Pending<Value> {
+        var waiters: [UUID: CheckedContinuation<Value, Error>] = [:]
+        var worker: Task<Void, Never>?
+    }
+    private final class Requests<Value> {
+        var items: [String: Pending<Value>] = [:]
+        func detach() -> () -> Void {
+            let stale = items
+            items = [:]
+            return {
+                for item in stale.values {
+                    item.worker?.cancel()
+                    for waiter in item.waiters.values { waiter.resume(throwing: CancellationError()) }
+                }
+            }
+        }
+    }
+    private typealias Credentials = (token: String, apiBase: String)
+    private let pages = Requests<[String: Any]>()
+    private let credentials = Requests<Credentials>()
     private var generation = 0
     private var cacheGeneration = 0
 
@@ -67,25 +87,27 @@ final class NativeYandexCatalog {
 
     /// Drops both cached pages and credentials (when account connects or disconnects).
     func clear() {
-        locked {
+        let (cancelPages, cancelCredentials) = locked {
             generation &+= 1
             cacheGeneration &+= 1
             creds = nil
             cache.removeAll()
             cacheOrder.removeAll()
-            inFlight.removeAll()
-            inFlightCreds = nil
+            return (pages.detach(), credentials.detach())
         }
+        cancelPages()
+        cancelCredentials()
     }
 
     /// Drops cached catalog pages while preserving credentials.
     func invalidate() {
-        locked {
+        let cancelPages = locked {
             cacheGeneration &+= 1
             cache.removeAll()
             cacheOrder.removeAll()
-            inFlight.removeAll()
+            return pages.detach()
         }
+        cancelPages()
     }
 
     // MARK: public API
@@ -448,71 +470,103 @@ final class NativeYandexCatalog {
         return Failure(statusCode: 502, message: "Не удалось загрузить каталог Яндекс Музыки. Повторите запрос")
     }
 
+    /// A cancelled screen detaches immediately. Only cancelling the last
+    /// consumer cancels the transport. No resume or cancel under the lock.
+    private func shared<Value>(_ pool: Requests<Value>, _ key: String,
+                               lookup: () throws -> Value?,
+                               store: @escaping (Value) throws -> Void,
+                               load: @escaping () async throws -> Value) async throws -> Value {
+        let id = UUID()
+        let result: Value = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiter in
+                let immediate: Result<Value, Error>? = locked {
+                    do {
+                        try Task.checkCancellation()
+                        if let hit = try lookup() { return .success(hit) }
+                    } catch { return .failure(error) }
+                    if let existing = pool.items[key] {
+                        existing.waiters[id] = waiter
+                        return nil
+                    }
+                    let item = Pending<Value>()
+                    item.waiters[id] = waiter
+                    pool.items[key] = item
+                    item.worker = Task {
+                        var outcome: Result<Value, Error>
+                        do {
+                            try Task.checkCancellation()
+                            outcome = .success(try await load())
+                        } catch { outcome = .failure(error) }
+                        let waiters: [CheckedContinuation<Value, Error>] = self.locked {
+                            // A later request can already occupy the same key.
+                            guard pool.items[key] === item else { return [] }
+                            pool.items.removeValue(forKey: key)
+                            if case .success(let value) = outcome {
+                                do { try store(value) } catch { outcome = .failure(error) }
+                            }
+                            return Array(item.waiters.values)
+                        }
+                        for waiter in waiters { waiter.resume(with: outcome) }
+                    }
+                    return nil
+                }
+                if let immediate { waiter.resume(with: immediate) }
+            }
+        } onCancel: {
+            let (waiter, worker) = self.locked { () -> (CheckedContinuation<Value, Error>?, Task<Void, Never>?) in
+                guard let item = pool.items[key], let waiter = item.waiters.removeValue(forKey: id) else { return (nil, nil) }
+                guard item.waiters.isEmpty else { return (waiter, nil) }
+                pool.items.removeValue(forKey: key)
+                return (waiter, item.worker)
+            }
+            worker?.cancel()
+            waiter?.resume(throwing: CancellationError())
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
     private func cached(_ key: String, work: @escaping (_ apiBase: String) async throws -> [String: Any]) async throws -> [String: Any] {
-        let now = Date()
-        let hit: (value: [String: Any]?, existing: Task<[String: Any], Error>?, account: Int, cache: Int) = locked {
-            if let entry = cache[key], entry.expires > now {
+        let version = locked { cacheGeneration }
+        let value = try await shared(pages, key, lookup: {
+            guard version == cacheGeneration else { throw CancellationError() }
+            if let entry = cache[key], entry.expires > Date() {
                 cacheOrder.removeAll { $0 == key }
                 cacheOrder.append(key)
-                return (entry.value, nil, generation, cacheGeneration)
+                return entry.value
             }
             cache.removeValue(forKey: key)
             cacheOrder.removeAll { $0 == key }
-            return (nil, inFlight[key], generation, cacheGeneration)
-        }
-        if let cachedValue = hit.value { return cachedValue }
-        if let existing = hit.existing { return try await existing.value }
-
-        let task = Task<[String: Any], Error> {
-            let creds = try await self.loadCredentials()
-            let value: [String: Any]
+            return nil
+        }, store: { value in
+            self.cache[key] = CacheEntry(expires: Date().addingTimeInterval(Self.cacheTTL), value: value)
+            self.cacheOrder.append(key)
+            if self.cacheOrder.count > Self.cacheLimit {
+                self.cache.removeValue(forKey: self.cacheOrder.removeFirst())
+            }
+        }, load: {
             do {
-                value = try await work(creds.apiBase)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let err as Failure {
-                throw err
+                let cred = try await self.loadCredentials()
+                try Task.checkCancellation()
+                return try await work(cred.apiBase)
             } catch {
                 try Task.checkCancellation()
                 throw Self.friendlyNetworkError(error)
             }
-            try Task.checkCancellation()
-            try self.locked {
-                guard self.generation == hit.account else { throw CancellationError() }
-                guard self.cacheGeneration == hit.cache else { return }
-                self.cache[key] = CacheEntry(expires: Date().addingTimeInterval(Self.cacheTTL), value: value)
-                self.cacheOrder.removeAll { $0 == key }
-                self.cacheOrder.append(key)
-                while self.cacheOrder.count > Self.cacheLimit, let oldest = self.cacheOrder.first {
-                    self.cacheOrder.removeFirst()
-                    self.cache.removeValue(forKey: oldest)
-                }
-            }
-            return value
-        }
-
-        locked {
-            if generation == hit.account && cacheGeneration == hit.cache {
-                inFlight[key] = task
-            }
-        }
-        defer {
-            locked {
-                if inFlight[key] == task { inFlight.removeValue(forKey: key) }
-            }
-        }
-        return try await task.value
+        })
+        guard locked({ version == cacheGeneration }) else { throw CancellationError() }
+        return value
     }
 
-    private func loadCredentials() async throws -> (token: String, apiBase: String) {
-        let state = locked { () -> (hit: (String, String)?, existing: Task<(token: String, apiBase: String), Error>?, gen: Int) in
-            if let c = creds, c.expires > Date() { return ((c.token, c.apiBase), nil, generation) }
-            return (nil, inFlightCreds, generation)
-        }
-        if let hit = state.hit { return hit }
-        if let existing = state.existing { return try await existing.value }
-
-        let task = Task<(token: String, apiBase: String), Error> {
+    private func loadCredentials() async throws -> Credentials {
+        let version = locked { generation }
+        let cred = try await shared(credentials, "account", lookup: {
+            guard version == generation else { throw CancellationError() }
+            if let c = creds, c.expires > Date() { return (c.token, c.apiBase) }
+            return nil
+        }, store: { loaded in
+            self.creds = CredCache(token: loaded.token, apiBase: loaded.apiBase, expires: Date().addingTimeInterval(Self.credentialsTTL))
+        }, load: {
             let loaded = try await self.credentialsLoader()
             guard !loaded.token.isEmpty else {
                 throw Failure(statusCode: 409, message: "Подключите аккаунт Яндекс Музыки")
@@ -520,22 +574,10 @@ final class NativeYandexCatalog {
             guard let base = Self.checkedApiBase(loaded.apiBase) else {
                 throw Failure(statusCode: 502, message: "Некорректный адрес API Яндекса")
             }
-            try Task.checkCancellation()
-            try self.locked {
-                guard self.generation == state.gen else { throw CancellationError() }
-                self.creds = CredCache(token: loaded.token, apiBase: base, expires: Date().addingTimeInterval(Self.credentialsTTL))
-            }
             return (loaded.token, base)
-        }
-        locked {
-            if generation == state.gen { inFlightCreds = task }
-        }
-        defer {
-            locked {
-                if inFlightCreds == task { inFlightCreds = nil }
-            }
-        }
-        return try await task.value
+        })
+        guard locked({ version == generation }) else { throw CancellationError() }
+        return cred
     }
 
     private func call(method: String, path: String, formBody: [(String, String)]? = nil, allowRetry: Bool = true) async throws -> Any {
