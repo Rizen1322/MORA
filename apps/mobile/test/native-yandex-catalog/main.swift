@@ -16,6 +16,26 @@ check(NativeYandexCatalog.image("https://evil.example/a.jpg", apiBase: "https://
 check(NativeYandexCatalog.image("https://avatars.yandex.net/get-mp3/a.mp3", apiBase: "https://api.music.yandex.net") == nil, "audio path rejected as cover")
 check(NativeYandexCatalog.image("https://avatars.yandex.net/a.jpg?token=1", apiBase: "https://api.music.yandex.net") == nil, "query string rejected on cover")
 
+// Redirects are enabled only by the separate, credential-free artwork delegate.
+do {
+    let catalog = NativeBoundedHTTP { _, _ in URLError(.badServerResponse) }
+    let images = NativeBoundedHTTP(publicArtwork: true) { _, _ in URLError(.badServerResponse) }
+    let original = URLRequest(url: URL(string: "https://source.invalid/picture")!)
+    let destination = URLRequest(url: URL(string: "https://cdn.invalid/picture")!)
+    check(catalog.redirect(from: original, to: destination) == nil, "catalog cannot redirect")
+    check(images.redirect(from: original, to: destination) != nil, "public CDN image")
+    check(images.redirect(from: nil, to: destination) == nil, "unknown source cannot redirect")
+    for url in ["http://cdn.invalid/picture", "https://user@cdn.invalid/picture"] {
+        check(images.redirect(from: original, to: URLRequest(url: URL(string: url)!)) == nil, "insecure image redirect")
+    }
+    for header in ["Authorization", "Proxy-Authorization", "Cookie"] {
+        var secret = original
+        secret.setValue("fixture", forHTTPHeaderField: header)
+        check(images.redirect(from: secret, to: destination) == nil, "credentialed request cannot redirect")
+        check(images.redirect(from: original, to: secret) == nil, "credentialed destination rejected")
+    }
+}
+
 // MARK: catalog fixture flows
 
 var tokenVersion = 1

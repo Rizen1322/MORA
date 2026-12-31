@@ -2992,6 +2992,9 @@ enum NativeCovers {
         return UIImage(cgImage: cg)
     }
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    // Match the artwork API's 8 MiB budget at all three image entry points.
+    private static let coverLimit = 8 * 1024 * 1024
+    private static let transport = NativeBoundedHTTP(publicArtwork: true) { _, _ in URLError(.badServerResponse) }
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.urlCache = URLCache(memoryCapacity: 40 * 1024 * 1024, diskCapacity: 150 * 1024 * 1024, diskPath: "mora-covers")
@@ -2999,7 +3002,10 @@ enum NativeCovers {
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 25
-        return URLSession(configuration: cfg)
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        cfg.urlCredentialStorage = nil
+        return URLSession(configuration: cfg, delegate: transport, delegateQueue: nil)
     }()
     @MainActor private static let loading = NativeArtworkRequests<UIImage>()
     @MainActor private static let blurLoading = NativeArtworkRequests<UIImage>()
@@ -3092,23 +3098,29 @@ enum NativeCovers {
             let isShared = NativeShellStore.shared?.sharedLibrary == true
             var data: Data?
             if url.hasPrefix("https://"), let remote = URL(string: url) {
-                guard let (bytes, resp) = try? await NativeCovers.session.data(from: remote) else { return nil }
-                if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+                guard remote.user == nil, remote.password == nil, remote.host?.isEmpty == false,
+                      let (status, bytes) = try? await transport.fetch(session.dataTask(with: remote), limit: coverLimit),
+                      status == 200 else { return nil }
                 data = bytes
             } else if url.hasPrefix("/api/") {
                 if url.hasPrefix("/api/covers/"), isShared {
                     let fileName = String(url.dropFirst("/api/covers/".count))
                     if !fileName.contains("\n"), fileName.range(of: "^[a-f0-9]{40}\\.(jpg|png|webp)$", options: .regularExpression) != nil {
                         let coverURL = NativeServerApp.root.appendingPathComponent("data/covers/" + fileName)
-                        data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: coverURL) }.value
+                        data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                            guard let file = try? FileHandle(forReadingFrom: coverURL) else { return nil }
+                            defer { try? file.close() }
+                            return try? file.read(upToCount: coverLimit + 1)
+                        }.value
                         if data?.isEmpty == true { data = nil }
                     }
                 }
                 if !Task.isCancelled, data == nil, let store = NativeShellStore.shared, let base64 = try? await store.call("cover", ["url": url]) as? String {
+                    guard !Task.isCancelled, base64.utf8.count <= ((coverLimit + 2) / 3) * 4 else { return nil }
                     data = await Task.detached(priority: .userInitiated) { Data(base64Encoded: base64) }.value
                 }
             }
-            guard !Task.isCancelled, let rawData = data else { return nil }
+            guard !Task.isCancelled, let rawData = data, !rawData.isEmpty, rawData.count <= coverLimit else { return nil }
             let image: UIImage? = await Task.detached(priority: .userInitiated) {
                 downsample(rawData, maxPixelSize: 480)
             }.value

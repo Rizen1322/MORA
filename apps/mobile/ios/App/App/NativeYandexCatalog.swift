@@ -21,11 +21,13 @@ enum NativeHTTPRetryAfter {
     }
 }
 
-/// One delegate per ephemeral session. Bound both declared size and received
+/// One delegate per session. Bound both declared size and received
 /// bytes (including chunked or compressed responses) before parsing any metadata.
 final class NativeBoundedHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let refusal: (Int, String?) -> Error
-    init(refusal: @escaping (Int, String?) -> Error) {
+    private let publicArtwork: Bool
+    init(publicArtwork: Bool = false, refusal: @escaping (Int, String?) -> Error) {
+        self.publicArtwork = publicArtwork
         self.refusal = refusal
         super.init()
     }
@@ -70,7 +72,22 @@ final class NativeBoundedHTTP: NSObject, URLSessionDataDelegate, @unchecked Send
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+        completionHandler(redirect(from: task.originalRequest, to: request))
+    }
+
+    /// Provider calls never follow redirects. A public image may move to
+    /// another CDN only over HTTPS and without credentials on either request.
+    func redirect(from original: URLRequest?, to request: URLRequest) -> URLRequest? {
+        func publicGet(_ r: URLRequest) -> Bool {
+            guard let url = r.url else { return false }
+            return r.httpMethod == "GET" && url.scheme?.lowercased() == "https" &&
+                url.host?.isEmpty == false && url.user == nil && url.password == nil &&
+                r.value(forHTTPHeaderField: "Authorization") == nil &&
+                r.value(forHTTPHeaderField: "Proxy-Authorization") == nil &&
+                r.value(forHTTPHeaderField: "Cookie") == nil
+        }
+        guard publicArtwork, let original, publicGet(original), publicGet(request) else { return nil }
+        return request
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
