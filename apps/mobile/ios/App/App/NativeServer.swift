@@ -30,8 +30,7 @@ final class NativeServer {
     /// Requests of the attached page still owed a reply; replies to anything else are dropped.
     private var open = Set<Int>()
     private struct NativeReply {
-        let cancelled: CancelFlag
-        let finish: (Result<[String: Any], Error>) -> Void
+        let gate: NativeReplyGate
         var status = 0
         var data = Data()
     }
@@ -186,36 +185,57 @@ final class NativeServer {
     /// Swift screens use the existing API directly; page reloads cannot abort these requests.
     func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 30) async throws -> [String: Any] {
         guard ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method), path.hasPrefix("/api/"), !path.contains("\n") else { throw URLError(.badURL) }
+        try Task.checkCancellation()
+        let timedOut = RequestFailure(message: "Превышено время ожидания ответа", timedOut: true)
+        guard timeout.isFinite, timeout > 0 else { throw timedOut }
+        let started = ProcessInfo.processInfo.systemUptime
+        let deadline = DispatchTime.now() + timeout
         let text = try body.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
-        let cancelled = CancelFlag()
+        let gate = NativeReplyGate()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
+                let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+                timer.schedule(deadline: deadline)
+                timer.setEventHandler { [weak self, weak gate] in
+                    guard let self, let gate else { return }
+                    self.abortNative(gate, error: timedOut)
+                }
+                guard gate.install(continuation, timer: timer) else { return }
                 queue.async {
-                    guard !cancelled.isSet else { continuation.resume(throwing: CancellationError()); return }
-                    guard self.booted else { continuation.resume(throwing: RequestFailure(message: self.bootError ?? "Медиатека ещё загружается")); return }
-                    let id = self.nextNativeId; self.nextNativeId -= 1
-                    self.nativeReplies[id] = NativeReply(cancelled: cancelled, finish: { continuation.resume(with: $0) })
-                    self.requestStart[id] = ("\(method) \(path.split(separator: "?").first ?? "")", ProcessInfo.processInfo.systemUptime, 0)
-                    self.timerQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                        self?.queue.async {
-                            guard let self, self.nativeReplies[id] != nil else { return }
-                            self.finishNative(id, .failure(RequestFailure(message: "Превышено время ожидания ответа", timedOut: true)), abort: true)
-                        }
+                    guard !gate.isFinished else { return }
+                    guard DispatchTime.now() < deadline else { gate.finish(.failure(timedOut)); return }
+                    guard self.booted else {
+                        gate.finish(.failure(RequestFailure(message: self.bootError ?? "Медиатека ещё загружается")))
+                        return
                     }
+                    let id = self.nextNativeId; self.nextNativeId -= 1
+                    self.nativeReplies[id] = NativeReply(gate: gate)
+                    self.requestStart[id] = ("\(method) \(path.split(separator: "?").first ?? "")", started, 0)
                     var headers: [String: String] = ["x-mora-native": self.internalToken]
                     if text != nil { headers["content-type"] = "application/json" }
+                    guard !gate.isFinished else {
+                        self.finishNative(id, .failure(CancellationError()))
+                        return
+                    }
                     self.receive(["t": "req", "id": id, "method": method, "url": path,
                                   "headers": headers, "body": text as Any? ?? NSNull()])
                 }
             }
         }, onCancel: {
-            cancelled.set()
+            self.abortNative(gate, error: CancellationError())
+        })
+    }
+
+    /// Complete the Swift caller even while JavaScript is busy. Only the server
+    /// thread can touch the context, so enqueue its cleanup before resuming.
+    private func abortNative(_ gate: NativeReplyGate, error: Error) {
+        gate.finish(.failure(error)) {
             self.queue.async {
-                if let id = self.nativeReplies.first(where: { $0.value.cancelled === cancelled })?.key {
-                    self.finishNative(id, .failure(CancellationError()), abort: true)
+                if let id = self.nativeReplies.first(where: { $0.value.gate === gate })?.key {
+                    self.finishNative(id, .failure(error), abort: true)
                 }
             }
-        })
+        }
     }
 
     private func finishNative(_ id: Int, _ result: Result<[String: Any], Error>, abort: Bool = false) {
@@ -224,7 +244,7 @@ final class NativeServer {
             note(String(format: "native %@ %.0f ms %d KB", r.path, (ProcessInfo.processInfo.systemUptime - r.at) * 1000, reply.data.count / 1024))
         }
         if abort { receive(["t": "abort", "id": id]) }
-        reply.finish(result)
+        reply.gate.finish(result)
     }
 
     private func nativeMessage(_ message: [String: Any], id: Int) {
@@ -922,4 +942,46 @@ final class CancelFlag {
     private var value = false
     func set() { lock.lock(); value = true; lock.unlock() }
     var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+/// There is one terminal result across the caller, timer and JavaScript thread.
+/// Never resume a continuation or call user code while holding the lock.
+private final class NativeReplyGate: @unchecked Sendable {
+    typealias Response = [String: Any]
+    private let lock = NSLock()
+    private var ended = false
+    private var continuation: CheckedContinuation<Response, Error>?
+    private var timer: DispatchSourceTimer?
+
+    var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return ended }
+
+    func install(_ continuation: CheckedContinuation<Response, Error>, timer: DispatchSourceTimer) -> Bool {
+        lock.lock()
+        if ended {
+            lock.unlock()
+            timer.cancel()
+            timer.resume()
+            continuation.resume(throwing: CancellationError())
+            return false
+        }
+        self.continuation = continuation
+        self.timer = timer
+        lock.unlock()
+        timer.resume()
+        return true
+    }
+
+    func finish(_ result: Result<Response, Error>, beforeResume: () -> Void = {}) {
+        lock.lock()
+        guard !ended else { lock.unlock(); return }
+        ended = true
+        let completion = continuation, deadline = timer
+        continuation = nil
+        timer = nil
+        lock.unlock()
+        deadline?.cancel()
+        guard let completion else { return } // cancellation before installation
+        beforeResume()
+        completion.resume(with: result)
+    }
 }

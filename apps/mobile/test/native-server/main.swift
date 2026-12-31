@@ -187,6 +187,29 @@ globalThis.__moraReceive = m => {
   return globalThis.__originalReceive(m);
 }; 0
 """)
+// Queue backpressure must not postpone Swift cancellation or dispatch a
+// mutation that expired before the JavaScript thread could start it.
+for cancel in [false, true] {
+    let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+    server.queue.async {
+        entered.signal()
+        _ = release.wait(timeout: .now() + 3)
+    }
+    precondition(entered.wait(timeout: .now() + 5) == .success)
+    let began = ProcessInfo.processInfo.systemUptime
+    let result = nativeRequest("/api/queue", method: "PUT", body: ["items": [], "testLateWrite": true],
+                               timeout: cancel ? 2 : 0.1, cancel: cancel)
+    let elapsed = ProcessInfo.processInfo.systemUptime - began
+    release.signal()
+    switch result {
+    case .failure(is CancellationError) where cancel: break
+    case .failure(let error as NativeServer.RequestFailure) where !cancel && error.timedOut: break
+    default: fatalError("request ran after its budget expired")
+    }
+    precondition(elapsed < 2, "deadline waited for the blocked JS queue")
+    let snapshot = try nativeRequest("/api/queue?native=1").get()
+    precondition(snapshot["testLateWrite"] == nil)
+}
 let delayed = try nativeRequest("/api/native-delayed", reattach: true).get()
 assert(delayed["ok"] as? Bool == true, "reattach aborted native request")
 if case .success = nativeRequest("/api/native-invalid") { fatalError("native accepted invalid JSON") }
