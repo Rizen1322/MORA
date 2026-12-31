@@ -67,6 +67,11 @@ struct NativeTrack: Equatable, Identifiable {
     }
     var liked: Bool { reaction > 0 }
 
+    /// Both NativeLibraryStore and the page snapshot supply newest first.
+    static func recentlyAdded(_ tracks: [NativeTrack]) -> [NativeTrack] {
+        Array(tracks.prefix(24))
+    }
+
     static func favorites(_ tracks: [NativeTrack]) -> [NativeTrack] {
         tracks.filter(\.liked).sorted { $0.likedAt == $1.likedAt ? $0.id < $1.id : $0.likedAt > $1.likedAt }
     }

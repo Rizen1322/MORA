@@ -49,6 +49,10 @@ write("""
 let reader = try NativeLibraryStore(path: path)
 let first = try reader.readIfChanged()!
 require(first.tracks.count == 3 && first.library.map(\.id) == ["two", "one"], "Saved library excludes playback-only tracks")
+require(NativeTrack.recentlyAdded(first.library).map(\.id) == ["two", "one"], "Newest saved tracks come first")
+let additions = (0..<32).map { NativeTrack(["id": "new-\($0)"])! }
+require(NativeTrack.recentlyAdded(additions) == Array(additions.prefix(24)), "Recent grid and its queue share the same order")
+require(NativeTrack.recentlyAdded([]).isEmpty, "Empty recent queue")
 require(first.tracks.first { $0.id == "one" }?.playCount == 12 && first.tracks.first { $0.id == "one" }?.lastPlayedAt == 3000, "Artist stations receive real listening statistics from SQLite")
 require(first.tracks.first { $0.id == "one" }?.duration == 240, "Duration follows the bound recording")
 require(first.tracks.first { $0.id == "one" }?.binding == "asset", "Binding preserved")

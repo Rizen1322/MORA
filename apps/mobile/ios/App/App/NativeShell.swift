@@ -1403,7 +1403,7 @@ final class NativeShellStore: ObservableObject {
                 .sorted { $0.lastPlayedAt == $1.lastPlayedAt ? $0.id < $1.id : $0.lastPlayedAt > $1.lastPlayedAt }
                 .prefix(24)
         )
-        recentLibraryTracks = Array(library.suffix(24).reversed())
+        recentLibraryTracks = NativeTrack.recentlyAdded(library)
         likedArtists = Array(Set(cachedLiked.map { NativeArtistStation.primaryArtist($0.artist).lowercased() }.filter { !$0.isEmpty }))
         var artistSet = Set<String>()
         var albumSet = Set<String>()
@@ -2587,6 +2587,17 @@ final class NativeShellStore: ObservableObject {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         try await NativeQueueController.shared.play(trackIds: list.map(\.id), at: index,
             context: .init(type: "library", id: "downloads", label: "Загрузки"))
+    }
+
+    func playRecentLibraryTrack(_ id: String) {
+        // A context menu may have stayed open across an import or a deletion.
+        let tracks = recentLibraryTracks
+        guard let index = tracks.firstIndex(where: { $0.id == id }) else {
+            show("Список недавно добавленных треков изменился.")
+            return
+        }
+        guard tracks[index].ok else { show("Трек сейчас недоступен."); return }
+        play(tracks, at: index, type: "library", label: "Медиатека")
     }
 
     func play(_ list: [NativeTrack], at index: Int, type: String, label: String, id: String? = nil) {

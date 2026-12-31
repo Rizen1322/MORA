@@ -3704,7 +3704,7 @@ struct NativeLibraryView: View {
     }
 
     var body: some View {
-        let recentTracks = Array(store.recentLibraryTracks.prefix(6).enumerated())
+        let recentTracks = store.recentLibraryTracks.prefix(6)
         let all = filter == "all"
         List {
             MoraPageTitle(title: "Медиатека", create: { playlistName = ""; creating = true })
@@ -3784,8 +3784,8 @@ struct NativeLibraryView: View {
             if (all || filter == "tracks") && !recentTracks.isEmpty {
                 Section {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 18) {
-                        ForEach(recentTracks, id: \.element.id) { index, track in
-                            Button { store.play(store.recentLibraryTracks, at: index, type: "library", label: "Медиатека") } label: {
+                        ForEach(recentTracks) { track in
+                            Button { store.playRecentLibraryTrack(track.id) } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     NativeCover(url: track.cover, radius: 12, monogram: track.title, aspectSquare: true)
                                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
@@ -3804,7 +3804,7 @@ struct NativeLibraryView: View {
                             .buttonStyle(MoraPressStyle())
                             .accessibilityElement(children: .combine)
                             .accessibilityHint("Играть")
-                            .contextMenu { NativeTrackActions(track: track, play: { store.play(store.recentLibraryTracks, at: index, type: "library", label: "Медиатека") }) }
+                            .contextMenu { NativeTrackActions(track: track, play: { store.playRecentLibraryTrack(track.id) }) }
                         }
                     }
                     .padding(.top, 4)
