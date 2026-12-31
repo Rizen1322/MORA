@@ -1344,7 +1344,8 @@ final class NativeMixHost {
     }
 
     func command(_ action: String, time: Double? = nil, style: String? = nil, source: String, id commandId: String? = nil,
-                 owner: Int? = nil, expectedPair: (String, String)? = nil, validity: NativePreparationTicket? = nil, completion: @escaping Reply) {
+                 owner: Int? = nil, expectedEntry: String? = nil, expectedPair: (String, String)? = nil,
+                 validity: NativePreparationTicket? = nil, completion: @escaping Reply) {
         work.async {
             guard validity?.cancelled != true else { self.reply(completion, .success([:])); return }
             let id = commandId ?? UUID().uuidString
@@ -1368,6 +1369,10 @@ final class NativeMixHost {
                 guard !self.preparing else { throw Failure.invalid }
                 if source == "interruption" && self.mediaResetPending { throw Failure.invalid }
                 self.updatePosition()
+                let current = self.tracks.indices.contains(self.index) ? self.tracks[self.index] : nil
+                guard NativeMixTimeline.acceptsCommand(action, time: time, expectedEntry: expectedEntry, current: current) else {
+                    throw Failure.invalid
+                }
                 var destination = self.index + 1
                 if let pair = expectedPair {
                     guard action == "nexttrack", self.initialTicket == nil, self.pendingSkips == 0,
@@ -1614,7 +1619,9 @@ final class NativeMixHost {
                                 self.command(action, source: "remote", id: id, owner: owner) { _ in }
                             }
                         } else {
-                            self.command(action, time: time, source: "remote", id: id, owner: owner) { _ in }
+                            let scoped = action == "seekto" || action == "like" || action == "dislike"
+                            self.command(action, time: time, source: "remote", id: id, owner: owner,
+                                         expectedEntry: scoped ? entry : nil) { _ in }
                         }
                     }
                     return .success

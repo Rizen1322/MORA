@@ -9,6 +9,15 @@ for key in ["epoch", "ownership", "controlRevision", "entryId", "active"] {
     else { late[key] = 1 }
     precondition(!NativeMixTimeline.currentHostUpdate(late, latest: live))
 }
+for action in ["seekto", "like", "dislike"] {
+    let track: [String: Any] = ["trackId": "song", "entryId": "repeat"]
+    precondition(NativeMixTimeline.acceptsCommand(action, time: 4, expectedEntry: "repeat", current: track))
+    precondition(!NativeMixTimeline.acceptsCommand(action, time: 4, expectedEntry: "original", current: track))
+    precondition(!NativeMixTimeline.acceptsCommand(action, time: 4, expectedEntry: "", current: track))
+}
+precondition(!NativeMixTimeline.acceptsCommand("seekto", time: 4, expectedEntry: nil, current: nil))
+precondition(!NativeMixTimeline.acceptsCommand("seekto", time: .nan, expectedEntry: "b", current: live))
+precondition(NativeMixTimeline.acceptsCommand("pause", time: nil, expectedEntry: nil, current: nil))
 let exhausted: [String: Any] = ["ended": true, "canContinueWave": true, "playing": false]
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 0, count: 3, repeatMode: "off") == 1)
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 2, count: 3, repeatMode: "off") == nil)

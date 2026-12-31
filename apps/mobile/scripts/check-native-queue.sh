@@ -31,6 +31,7 @@ else
     scenarios+=(smart-replace smart-failed smart-empty smart-update smart-joined smart-offline smart-rehit)
     scenarios+=(bound-foreign bound-old bound-unavailable bound-current bound-manifest bound-direct bound-changed bound-wave bound-orphan bound-same)
     scenarios+=(local-search local-album local-orphan local-remote local-expired local-binding local-index local-mismatch local-retune local-damaged local-pinned)
+    scenarios+=(seek-target seek-alias seek-stale seek-advanced seek-restored seek-restored-stale seek-rejected seek-invalid)
     scenarios+=(api-auth api-denied api-limited api-service api-empty api-refill api-refill-auth)
     scenarios+=(empty-restore large-save large-shuffle)
     scenarios+=(selection-rollback selection-remove selection-dislike selection-move selection-append)

@@ -187,7 +187,18 @@ final class NativeMixHost {
     var timedOut = false
     func begin(_ reply: Reply) { reply(.success(["id": "test"])) }
     func stop(_ reply: Reply) { reply(.success([:])) }
-    func command(_ action: String, time: Double? = nil, source: String, validity: NativePreparationTicket? = nil, completion: Reply) {
+    var rejectSeek = false, seeks = [Double]()
+    func command(_ action: String, time: Double? = nil, source: String, expectedEntry: String? = nil,
+                 validity: NativePreparationTicket? = nil, completion: Reply) {
+        if action == "seekto" {
+            guard !rejectSeek, let time, time.isFinite,
+                  expectedEntry == nil || snapshot["entryId"] as? String == expectedEntry else {
+                completion(.failure(URLError(.cancelled)))
+                return
+            }
+            seeks.append(time)
+            snapshot["position"] = min(time, 17.0)
+        }
         if emulateHost, let current = snapshot["entryId"] as? String {
             if action == "nexttrack", let next = prepared.first {
                 skipPrepared(from: current, to: next, completion: completion)
@@ -852,6 +863,40 @@ enum NativeServer {
         host.starts == ["start", id] && queue.currentEntry?.trackId == id && queue.context == context
 }
 
+@MainActor private func checkScopedSeek(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
+    let host = NativeMixHost.shared, provider = NativeServerApp.fixture!
+    var positions = [Double]()
+    NativeServerApp.fixture = { path, body in
+        if path == "/api/queue", let position = body["position"] as? Double { positions.append(position) }
+        return try await provider(path, body)
+    }
+    let context = NativeQueueController.Context(type: "library", id: nil, label: "Test")
+    try await queue.play(trackIds: ["same", "same"], at: 0, context: context)
+    try await Task.sleep(nanoseconds: 35_000_000)
+    positions.removeAll()
+    let entry = queue.entries[0].entryId, other = queue.entries[1].entryId
+    let active = !scenario.hasPrefix("seek-restored")
+    let stale = scenario.hasSuffix("stale")
+    host.active = active
+    if scenario == "seek-advanced" { host.snapshot["entryId"] = other }
+    host.rejectSeek = scenario == "seek-rejected"
+    let seconds = scenario == "seek-invalid" ? Double.infinity : 41.0
+    var rejected = false
+    do {
+        try await queue.command(scenario == "seek-alias" ? "seek" : "seekto",
+                                seekTime: seconds, expectedEntry: stale ? other : entry)
+    } catch { rejected = true }
+    try await Task.sleep(nanoseconds: 30_000_000)
+    print("rejected=\(rejected) stored=\(positions) commands=\(host.seeks)")
+    guard queue.currentEntry?.entryId == entry else { return false }
+    if stale || scenario == "seek-advanced" || scenario == "seek-invalid" || host.rejectSeek {
+        return rejected && positions.isEmpty && host.seeks.isEmpty
+    }
+    if !active { return !rejected && positions == [41] && host.seeks.isEmpty }
+    // The host clamped the requested time to decoded PCM.
+    return !rejected && positions == [17] && host.seeks == [41]
+}
+
 @MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, store = NativeShellStore.shared!
     let refill = scenario.hasPrefix("api-refill")
@@ -1038,6 +1083,8 @@ enum NativeServer {
         return try await checkRecordingSelection(scenario, queue)
     case "local-search", "local-album", "local-orphan", "local-remote", "local-expired", "local-binding", "local-index", "local-mismatch", "local-retune", "local-damaged", "local-pinned":
         return try await checkLocalCatalog(scenario, queue)
+    case "seek-target", "seek-alias", "seek-stale", "seek-advanced", "seek-restored", "seek-restored-stale", "seek-rejected", "seek-invalid":
+        return try await checkScopedSeek(scenario, queue)
     case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
         return try await checkAPIFailure(scenario, queue)
     case "empty-restore":

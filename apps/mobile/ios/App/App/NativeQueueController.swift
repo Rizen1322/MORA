@@ -990,11 +990,19 @@ import Foundation
         catch { if !validity.cancelled { throw error } }
     }
 
-    func command(_ action: String, seekTime: Double? = nil) async throws {
+    func command(_ action: String, seekTime: Double? = nil, expectedEntry: String? = nil) async throws {
         let host = NativeMixHost.shared
         let snapshot = host.snapshot
+        let seeking = action == "seek" || action == "seekto"
+        if seeking {
+            guard let seekTime, seekTime.isFinite else { throw CancellationError() }
+            if let expectedEntry {
+                guard !expectedEntry.isEmpty, expectedEntry == currentEntry?.entryId,
+                      !host.active || snapshot["entryId"] as? String == expectedEntry else { throw CancellationError() }
+            }
+        }
         let wantsToPlay = action == "play" || (action == "toggle" && snapshot["playing"] as? Bool != true)
-        if action == "nexttrack" || action == "previoustrack" || action == "seek" || action == "seekto" ||
+        if action == "nexttrack" || action == "previoustrack" || seeking ||
             (catalogLookup?.retuning != true && (action == "pause" || (action == "toggle" && !wantsToPlay))) {
             cancelCatalogLookup()
         }
@@ -1017,7 +1025,7 @@ import Foundation
             return
         }
         guard host.active else {
-            if (action == "seek" || action == "seekto"), let seekTime {
+            if seeking, let seekTime {
                 restoredPosition = max(0, seekTime)
                 saveQueueState(position: restoredPosition)
                 onStateChange?()
@@ -1028,12 +1036,16 @@ import Foundation
             try await skip(action)
             return
         }
-        if action == "pause" {
-            saveCurrentPosition()
-        } else if (action == "seek" || action == "seekto"), let seekTime {
-            saveQueueState(position: max(0, seekTime))
+        if action == "pause" { saveCurrentPosition() }
+        let reply = try await hostReply {
+            host.command(seeking ? "seekto" : action, time: seekTime, source: "native",
+                         expectedEntry: seeking ? expectedEntry : nil, completion: $0)
         }
-        _ = try await hostReply { host.command(action, time: seekTime, source: "native", completion: $0) }
+        if seeking, let entry = reply["entryId"] as? String, entry == currentEntry?.entryId,
+           let position = reply["position"] as? Double, position.isFinite {
+            // A growing asset can clamp the target to the PCM decoded so far.
+            saveQueueState(position: max(0, position))
+        }
     }
 
     private func resumeQueuedPlayback() async throws {

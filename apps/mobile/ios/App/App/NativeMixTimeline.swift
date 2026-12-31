@@ -3,6 +3,16 @@ import Foundation
 enum NativeMixTimeline {
     static let sourceWindowSize = 8
 
+    /// Commands that target an occurrence must still belong to it after the
+    /// renderer has advanced. A second playback of the song has a different ID.
+    static func acceptsCommand(_ action: String, time: Double?, expectedEntry: String?, current: [String: Any]?) -> Bool {
+        if action == "seekto" {
+            guard let time, time.isFinite, current != nil else { return false }
+        }
+        guard let expectedEntry else { return true }
+        return !expectedEntry.isEmpty && current?["entryId"] as? String == expectedEntry
+    }
+
     /// A playerState reply and a playback event can cross on their way to the UI.
     /// Later ticks of the same selection remain valid; an older selection never does.
     static func currentHostUpdate(_ event: [String: Any], latest: [String: Any]) -> Bool {

@@ -944,40 +944,62 @@ final class NativePlayerModel: ObservableObject {
 
     /// The same command path as the lock screen.
     private func send(_ action: String, time: Double? = nil, style: String? = nil, seekID: UUID? = nil) {
+        let seekEntry = seekID == nil ? nil : pendingSeek?.entry
         let queueHandlesNext = action == "nexttrack" && MainActor.assumeIsolated { NativeQueueController.shared.handlesNext }
         let retryPlay = action == "play" && host.snapshot["failed"] as? Bool == true
         if let store = NativeShellStore.shared,
            !host.active || queueHandlesNext || (action == "previoustrack" && store.sharedLibrary) || retryPlay {
             Task { @MainActor in
                 do {
+                    if let seekEntry, self.state.entryId != seekEntry { throw CancellationError() }
                     if store.sharedLibrary {
-                        try await NativeQueueController.shared.command(action, seekTime: time)
+                        try await NativeQueueController.shared.command(action, seekTime: time, expectedEntry: seekEntry)
                     } else {
                         var args: [String: Any] = ["action": action]
                         if let time { args["time"] = time }
                         if let style { args["style"] = style }
                         _ = try await store.call("playerCommand", args)
                     }
+                    self.completeSeek(seekID, accepted: true)
                 } catch {
+                    self.completeSeek(seekID, accepted: false)
                     if !NativeShellStore.isCancelled(error) { self.actionError = error.localizedDescription }
                 }
-                if let seekID, self.pendingSeek?.id == seekID { self.completedSeek = seekID }
                 self.refresh()
             }
             return
         }
-        host.command(action, time: time, style: style, source: "player") { [weak self] result in
-            if let self {
-                if action == "pause" || action == "seekto" {
-                    Task { @MainActor in NativeQueueController.shared.saveCurrentPosition() }
+        host.command(action, time: time, style: style, source: "player", expectedEntry: seekEntry) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let reply):
+                let applied = seekEntry == nil || (reply["entryId"] as? String == seekEntry &&
+                    self.host.snapshot["entryId"] as? String == seekEntry)
+                self.completeSeek(seekID, accepted: applied)
+                if action == "pause" || (action == "seekto" && applied) {
+                    Task { @MainActor in
+                        let queue = NativeQueueController.shared
+                        if let seekEntry, queue.currentEntry?.entryId != seekEntry ||
+                            self.host.snapshot["entryId"] as? String != seekEntry { return }
+                        queue.saveCurrentPosition()
+                    }
                 }
-                if case .failure(let error) = result, action == "mixnow" {
-                    self.actionError = error.localizedDescription
-                }
-                if let seekID, self.pendingSeek?.id == seekID { self.completedSeek = seekID }
-                self.refresh()
+            case .failure(let error):
+                self.completeSeek(seekID, accepted: false)
+                if action == "mixnow" { self.actionError = error.localizedDescription }
             }
+            self.refresh()
         }
+    }
+    private func completeSeek(_ id: UUID?, accepted: Bool) {
+        guard let id, pendingSeek?.id == id else { return }
+        guard accepted, pendingSeek?.entry == state.entryId else {
+            pendingSeek = nil
+            completedSeek = nil
+            return
+        }
+        completedSeek = id
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
     func transport(_ action: String) {
         if MainActor.assumeIsolated({ StationSelection.shared.route(action) }) { return }
@@ -1024,17 +1046,24 @@ final class NativePlayerModel: ObservableObject {
             }
         }
     }
-    func seek(to time: Double) {
+    @discardableResult
+    func seek(to time: Double, expectedEntry: String? = nil, stationTrack: String? = nil) -> Bool {
+        guard time.isFinite, !state.entryId.isEmpty else { return false }
+        if let expectedEntry {
+            guard state.entryId == expectedEntry,
+                  MainActor.assumeIsolated({ StationSelection.shared.playback?.id }) == stationTrack else { return false }
+        }
         if MainActor.assumeIsolated({ StationSelection.shared.route("seekto", time: time) }) {
             pendingSeek = nil
             completedSeek = nil
-            return
+            return true
         }
+        if host.active, host.snapshot["entryId"] as? String != state.entryId { refresh(); return false }
         let request = NativePlayerSeek(entry: state.entryId, time: time)
         pendingSeek = request
         completedSeek = nil
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         send("seekto", time: time, seekID: request.id)
+        return true
     }
     func rateTransition(_ rating: String) {
         guard let chip = ratingChip, !ratingBusy else { return }
@@ -2428,8 +2457,12 @@ struct NativePlayerView: View {
     }
 
     private func scrubber(_ state: NativePlayerState) -> some View {
-        NativeScrubber(state: state, clock: model.clock, pending: model.scrub, peaks: model.peaks,
-                       primaryInk: primaryInk, accent: accent) { model.seek(to: $0) }
+        let entry = state.entryId, stationTrack = station.playback?.id
+        return NativeScrubber(state: state, clock: model.clock, pending: model.scrub, peaks: station.changedTrack ? [] : model.peaks,
+                              primaryInk: primaryInk, accent: accent) { time in
+            model.seek(to: time, expectedEntry: entry, stationTrack: stationTrack)
+        }
+            .id("\(entry)|\(stationTrack ?? "")")
             .accessibilityIdentifier("mora.full.scrub")
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                 (model.controller as? NativePlayerHostingController)?.scrubberFrame = frame
@@ -3725,12 +3758,17 @@ private struct NativeLyricsView: View {
             default: return 0.14
             }
         }()
+        let tappedEntry = model.state.entryId
+        let tappedStation = StationSelection.shared.playback?.id
+        let song = model.state.trackId
+        let canSeek = !tappedEntry.isEmpty && display.canSeek(currentRecording: NativeShellStore.shared?.byId[song]?.binding ?? song,
+                                                             stationChangedTrack: StationSelection.shared.changedTrack)
         return Button {
             let id = model.state.trackId
-            guard display.canSeek(currentRecording: NativeShellStore.shared?.byId[id]?.binding ?? id,
-                                  stationChangedTrack: StationSelection.shared.changedTrack) else { return }
+            guard canSeek, display.canSeek(currentRecording: NativeShellStore.shared?.byId[id]?.binding ?? id,
+                                           stationChangedTrack: StationSelection.shared.changedTrack),
+                  model.seek(to: max(0, line.time - activeOffset), expectedEntry: tappedEntry, stationTrack: tappedStation) else { return }
             follow = true
-            model.seek(to: max(0, line.time - activeOffset))
         } label: {
             NativeKaraokeText(line: index, text: line.text.isEmpty ? "♪" : line.text, timing: timing,
                               fontSize: fontSize, design: partyFont, anchor: isActive ? sample : nil,
@@ -3745,7 +3783,8 @@ private struct NativeLyricsView: View {
         .accessibilityIdentifier("mora.lyrics.line.\(index)")
         .accessibilityLabel(line.text.isEmpty ? "Музыка" : line.text)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .accessibilityHint("Перейти к этой строке")
+        .disabled(!canSeek)
+        .accessibilityHint(canSeek ? "Перейти к этой строке" : "Текст другой записи")
         .id(index)
     }
 
