@@ -52,6 +52,23 @@ try (Data(png) + Data(repeating: 0, count: total - png.count)).write(to: cover)
 require(try NativeImportFiles.artwork(cover).count == total, "Artwork at exact server limit")
 try (Data(png) + Data(repeating: 0, count: total - png.count + 1)).write(to: cover)
 rejects { _ = try NativeImportFiles.artwork(cover) }
+// Reuse the same file URL without letting the main run loop invalidate metadata.
+// A smaller replacement must recover after the oversize rejection. A later link
+// at that exact path must not inherit the previous file's regular-file status.
+_ = try cover.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
+try Data(png).write(to: cover, options: .atomic)
+require(try NativeImportFiles.artwork(cover) == Data(png), "Replaced artwork uses the new size")
+let target = folder.appendingPathComponent("target.png")
+try Data(png).write(to: target)
+_ = try cover.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
+try FileManager.default.removeItem(at: cover)
+try FileManager.default.createSymbolicLink(at: cover, withDestinationURL: target)
+rejects { _ = try NativeImportFiles.artwork(cover) }
+let changed = folder.appendingPathComponent("changed.wav")
+try bytes.write(to: changed)
+_ = try changed.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+try Data().write(to: changed, options: .atomic)
+rejects { _ = try NativeImportFiles.stage(changed, root: root) }
 try NativeImportFiles.cleanStaging(root: root)
 require(!FileManager.default.fileExists(atPath: staged.path) && FileManager.default.fileExists(atPath: source.path), "Restart cleanup removes only abandoned private copies")
 

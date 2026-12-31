@@ -18,14 +18,22 @@ enum NativeImportFiles {
             if info.isRegularFile == true && info.isSymbolicLink != true { try FileManager.default.removeItem(at: file) }
         }
     }
+    // A picker can return the same URL after a provider replaces its contents.
+    // URL.resourceValues may still describe the previous file on this run loop.
+    private static func regularSize(_ source: URL, limit: Int, message: String) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = (attributes[.size] as? NSNumber)?.intValue,
+              size > 0, size <= limit else { throw Failure(message: message) }
+        return size
+    }
+
     static func stage(_ source: URL, root: URL) throws -> Staged {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         guard source.isFileURL, audioExtensions.contains(source.pathExtension.lowercased()) else { throw Failure(message: "Формат аудио не поддерживается") }
-        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size > 0, size <= 2 * 1024 * 1024 * 1024 else {
-            throw Failure(message: "Выберите непустой аудиофайл размером до 2 ГБ")
-        }
+        _ = try regularSize(source, limit: 2 * 1024 * 1024 * 1024,
+                            message: "Выберите непустой аудиофайл размером до 2 ГБ")
         let folder = root.resolvingSymlinksInPath().appendingPathComponent("data/incoming/native", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         guard folder.resolvingSymlinksInPath().path == folder.path else { throw Failure(message: "Недопустимая папка импорта") }
@@ -43,12 +51,18 @@ enum NativeImportFiles {
         guard source.isFileURL else { throw Failure(message: message) }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize,
-              size > 0, size <= limit else { throw Failure(message: message) }
+        let size = try regularSize(source, limit: limit, message: message)
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
-        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        // A short read is not necessarily EOF. Read at most one byte beyond
+        // the expected length so a concurrent truncate or growth fails closed.
+        var data = Data()
+        data.reserveCapacity(size)
+        while data.count <= size {
+            let count = min(256 * 1024, size + 1 - data.count)
+            guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
         guard data.count == size else { throw Failure(message: message) }
         return data
     }
