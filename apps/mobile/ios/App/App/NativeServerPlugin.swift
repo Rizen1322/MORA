@@ -14,8 +14,18 @@ enum NativeServerApp {
     /// that cannot start may be abandoned and the worker go on with OPFS; after it, OPFS is stale.
     private static var bootedMarker: URL { root.appendingPathComponent(".booted") }
     static var ready: Bool { FileManager.default.fileExists(atPath: marker.path) }
-    static var booted: Bool { FileManager.default.fileExists(atPath: bootedMarker.path) }
-    private(set) static var shared: NativeServer?
+    // Once the native library serves requests, OPFS cannot be authoritative
+    // again. Cache only positive evidence, never a transient miss.
+    private static let lifecycle = NSRecursiveLock()
+    private static var committed = false
+    private static var active: NativeServer?
+    static var shared: NativeServer? { lifecycle.withLock { active } }
+    static var booted: Bool {
+        lifecycle.withLock {
+            if !committed { committed = FileManager.default.fileExists(atPath: bootedMarker.path) }
+            return committed
+        }
+    }
 
     static func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 30) async throws -> [String: Any] {
         guard let shared else { throw NativeServer.RequestFailure(message: "Медиатека ещё загружается") }
@@ -35,25 +45,48 @@ enum NativeServerApp {
         NativeServerReporting.install { path, body in
             Task { _ = try? await NativeServerApp.request("POST", path, body: body) }
         }
-        let handler: ([String: Any]) -> Void = { message in
-            if message["t"] as? String == "ready", !booted { FileManager.default.createFile(atPath: bootedMarker.path, contents: nil) }
-            onMessage(message)
+        func attach(_ server: NativeServer) {
+            server.attach { [weak server] message in
+                guard let server, shared === server else { return }
+                if message["t"] as? String == "ready" {
+                    // An abandoned JSContext may still finish its boot.
+                    let accepted: Bool? = lifecycle.withLock {
+                        guard active === server else { return nil }
+                        if !booted {
+                            committed = FileManager.default.createFile(atPath: bootedMarker.path, contents: nil)
+                        }
+                        return committed
+                    }
+                    guard let accepted else { return }
+                    guard accepted else {
+                        onMessage(["t": "boot-error", "error": "Не удалось подтвердить перенос медиатеки"])
+                        return
+                    }
+                }
+                onMessage(message)
+            }
         }
-        if let shared { shared.attach(handler); return }
+        if let shared { attach(shared); return }
         guard ready else { throw CocoaError(.fileNoSuchFile) }
         do { try NativeImportFiles.cleanStaging(root: root) }
         catch { NSLog("MORA import cleanup failed: %@", error.localizedDescription) }
         guard let url = Bundle.main.url(forResource: "server-jsc", withExtension: "js", subdirectory: "public") else { throw CocoaError(.fileReadNoSuchFile) }
         let server = NativeServer(root: root, script: try String(contentsOf: url, encoding: .utf8), services: services)
-        server.attach(handler)
-        shared = server
-        server.start()
+        let installed = try lifecycle.withLock { () throws -> NativeServer in
+            if let active { return active }
+            guard ready else { throw CocoaError(.fileNoSuchFile) }
+            active = server
+            return server
+        }
+        attach(installed)
+        if installed === server { installed.start() }
     }
 
     /// A server that never reached `ready`: drop its copy so the worker keeps the (still current) OPFS library.
     static func abandon() throws {
-        guard !booted else { throw CocoaError(.fileWriteNoPermission) }
-        shared = nil // its JSContext stays idle in memory until the app restarts
+        lifecycle.lock(); defer { lifecycle.unlock() }
+        guard !booted, active != nil else { throw CocoaError(.fileWriteNoPermission) }
+        active = nil // Any late message from this instance is ignored.
         if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
     }
 
@@ -77,10 +110,23 @@ enum NativeServerApp {
 
     /// Makes the imported copy the server's library in one rename. The OPFS original is left as it was.
     static func importDone() throws {
+        lifecycle.lock(); defer { lifecycle.unlock() }
+        guard !booted, !ready, active == nil else { throw CocoaError(.fileWriteNoPermission) }
         let fm = FileManager.default
-        if fm.fileExists(atPath: root.path) { try fm.removeItem(at: root) } // an earlier unfinished copy, never a used library: `ready` was false
+        // Include the marker in the atomic rename. A second importDone or
+        // missing staging directory must not remove a completed library.
+        let stagedMarker = staging.appendingPathComponent(marker.lastPathComponent)
+        guard fm.createFile(atPath: stagedMarker.path, contents: Data(ISO8601DateFormatter().string(from: Date()).utf8)) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        if fm.fileExists(atPath: root.path) {
+            let contents = try fm.contentsOfDirectory(atPath: root.path)
+            guard !contents.contains(marker.lastPathComponent), !contents.contains(bootedMarker.lastPathComponent) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try fm.removeItem(at: root) // unfinished migration from an older build
+        }
         try fm.moveItem(at: staging, to: root)
-        guard fm.createFile(atPath: marker.path, contents: Data(ISO8601DateFormatter().string(from: Date()).utf8)) else { throw CocoaError(.fileWriteUnknown) }
     }
 
     private static let services = NativeServer.Services(

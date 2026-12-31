@@ -1,5 +1,5 @@
 import type { DecodeArgs, DecodedPlanes, FetchArgs, FetchResult, FromWorker, ToWorker } from '../shared/protocol.ts';
-import { isNative, nativeRequest, secretKey, setupNative } from './native.ts';
+import { isNative, nativeRequest, setupNative } from './native.ts';
 import { nativePort, workerPort, type ServerPort } from './server-port.ts';
 
 /**
@@ -28,8 +28,6 @@ let port: ServerPort | null = null;
 const queued: [ToWorker, Transferable[]][] = [];
 const send = (m: ToWorker, transfer: Transferable[] = []) => { if (port) port.post(m, transfer); else queued.push([m, transfer]); };
 let debugHook: ((m: { t: string }) => void) | null = null;
-// the worker waits for it before opening the library
-void secretKey().then((key) => send({ t: 'secret-key', key }));
 
 const handle = (m: FromWorker) => {
   switch (m.t) {

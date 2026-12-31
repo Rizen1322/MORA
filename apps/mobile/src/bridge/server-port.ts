@@ -14,6 +14,9 @@ export interface ServerPort {
 
 export function workerPort(): ServerPort {
   const w = new Worker(new URL('./server-worker.js', document.baseURI));
+  // Each server receives one storage handshake. Never enqueue a second
+  // Keychain read for a worker that is not being started.
+  void secretKey().then(key => w.postMessage({ t: 'secret-key', key }));
   return {
     post: (m, transfer = []) => w.postMessage(m, transfer),
     listen: (onMessage, onError) => { w.onmessage = (e) => onMessage(e.data); w.onerror = (e) => onError(e.message); },
@@ -118,9 +121,14 @@ function decode(root: unknown): unknown {
 export async function nativePort(progress: (text: string | null) => void): Promise<ServerPort | null> {
   const status = await Native.serverStatus();
   if (!status.ready) {
+    if (status.booted) throw new Error('Не удалось подтвердить состояние медиатеки. Перезапустите приложение.');
     try { await importFromOpfs(progress); }
-    catch (e) {
-      console.warn('[server] перенос медиатеки не удался, остаётся WebView', e);
+    catch {
+      // A competing page might have already handed this library to Swift.
+      // Never fall back to the previous copy after such a handoff.
+      const current = await Native.serverStatus();
+      if (current.ready || current.booted) throw new Error('Состояние медиатеки изменилось. Перезапустите приложение.');
+      console.warn('[server] перенос медиатеки не удался, остаётся WebView');
       await Native.serverImportReset().catch(() => {}); // give the partial copy's space back
       return null;
     }
@@ -130,23 +138,39 @@ export async function nativePort(progress: (text: string | null) => void): Promi
   let onMessage: (m: FromWorker) => void = (m) => early.push(m);
   let failure: string | null = null;
   let onError: (text: string) => void = (text) => { failure = text; };
-  let settle!: (outcome: string) => void;
-  const first = new Promise<string>((r) => (settle = r));
+  let settle!: (outcome: 'ready' | 'failed') => void;
+  const first = new Promise<'ready' | 'failed'>((r) => (settle = r));
   const listener = await Native.addListener('server', (m) => {
     const msg = decode(m) as FromWorker;
-    if (msg.t === 'boot-error') { settle(msg.error); onError(msg.error); return; }
+    if (msg.t === 'boot-error') { settle('failed'); onError(msg.error); return; }
     if (msg.t === 'ready') settle('ready');
     onMessage(msg);
   });
-  await Native.serverStart();
-  // The server opens the library only after this key; the page's own copy waits in its queue until a port is chosen.
-  await Native.serverSend({ message: { t: 'secret-key', key: await secretKey() } });
-  const outcome = await Promise.race([first, new Promise<string>((r) => setTimeout(() => r('нет ответа за 60 с'), 60_000))]);
-  if (outcome !== 'ready' && !status.booted) {
-    console.warn('[server] сервер приложения не запустился, остаётся WebView:', outcome);
-    await listener.remove();
-    await Native.serverAbandon().catch((e) => console.warn('[server]', e));
-    return null;
+  let connected = false;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Native.serverStart();
+    // The server opens the library only after this key.
+    await Native.serverSend({ message: { t: 'secret-key', key: await secretKey() } });
+    const outcome = await Promise.race([first, new Promise<'timeout'>(resolve => {
+      deadline = setTimeout(() => resolve('timeout'), 60_000);
+    })]);
+    if (outcome !== 'ready') {
+      if (status.booted) {
+        throw new Error(outcome === 'timeout'
+          ? 'Медиатека не ответила за 60 секунд. Перезапустите приложение.'
+          : 'Не удалось открыть медиатеку в приложении. Повторите запуск.');
+      }
+      // Swift owns the final decision. A late ready may have committed the
+      // new copy since serverStatus was read. A refusal must stop fallback.
+      try { await Native.serverAbandon(); }
+      catch { throw new Error('Не удалось подтвердить откат переноса. Перезапустите приложение.'); }
+      return null;
+    }
+    connected = true;
+  } finally {
+    if (deadline !== undefined) clearTimeout(deadline);
+    if (!connected) await listener.remove().catch(() => {});
   }
   // Bodies may need an async read (Blob); a chain keeps messages in the order they were posted.
   let chain = Promise.resolve();
@@ -168,7 +192,12 @@ const CHUNK = 4 << 20;
 async function importFromOpfs(progress: (text: string | null) => void): Promise<void> {
   await Native.serverImportReset();
   let root: FileSystemDirectoryHandle | null = null;
-  try { root = await (await navigator.storage.getDirectory()).getDirectoryHandle('mora'); } catch { root = null; }
+  const storage = await navigator.storage.getDirectory();
+  try { root = await storage.getDirectoryHandle('mora'); }
+  catch (error) {
+    // Only absence of this directory denotes a first installation.
+    if ((error as Error)?.name !== 'NotFoundError') throw error;
+  }
   const files: { path: string; file: File }[] = [];
   const walk = async (dir: FileSystemDirectoryHandle, at: string): Promise<void> => {
     for await (const [name, h] of (dir as unknown as AsyncIterable<[string, FileSystemHandle]>)) {

@@ -43,10 +43,14 @@ export const isNative = (): boolean => Capacitor.isNativePlatform();
  * the library then starts as before (sealed secrets stay sealed, plain ones readable). */
 export async function secretKey(): Promise<string | null> {
   if (!isNative()) return null;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    const r = await Promise.race([MoraAudio.secretKey(), new Promise<null>((res) => setTimeout(() => res(null), 3000))]);
+    const r = await Promise.race([MoraAudio.secretKey(), new Promise<null>(resolve => {
+      deadline = setTimeout(() => resolve(null), 3000);
+    })]);
     return r && /^[0-9a-f]{64}$/i.test(r.key) ? r.key : null;
   } catch { return null; }
+  finally { if (deadline !== undefined) clearTimeout(deadline); }
 }
 
 /** Native HTTP (no CORS, any User-Agent); body comes back as base64. */
