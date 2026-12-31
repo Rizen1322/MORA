@@ -94,8 +94,11 @@ final class NativeShellStore {
     static func isCancelled(_ error: Error) -> Bool { error is CancellationError }
     struct Snapshot { let remoteIndex: [String: String], offlinePaths: [String: String] }
     struct Catalog {
-        var yandex: Catalog? { nil }
-        func search(_ artist: String, page: Int, type: String) async throws -> [String: Any] { [:] }
+        @MainActor static var resolver: (() async throws -> [String: Any])?
+        @MainActor var yandex: Catalog? { Self.resolver == nil ? nil : self }
+        @MainActor func search(_ artist: String, page: Int, type: String) async throws -> [String: Any] {
+            try await Self.resolver?() ?? [:]
+        }
     }
     let catalog = Catalog()
     var librarySnapshot: Snapshot?
@@ -538,6 +541,147 @@ enum NativeServer {
         host.snapshot["playing"] as? Bool == (!retune && scenario != "catalog-pause")
 }
 
+@MainActor private func checkArtistSelection(_ scenario: String, _ q: NativeQueueController) async throws -> Bool {
+    let host = NativeMixHost.shared, transport = NativeServerApp.fixture!
+    let album = NativeQueueController.Context(type: "album", id: "original", label: "Album")
+    var feedback: [String] = []
+    var resolverCalls = 0, legacyCalls = 0, waves = 0
+    var held: CheckedContinuation<Void,Never>?
+    var lastSeed: String?
+    NativeShellStore.Catalog.resolver = {
+        resolverCalls += 1
+        if scenario == "artist-lookup-401" { throw NativeServer.RequestFailure(status: 401) }
+        if scenario == "artist-lookup-429" { throw NativeServer.RequestFailure(status: 429) }
+        if scenario == "artist-lookup-empty" { return ["artists": []] }
+        if scenario == "artist-superseded" { await withCheckedContinuation { held = $0 } }
+        return ["artists": [["id": "42"]]]
+    }
+    NativeServerApp.fixture = { path, body in
+        if path.hasPrefix("/api/catalog/yandex/search") {
+            legacyCalls += 1
+            return ["artists": [["id": "99"]]]
+        }
+        switch path {
+        case "/api/providers/yandex/wave":
+            waves += 1
+            lastSeed = body["seed"] as? String
+            if scenario == "artist-auth" { throw NativeServer.RequestFailure(status: 401) }
+            if scenario == "artist-rate" { throw NativeServer.RequestFailure(status: 429, retryAfterSeconds: 40) }
+            if scenario == "artist-service" { throw NativeServer.RequestFailure(status: 503) }
+            if scenario == "artist-network" { throw URLError(.networkConnectionLost) }
+            if scenario == "artist-empty" { return ["items": []] }
+            let rows = (1...4).map { ["trackId": "artist-\($0)", "yandexId": "\($0):4"] }
+            return ["sessionId": "artist-session", "batchId": "artist-batch", "items": rows]
+        case "/api/providers/yandex/feedback":
+            if let event = body["event"] as? [String: Any], let type = event["type"] as? String { feedback.append(type) }
+            return [:]
+        case "/api/mobile/native-sources":
+            let rows = body["entries"] as? [[String:Any]]
+            if scenario == "artist-prepare", rows?.first?["trackId"] as? String == "artist-1" {
+                throw NativeServer.RequestFailure(status: 403)
+            }
+        default: break
+        }
+        return try await transport(path, body)
+    }
+    func wait(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<200 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
+        return condition()
+    }
+    try await q.play(trackIds: ["old"], at: 0, context: album)
+    let before = q.currentEntry, defaults = UserDefaults.standard
+    let cursor = "mora.yandexWaveQueue.v1"
+    let pending = scenario == "artist-success" || scenario == "artist-interrupt"
+    if pending { host.holdStart = "artist-1" }
+    let play = Task { @MainActor in try await q.startArtistRadio(artist: "Fixture", source: "yandex", tracks: []) }
+    var premature = false
+    if pending {
+        guard try await wait({ host.resumeStart != nil }) else { return false }
+        premature = !feedback.isEmpty || defaults.stringArray(forKey: cursor) != nil
+        if scenario == "artist-interrupt" { try await q.play(trackIds: ["new"], at: 0, context: album) }
+        host.resumeStart?()
+    }
+    if scenario == "artist-superseded" {
+        guard try await wait({ held != nil }) else { return false }
+        try await q.play(trackIds: ["new"], at: 0, context: album)
+        held?.resume()
+    }
+    var failed = false, status: Int?
+    do { try await play.value } catch {
+        failed = true
+        status = (error as? NativeServer.RequestFailure)?.status
+    }
+    try await Task.sleep(nanoseconds: 30_000_000)
+    print("native=\(resolverCalls) legacy=\(legacyCalls) waves=\(waves) early=\(premature) feedback=\(feedback) status=\(status ?? 0) starts=\(host.starts)")
+    guard resolverCalls == 1, legacyCalls == 0, !premature, !q.waveLoading else { return false }
+    if scenario == "artist-success" {
+        return !failed && waves == 1 && lastSeed == "artist:42" && host.starts == ["old", "artist-1"] &&
+            q.waveBasis?.seed == lastSeed && defaults.stringArray(forKey: cursor)?.first == "1:4" &&
+            feedback.filter { $0 == "radioStarted" }.count == 1
+    }
+    if scenario == "artist-network" {
+        return !failed && waves == 1 && q.waveSource == "yandex" && q.currentEntry?.trackId.hasPrefix("saved-") == true
+    }
+    guard feedback.isEmpty, defaults.stringArray(forKey: cursor) == nil, q.context == album else { return false }
+    if scenario == "artist-interrupt" || scenario == "artist-superseded" {
+        return !failed && host.starts == ["old", "new"] && waves == (pending ? 1 : 0)
+    }
+    let expected = ["artist-auth": 401, "artist-rate": 429, "artist-service": 503, "artist-prepare": 403,
+                    "artist-lookup-401": 401, "artist-lookup-429": 429]
+    return failed && status == expected[scenario] && waves == (scenario.hasPrefix("artist-lookup-") ? 0 : 1) &&
+        q.currentEntry == before && host.starts == ["old"] && host.snapshot["playing"] as? Bool == true
+}
+
+@MainActor private func checkTrackRadio(_ scenario: String, _ q: NativeQueueController) async throws -> Bool {
+    let host = NativeMixHost.shared, store = NativeShellStore.shared!, transport = NativeServerApp.fixture!
+    var seeds: [String] = [], feedback: [String] = []
+    var lookups = 0, unrelated = 0
+    NativeServerApp.fixture = { path, body in
+        if path.hasPrefix("/api/catalog/yandex/search") {
+            lookups += 1
+            return ["artists": [["id": "45"]]]
+        }
+        if path.hasPrefix("/api/search/") || path.hasPrefix("/api/public/") || path == "/api/wave/next" { unrelated += 1 }
+        if path == "/api/providers/yandex/wave" {
+            let seed = body["seed"] as? String ?? "none"
+            seeds.append(seed)
+            let rows = (1...4).map { ["trackId": "\(seeds.count)-\($0)", "yandexId": "\($0):4"] }
+            if scenario == "track-foreign-session" && seeds.count > 1 { return ["items": rows] }
+            return ["sessionId": "first", "items": rows]
+        }
+        if path == "/api/providers/yandex/feedback", let event = body["event"] as? [String: Any],
+           let type = event["type"] as? String, ["radioStarted","trackStarted"].contains(type) {
+            feedback.append(type)
+            return [:]
+        }
+        return try await transport(path, body)
+    }
+    if scenario == "track-foreign-session" {
+        try await q.startWave(source: "yandex", offline: false)
+        for _ in 0..<200 where feedback.count < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        guard feedback.count == 2 else { return false }
+        feedback.removeAll()
+    }
+    store.offline = scenario == "track-offline"
+    var refused = false
+    do {
+        if scenario == "artist-legacy" { try await q.startArtistRadio(artist: "Example", source: "yandex", tracks: []) }
+        else { try await q.startYandexTrackWave(scenario == "track-malformed" ? "123:1/2" : "123:9", title: "Test") }
+    } catch { refused = true }
+    try await Task.sleep(nanoseconds: 30_000_000)
+    print("lookups=\(lookups) unrelated=\(unrelated) waves=\(seeds.count) starts=\(host.starts) feedback=\(feedback)")
+    guard unrelated == 0, lookups == (scenario == "artist-legacy" ? 1 : 0) else { return false }
+    if scenario == "track-offline" || scenario == "track-malformed" {
+        return refused && seeds.isEmpty && host.starts.isEmpty && feedback.isEmpty
+    }
+    guard !refused, q.waveSource == "yandex", q.waveBasis?.seed == seeds.last else { return false }
+    if scenario == "track-foreign-session" {
+        return host.starts == ["1-1", "2-1"] && feedback.isEmpty && q.entries.allSatisfy { $0.yandexSessionId == nil }
+    }
+    return seeds == [scenario == "artist-legacy" ? "artist:45" : "track:123"] &&
+        host.starts == ["1-1"] && feedback.count == 2 && Set(feedback) == ["radioStarted","trackStarted"]
+}
+
 @MainActor private func checkAPIFailure(_ scenario: String, _ queue: NativeQueueController) async throws -> Bool {
     let host = NativeMixHost.shared, store = NativeShellStore.shared!
     let refill = scenario.hasPrefix("api-refill")
@@ -714,6 +858,10 @@ enum NativeServer {
         return try await checkStationOwnership(scenario, queue)
     case "catalog-download", "catalog-pause", "catalog-newer", "catalog-link", "catalog-tail", "catalog-tail-linked", "catalog-order", "catalog-radio", "catalog-cancel", "catalog-retune":
         return try await checkCatalogSelection(scenario, queue)
+    case "artist-auth", "artist-rate", "artist-service", "artist-empty", "artist-network", "artist-prepare", "artist-success", "artist-interrupt", "artist-lookup-401", "artist-lookup-429", "artist-lookup-empty", "artist-superseded":
+        return try await checkArtistSelection(scenario, queue)
+    case "track-source", "track-offline", "track-malformed", "track-foreign-session", "artist-legacy":
+        return try await checkTrackRadio(scenario, queue)
     case "api-auth", "api-denied", "api-limited", "api-service", "api-empty", "api-refill", "api-refill-auth":
         return try await checkAPIFailure(scenario, queue)
     case "empty-restore":

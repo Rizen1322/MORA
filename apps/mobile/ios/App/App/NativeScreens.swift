@@ -137,6 +137,64 @@ extension NativeShellStore {
         }
     }
 
+    private enum SearchRadioSelection {
+        case online(String, [[String: Any]])
+        case own(String, [String])
+    }
+
+    @MainActor func playSearchRadio(_ item: [String: Any], externalId: String, source: String, provider: String) async throws {
+        let queue = NativeQueueController.shared
+        let title = item["title"] as? String ?? ""
+        if source == "yandex" || provider == "yandex" {
+            try await queue.startYandexTrackWave(externalId, title: title)
+            return
+        }
+        let selection: SearchRadioSelection? = try await queue.resolveCatalogSelection(yandex: false) {
+            // A superseded tap must not start a second search, import the
+            // original item, or submit its seed to another station.
+            @MainActor func items(_ path: String) async throws -> [[String: Any]] {
+                try Task.checkCancellation()
+                do {
+                    let response = try await NativeServerApp.request("GET", path)
+                    try Task.checkCancellation()
+                    return (response["items"] as? [[String: Any]] ?? []).filter { $0["playable"] as? Bool != false }
+                } catch {
+                    if NativeShellStore.isCancelled(error) { throw error }
+                    if let status = (error as? NativeServer.RequestFailure)?.status, [401, 403, 429].contains(status) { throw error }
+                    try Task.checkCancellation()
+                    return []
+                }
+            }
+            if ["ytmusic", "youtube"].contains(source) {
+                let radio = try await items("/api/public/radio/\(Self.searchPathComponent(externalId))")
+                if !radio.isEmpty { return .online(externalId, radio) }
+            }
+            let artist = item["artist"] as? String ?? ""
+            let query = Self.searchPathComponent("\(artist) \(title)".trimmingCharacters(in: .whitespaces))
+            if !query.isEmpty,
+               let videoId = try await items("/api/search/ytmusic?q=\(query)").first?["externalId"] as? String,
+               !videoId.isEmpty, videoId != externalId || !["ytmusic", "youtube"].contains(source) {
+                let radio = try await items("/api/public/radio/\(Self.searchPathComponent(videoId))")
+                if !radio.isEmpty { return .online(videoId, radio) }
+            }
+            try Task.checkCancellation()
+            let seed = try await self.ensureSearchTrack(item, provider: provider, priority: 0)
+            try Task.checkCancellation()
+            let response = try await NativeServerApp.request("POST", "/api/wave/next", body: ["currentId": seed, "count": 4])
+            var seen = Set([seed])
+            let picks = (response["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+            return .own(seed, [seed] + picks.filter { !$0.isEmpty && seen.insert($0).inserted })
+        }
+        switch selection {
+        case let .online(videoId, rows):
+            try await playSearchTracks(rows, startIndex: 0, defaultProvider: "youtube",
+                                       context: .init(type: "online-radio", id: videoId, label: "Радио · \(title)"))
+        case let .own(seed, ids):
+            try await queue.play(trackIds: ids, at: 0, context: .init(type: "wave", id: seed, label: "Волна · \(title)"))
+        case nil: return
+        }
+    }
+
     @MainActor func executeNativeSearchAction(kind: String, trackId externalId: String, sessionId: String,
                                               playlist: String? = nil) async throws -> (go: String?, versions: String?, updated: NativeSearchResults?) {
         guard let session = catalog.searchSession(sessionId),
@@ -185,32 +243,7 @@ extension NativeShellStore {
         }
 
         if kind == "radio" {
-            let title = item["title"] as? String ?? ""
-            let artist = item["artist"] as? String ?? ""
-            if ["ytmusic", "youtube"].contains(session.source),
-               let radioRes = try? await NativeServerApp.request("GET", "/api/public/radio/\(Self.searchPathComponent(externalId))"),
-               let radioItems = radioRes["items"] as? [[String: Any]], !radioItems.isEmpty {
-                try await playSearchTracks(radioItems, startIndex: 0, defaultProvider: "youtube",
-                                           context: NativeQueueController.Context(type: "online-radio", id: externalId, label: "Радио · \(title)"))
-                return (nil, nil, nil)
-            }
-            let q = Self.searchPathComponent("\(artist) \(title)".trimmingCharacters(in: .whitespaces))
-            if !q.isEmpty,
-               let ytSearch = try? await NativeServerApp.request("GET", "/api/search/ytmusic?q=\(q)"),
-               let ytFirst = (ytSearch["items"] as? [[String: Any]])?.first(where: { $0["playable"] as? Bool != false }),
-               let videoId = ytFirst["externalId"] as? String,
-               let radioRes = try? await NativeServerApp.request("GET", "/api/public/radio/\(Self.searchPathComponent(videoId))"),
-               let radioItems = radioRes["items"] as? [[String: Any]], !radioItems.isEmpty {
-                try await playSearchTracks(radioItems, startIndex: 0, defaultProvider: "youtube",
-                                           context: NativeQueueController.Context(type: "online-radio", id: videoId, label: "Радио · \(title)"))
-                return (nil, nil, nil)
-            }
-            let seedId = try await ensureSearchTrack(item, provider: audioProvider, priority: 0)
-            let waveRes = try await NativeServerApp.request("POST", "/api/wave/next", body: ["currentId": seedId, "count": 4])
-            let picks = (waveRes["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
-            let list = [seedId] + picks.filter { $0 != seedId }
-            try await NativeQueueController.shared.play(trackIds: list, at: 0,
-                                                        context: NativeQueueController.Context(type: "wave", id: seedId, label: "Волна · \(title)"))
+            try await playSearchRadio(item, externalId: externalId, source: session.source, provider: audioProvider)
             return (nil, nil, nil)
         }
 

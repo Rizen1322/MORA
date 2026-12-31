@@ -2140,25 +2140,7 @@ final class NativeShellStore: ObservableObject {
             return (nil, nil, nil)
         }
         if kind == "radio" {
-            let title = item["title"] as? String ?? ""
-            let artist = item["artist"] as? String ?? ""
-            let q = Self.catalogPathComponent("\(artist) \(title)".trimmingCharacters(in: .whitespaces))
-            if !q.isEmpty,
-               let ytSearch = try? await NativeServerApp.request("GET", "/api/search/ytmusic?q=\(q)"),
-               let ytFirst = (ytSearch["items"] as? [[String: Any]])?.first(where: { $0["playable"] as? Bool != false }),
-               let videoId = ytFirst["externalId"] as? String,
-               let radioRes = try? await NativeServerApp.request("GET", "/api/public/radio/\(Self.catalogPathComponent(videoId))"),
-               let radioItems = radioRes["items"] as? [[String: Any]], !radioItems.isEmpty {
-                try await playCatalogTracks(radioItems, startIndex: 0, shuffle: false,
-                                            context: NativeQueueController.Context(type: "online-radio", id: videoId, label: "Радио · \(title)"))
-                return (nil, nil, nil)
-            }
-            let seedId = try await ensureCatalogTrack(item, provider: "yandex", priority: 0)
-            let waveRes = try await NativeServerApp.request("POST", "/api/wave/next", body: ["currentId": seedId, "count": 4])
-            let picks = (waveRes["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
-            let list = [seedId] + picks.filter { $0 != seedId }
-            try await NativeQueueController.shared.play(trackIds: list, at: 0,
-                                                        context: NativeQueueController.Context(type: "wave", id: seedId, label: "Волна · \(title)"))
+            try await playSearchRadio(item, externalId: externalId, source: session.source, provider: "yandex")
             return (nil, nil, nil)
         }
 

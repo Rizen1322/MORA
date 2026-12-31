@@ -26,6 +26,8 @@ else
     scenarios+=(mixed-prepared mixed-retry mixed-lost mixed-failure selection-owner stale-skip)
     scenarios+=(account-relink account-disconnect account-pending account-unrelated station-overlap history-failure history-insert)
     scenarios+=(catalog-download catalog-pause catalog-newer catalog-link catalog-tail catalog-tail-linked catalog-order catalog-radio catalog-cancel catalog-retune)
+    scenarios+=(artist-auth artist-rate artist-service artist-empty artist-network artist-prepare artist-success artist-interrupt artist-lookup-401 artist-lookup-429 artist-lookup-empty artist-superseded)
+    scenarios+=(track-source track-offline track-malformed track-foreign-session artist-legacy)
     scenarios+=(api-auth api-denied api-limited api-service api-empty api-refill api-refill-auth)
     scenarios+=(empty-restore large-save large-shuffle)
     scenarios+=(selection-rollback selection-remove selection-dislike selection-move selection-append)
