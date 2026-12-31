@@ -510,6 +510,61 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         host.command("nexttrack", source: "fixture") { _ in }
         queue.syncFromHost(host.snapshot)
         return queue.currentEntry == first && MoraPlaybackJournal.fallbacks.isEmpty
+    case "selection-rollback", "selection-remove", "selection-dislike", "selection-move", "selection-append":
+        try await queue.startWave(source: "yandex", offline: false)
+        try await wait { host.prepared.count == 3 }
+        guard host.prepared.count == 3 else { return false }
+        let initial = queue.entries, oldContext = queue.context, provider = NativeServerApp.fixture!
+        let target = initial[1], anchor = initial[0]
+        host.snapshot["position"] = 43.0
+        host.holdStart = target.trackId
+        if scenario == "selection-rollback" {
+            var persisted: [[String: Any]] = []
+            NativeServerApp.fixture = { path, body in
+                if path == "/api/queue", !body.isEmpty { persisted.append(body); return [:] }
+                if path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
+                   rows.count == 1, rows[0]["trackId"] as? String == "remote-3" {
+                    host.resumeStart?()
+                    return ["items": []]
+                }
+                return try await provider(path, body)
+            }
+            let album = NativeQueueController.Context(type: "album", id: "test", label: "Test")
+            let older = Task { @MainActor in try await queue.play(trackIds: [target.trackId], at: 0, context: album) }
+            try await wait { host.resumeStart != nil }
+            guard host.resumeStart != nil else { return false }
+            // Backgrounding during a decode must never persist the new song at the old position.
+            queue.saveCurrentPosition()
+            try await wait { persisted.contains { ($0["position"] as? Double) == 43 } }
+            do { try await queue.play(trackIds: ["remote-3"], at: 0, context: album); return false }
+            catch { guard (error as NSError).code == 5 else { return false } }
+            try await older.value
+            let writes = persisted.filter { ($0["position"] as? Double) == 43 }
+            let saved = !writes.isEmpty && writes.allSatisfy {
+                let items = $0["items"] as? [[String: Any]]
+                return items?.first?["entryId"] as? String == anchor.entryId &&
+                    ($0["context"] as? [String: Any])?["type"] as? String == oldContext.type
+            }
+            print("audible=\(host.starts) displayed=\(queue.currentEntry?.trackId ?? "nil") savedAnchor=\(saved)")
+            return saved && host.starts == [anchor.trackId] && queue.currentEntry == anchor &&
+                queue.entries == initial && queue.context == oldContext && queue.waveSource == "yandex"
+        }
+        let jump = Task { @MainActor in try await queue.editQueue(action: "jump", entryId: target.entryId) }
+        try await wait { host.resumeStart != nil }
+        guard let resume = host.resumeStart else { return false }
+        switch scenario {
+        case "selection-append": try await queue.enqueue(trackIds: ["additional"], next: false)
+        case "selection-move": try await queue.editQueue(action: "move", entryId: target.entryId, after: initial[2].entryId)
+        default: try await queue.editQueue(action: scenario == "selection-remove" ? "remove" : "dislike", entryId: target.entryId)
+        }
+        resume()
+        try await jump.value
+        print("audible=\(host.starts) displayed=\(queue.currentEntry?.trackId ?? "nil")")
+        if scenario == "selection-move" || scenario == "selection-append" {
+            return host.starts == [anchor.trackId, target.trackId] && queue.currentEntry == target
+        }
+        return host.starts == [anchor.trackId] && queue.currentEntry == anchor && !queue.entries.contains(target) &&
+            (scenario != "selection-dislike" || store.reaction(target.trackId) == -1)
     case "selection-owner":
         try await queue.startWave(source: "yandex", offline: false)
         try await wait { host.prepared.count == 3 }

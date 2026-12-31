@@ -65,7 +65,8 @@ import Foundation
         (error as? NativeServer.RequestFailure)?.timedOut == true || (error as? URLError)?.code == .timedOut
     }
 
-    private func sources(_ batch: [Entry], previous: String, localOnly: Bool, verified: [String]? = nil, urgent: Bool = false) async throws -> [String: Any] {
+    private func sources(_ batch: [Entry], previous: String, localOnly: Bool, verified: [String]? = nil,
+                         urgent: Bool = false, wave: Bool? = nil) async throws -> [String: Any] {
         let native = verified ?? downloadedIds(for: batch.map(\.trackId))
         let available = Set(native)
         let store = NativeShellStore.shared
@@ -83,7 +84,7 @@ import Foundation
         var manifest: [String: Any]
         do {
             manifest = try await waveRequest("/api/mobile/native-sources", body,
-                                             timeout: offline || urgent ? 0.75 : isWave ? 2 : 30)
+                                             timeout: offline || urgent ? 0.75 : (wave ?? isWave) ? 2 : 30)
         } catch {
             guard !native.isEmpty, !Task.isCancelled, !NativeShellStore.isCancelled(error) else { throw error }
             // A failed manifest says nothing about PCM already held by the host.
@@ -139,6 +140,8 @@ import Foundation
     private var revision = 0
     private var startingRevision: Int?
     private var selectionValidity: NativePreparationTicket?
+    private var selectionEntryId: String?
+    private var leavingWave = false
     private var hostIndex = 0
     private var waveOffline = false
     private var waveOfflineOnly = false
@@ -454,54 +457,71 @@ import Foundation
         return state["controlRevision"] as? Int != revision && state["playing"] as? Bool != true
     }
 
-    private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false, startPosition: Double = 0) async throws {
-        guard !items.isEmpty else { return }
-        let previousQueue = (entries, index, self.context, originalOrder, restoredPosition, shuffle, waveError)
-        let restoreStation = stationRollback()
+    /// An album tap can spend several seconds resolving the first item. Until the host
+    /// accepts it, the visible queue, background save and any subsequent rollback
+    /// must all refer to the last confirmed selection.
+    private struct Replacement {
+        let entries: [Entry]
+        let index: Int
+        let context: Context
+        let order: [String]?
+        let shuffle: Bool
+        let keepWave: Bool
+    }
+
+    private func commit(_ next: Replacement) {
         recoveryBoundary = nil
-        if !keepWave {
+        if !next.keepWave {
             fallbackAttempt = nil
-            waveRequestId &+= 1
             waveSource = nil
             waveOfflineOnly = false
             waveFallbackActive = false
             yandexSessionId = nil
+            yandexBatchId = nil
             yandexStationSeed = nil
             artistStationName = nil
             yandexQueueIds = []
             waveError = nil
+        }
+        entries = next.entries
+        index = next.index
+        context = next.context
+        originalOrder = next.order
+        shuffle = next.shuffle
+    }
+
+    private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false, startPosition: Double = 0) async throws {
+        guard !items.isEmpty else { return }
+        if !keepWave {
+            waveRequestId &+= 1
             waveLoading = false
         }
         var queue = items
         var targetIndex = max(0, min(queue.count - 1, startIndex))
-        originalOrder = nil
-        if context.type == "handoff" { shuffle = false }
-        if shuffle && queue.count > 1 {
+        var order: [String]?
+        let shuffled = context.type != "handoff" && shuffle
+        if shuffled && queue.count > 1 {
             let first = queue[targetIndex]
             var rest = queue.enumerated().filter { $0.offset != targetIndex }.map(\.element)
             rest.shuffle()
-            originalOrder = queue.map(\.entryId)
+            order = queue.map(\.entryId)
             queue = [first] + rest
             targetIndex = 0
         }
-        self.entries = queue
-        self.index = targetIndex
-        self.context = context
-        self.restoredPosition = 0
-        onStateChange?()
+        let next = Replacement(entries: queue, index: targetIndex, context: context,
+                               order: order, shuffle: shuffled, keepWave: keepWave)
         let attempt = revision &+ 1
         let request = waveRequestId
         do {
-            try await startAt(targetIndex, paused: startPaused, startPosition: max(0, startPosition))
+            try await startAt(targetIndex, paused: startPaused, startPosition: max(0, startPosition), replacement: next)
         } catch {
-            // A failed album tap must not detach the still-playing station. A newer
-            // selection owns the state if another start happened during the await.
-            if revision == attempt, waveRequestId == request {
-                (entries, index, self.context, originalOrder, restoredPosition, shuffle, waveError) = previousQueue
-                restoreStation()
-                onStateChange?()
-                if !keepWave { refreshUpcomingTransitions() }
+            guard revision == attempt, waveRequestId == request else { return }
+            if !keepWave {
+                syncFromHost(NativeMixHost.shared.snapshot)
+                refreshUpcomingTransitions()
+                scheduleWaveRecovery()
             }
+            onStateChange?()
             throw error
         }
     }
@@ -540,6 +560,8 @@ import Foundation
                 let entry = entries[from]
                 store.react(id: entry.trackId, value: -1, queueEntry: entry)
             }
+            // A delayed jump follows its entry across reordering, never across removal.
+            if selectionEntryId == entryId { cancelSelection() }
             if from == index {
                 let nextIdx = from + 1 < entries.count ? from : (entries.count > 1 ? from - 1 : -1)
                 entries.remove(at: from)
@@ -598,6 +620,9 @@ import Foundation
         guard let selectionValidity else { return }
         selectionValidity.cancel()
         self.selectionValidity = nil
+        selectionEntryId = nil
+        leavingWave = false
+        startingRevision = nil
         NativeMixHost.shared.cancelWaitingSkip()
     }
 
@@ -1255,7 +1280,7 @@ import Foundation
         if changed, !isWave, startingRevision == nil, NativeMixHost.shared.active {
             scheduleSync(preservePendingSkip: true)
         }
-        guard changed, !waveOfflineOnly, !waveLoading, isWave, NativeMixHost.shared.active, waveSource != nil else { return }
+        guard changed, !leavingWave, !waveOfflineOnly, !waveLoading, isWave, NativeMixHost.shared.active, waveSource != nil else { return }
         waveRequestId &+= 1
         let state = NativeMixHost.shared.snapshot
         if state["streamInterrupted"] as? Bool == true {
@@ -1751,8 +1776,8 @@ import Foundation
     /// A warm, explicit selection has sound settings on the current audio host.
     /// Never queue a local tap behind a busy provider or an unrelated manifest.
     /// Cold starts still read the user's persisted sound configuration first.
-    private func readySelection(_ entry: Entry, native: Bool) -> [String: Any]? {
-        guard context.type == "liked" || downloadsQueue || waveFallbackActive, sessionId != nil, NativeMixHost.shared.active,
+    private func readySelection(_ entry: Entry, native: Bool, eligible: Bool, localOnly: Bool) -> [String: Any]? {
+        guard eligible, sessionId != nil, NativeMixHost.shared.active,
               NativeMixHost.shared.snapshot["entryId"] as? String != nil else { return nil }
         let store = NativeShellStore.shared
         guard let track = store?.byId[entry.trackId] ?? downloadedTrack(entry.trackId),
@@ -1768,21 +1793,28 @@ import Foundation
             "title": track.title, "artist": track.artist, "album": track.album,
             "duration": track.duration, "genre": track.genre, "mixingAllowed": false,
             "source": source]
-        if !downloadsOnly, let cover = track.cover, cover.hasPrefix("https://") { item["coverUrl"] = cover }
+        if !localOnly, let cover = track.cover, cover.hasPrefix("https://") { item["coverUrl"] = cover }
         return item
     }
 
     @discardableResult
     private func startAt(_ targetIndex: Int, paused: Bool, startPosition: Double = 0,
-                         retunedWave: [Entry] = [], validity: NativePreparationTicket? = nil) async throws -> Bool {
-        guard validity?.cancelled != true, !retunedWave.isEmpty || entries.indices.contains(targetIndex) else { return false }
+                         retunedWave: [Entry] = [], validity: NativePreparationTicket? = nil,
+                         replacement: Replacement? = nil) async throws -> Bool {
+        let candidates = replacement?.entries ?? entries
+        guard validity?.cancelled != true, !retunedWave.isEmpty || candidates.indices.contains(targetIndex) else { return false }
         if let pendingSkip, pendingSkip.validity !== validity { cancelSkip() }
         // Supersede an in-flight decoder before spending time resolving the new
         // manifest. Borrowed skip and queue tickets are owned by their callers.
         cancelSelection()
         let owner = validity ?? NativePreparationTicket()
-        if validity == nil { selectionValidity = owner }
-        let entry = retunedWave.first ?? entries[targetIndex]
+        let entry = retunedWave.first ?? candidates[targetIndex]
+        let startsWave = replacement?.keepWave != false && isWave
+        if validity == nil {
+            selectionValidity = owner
+            selectionEntryId = entry.entryId
+            leavingWave = replacement?.keepWave == false
+        }
         rescuedEndedEntryId = nil
         let station = waveRequestId
         revision &+= 1
@@ -1790,7 +1822,7 @@ import Foundation
         startingRevision = rev
         syncTask?.cancel()
         windowContinuation = nil
-        let waveTimeout = isWave ? Self.waveTimeout : nil
+        let waveTimeout = startsWave ? Self.waveTimeout : nil
         let host = NativeMixHost.shared
         let skipAnchor = pendingSkip?.validity === owner ? host.snapshot : nil
         func canPrepare() -> Bool {
@@ -1800,7 +1832,11 @@ import Foundation
             return true
         }
         defer {
-            if selectionValidity === owner { selectionValidity = nil }
+            if selectionValidity === owner {
+                selectionValidity = nil
+                selectionEntryId = nil
+                leavingWave = false
+            }
             if startingRevision == rev {
                 startingRevision = nil
                 let state = host.snapshot
@@ -1818,8 +1854,12 @@ import Foundation
         }
         let started = ProcessInfo.processInfo.systemUptime
         let nativeFiles = downloadedIds(for: [entry.trackId])
-        let ready = readySelection(entry, native: !nativeFiles.isEmpty)
-        let localOnly = retunedWave.isEmpty ? downloadsOnly : waveOfflineOnly || (NativeShellStore.shared?.offline ?? waveOffline)
+        let target = replacement?.context ?? context
+        let downloads = target.type == "library" && target.id == "downloads"
+        let fallback = startsWave && waveFallbackActive && retunedWave.isEmpty
+        let localOnly = downloads || fallback || (startsWave && waveOfflineOnly) || (NativeShellStore.shared?.offline ?? waveOffline)
+        let ready = readySelection(entry, native: !nativeFiles.isEmpty,
+                                   eligible: target.type == "liked" || downloads || fallback, localOnly: localOnly)
         let offlineOnly = ready != nil || localOnly || !nativeFiles.isEmpty || NativeShellStore.shared?.byId[entry.trackId]?.offline == true
         let manifest: [String: Any]
         if let ready {
@@ -1834,7 +1874,7 @@ import Foundation
                 }
                 if let external { store.primeYandex([["externalId": external]], tapped: true, probe: false) }
             }
-            manifest = try await sources([entry], previous: entry.trackId, localOnly: offlineOnly, verified: nativeFiles)
+            manifest = try await sources([entry], previous: entry.trackId, localOnly: offlineOnly, verified: nativeFiles, wave: startsWave)
         }
         guard canPrepare() else { return false }
         try respectPause()
@@ -1861,7 +1901,7 @@ import Foundation
             guard host.active, host.snapshot["entryId"] as? String == currentEntry?.entryId else { return false }
             config["paused"] = host.snapshot["canContinueWave"] as? Bool != true
         }
-        if isWave { config["waveStart"] = true }
+        if startsWave { config["waveStart"] = true }
         if ready != nil { config["carrySound"] = true }
         if let sound = manifest["sound"] as? [String: Any] {
             config["tone"] = sound["tone"]
@@ -1873,7 +1913,7 @@ import Foundation
                 state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: waveTimeout ?? 25, validity: owner, completion: $0) }
             } catch {
                 guard canPrepare(), sessionId == sid else { return false }
-                guard !isWave, !offlineOnly, !NativeShellStore.isCancelled(error),
+                guard !startsWave, !offlineOnly, !NativeShellStore.isCancelled(error),
                       var source = preparedItem["source"] as? [String: Any],
                       source["kind"] as? String == "yandex",
                       NativeMediaHTTP.Failure.isConnectionLoss(error) else { throw error }
@@ -1897,6 +1937,7 @@ import Foundation
         }
         guard !owner.cancelled, rev == revision, station == waveRequestId else { return false }
         startingRevision = nil
+        if let replacement { commit(replacement) }
         if ready != nil || waveSource == "yandex" || (preparedItem["source"] as? [String: Any])?["kind"] as? String == "yandex" {
             MoraPlaybackJournal.record(ready != nil ? "native.download.prepared" : "native.yandex.prepared", [
                 "resolveMs": Int((resolvedAt - started) * 1000),
